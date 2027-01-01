@@ -17,7 +17,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `tendril`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`/`npm`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `byacc`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
 | `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
-| `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
+| `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.ts` → `/_tendril/assets/<sha256>/`) |
 | `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `tendril data sql`, read-only `sqlite3 "file:/db/main.sqlite?immutable=1"`, `/db/exec`, or Files `/db` SQL runner) |
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
@@ -33,7 +33,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 | Mount | Backed By | Mode | Examples |
 | --- | --- | --- | --- |
 | `/mnt` | `chronolog/vfs` | **RW** | Shared demand-paged workspace (`/mnt/shared/app`, `/mnt/shared/apps`) |
-| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `tendril file read\|edit\|write`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
+| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.ts`), or `tendril file read\|edit\|write`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
 | `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` (read-only via `sqlite3 "file:/db/main.sqlite?immutable=1"` or Python `sqlite3.connect('file:/db/main.sqlite?immutable=1', uri=True)`), writable SQL channel at `/db/exec`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in Files `/db` |
 | `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
 | `/proc` | the command's own processes | **RO** | As on Linux (`/proc/<pid>/status`, `/proc/<pid>/cmdline`, `/proc/meminfo`) |
@@ -80,7 +80,7 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   ```sh
   # Instant C compile (wcc) or full POSIX/C++ compile (cc / clang):
   cc -O2 /mnt/shared/app/main.c -o /mnt/shared/builds/main.wasm
-  wasm-tools validate /mnt/shared/builds/wordstats.wasm
+  wasm-tools validate /mnt/shared/builds/main.wasm
   ```
 - **Multi-file C / nixpkgs upstream source tarball → Wasm inside the VM:**
   ```sh
@@ -93,11 +93,11 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
-The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the Files app, or `tendril file read|edit|write /src/page.mjs`. Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
+The Desktop UI is declarative (`tendril.json` with `entry: "page.ts"`, declarative `worker: { ... }`, `modules: ["live-game-worker.ts", "live-runs.ts", "worker-extensions.ts"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the Files app, or `tendril file read|edit|write /src/page.ts`. Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh
-  tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
+  tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.ts --minify --incremental
   ```
   To put it on a branch without touching `main`, commit and run `tendril source publish <slug> --branch <branch>` in a terminal: it appears at `P~<branch>/`.
 
@@ -110,4 +110,4 @@ They are commands and libraries of the terminal at once, for everyone. `tendril 
 - **Programs that use the internet** (`npm install`, `pip`, `git clone`, `curl`): `tendril exec --network any -- npm install`. `tendril os network any` allows it for everybody's programs.
 - **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` installs at once. For a name that the image has or another member installed it asks the members of the page, and installs once another member answers `sudo --vote <id> yes`.
 - **As an agent that is no administrator:** the error names the `pkg add` to run in the terminal.
-- **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>`.
+- **A window app** (Wasm GUI, at most 1 MiB): `tendril os install ./my-app.wasm --page <slug>`.

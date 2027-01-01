@@ -18,6 +18,12 @@ export const WAKEWORD_MODELS: readonly WakeWordDescriptor[] = Object.freeze(
   ),
 );
 
+/** Bytes a first TinyASR use downloads: the engine plus one language pack (the default pack when omitted). */
+export function tinyAsrDownloadBytes(pack?: Pick<TinyAsrPackDescriptor, "size"> | null): number {
+  const defaultPack = RUNTIME_FEATURES.tinyasr.default_pack_meta;
+  return TINYASR_DOWNLOAD_BYTES - defaultPack.size + (pack?.size ?? defaultPack.size);
+}
+
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const MODEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
@@ -189,6 +195,20 @@ export function validateCustomWakeModel(custom: WakeWordModelConfig): WakeWordMo
   return Object.freeze({ id, label, phrase, url, sha256, ...(size !== undefined ? { size } : {}), threshold, debounceSec });
 }
 
+function resolvedCustomModel(valid: WakeWordModelConfig, url: string): ResolvedWakeWordModel {
+  return {
+    id: valid.id, label: valid.label, phrase: valid.phrase, url, sha256: valid.sha256,
+    size: valid.size ?? 0, threshold: valid.threshold ?? 0.5, debounceSec: valid.debounceSec ?? 2.0, builtin: false,
+  };
+}
+
+/** Whether every pin this runtime was built with is served unchanged. */
+function samePins(pinned: unknown, served: unknown): boolean {
+  if (pinned === null || typeof pinned !== "object") return Object.is(pinned, served);
+  if (served === null || typeof served !== "object") return false;
+  return Object.entries(pinned).every(([key, value]) => samePins(value, (served as Record<string, unknown>)[key]));
+}
+
 /** Return the list of available LiveKit WakeWord 2 models for a page (built-in + page custom models). */
 export function listWakeWordModels(config?: PageVoiceConfig): readonly WakeWordDescriptor[] {
   const allowedBuiltins = config?.wake?.models?.length
@@ -222,11 +242,7 @@ export async function loadSpeechResources(runtime: RuntimeApi, signal?: AbortSig
   const pinned = RUNTIME_FEATURES.speech;
   // Never let a remotely supplied resource list change the consented engine,
   // model size, or executable bytes. The worker verifies all three actual files.
-  if (!speech || speech.model !== pinned.model || speech.url !== pinned.url || speech.sha256 !== pinned.sha256
-    || speech.engine?.script !== pinned.engine.script || speech.engine.script_sha256 !== pinned.engine.script_sha256
-    || speech.engine.wasm !== pinned.engine.wasm || speech.engine.wasm_sha256 !== pinned.engine.wasm_sha256
-    || speech.size !== pinned.size || speech.engine.script_size !== pinned.engine.script_size
-    || speech.engine.wasm_size !== pinned.engine.wasm_size || speech.total_size !== SPEECH_DOWNLOAD_BYTES) {
+  if (!samePins(pinned, speech)) {
     throw new Error("Speech resources do not match this runtime's verified model. Reload the page or type instead.");
   }
   const absolute = (path: string) => absoluteFromBase(runtime, path);
@@ -255,18 +271,9 @@ export async function loadTinyAsrResources(
   const metadata = await fetchResourcesJson(runtime, signal);
   const tinyasr = metadata.features?.tinyasr;
   const pinned = RUNTIME_FEATURES.tinyasr;
-  // Verify the host's resources.json pins match this runtime's immutable TinyASR WASM + VAD digests.
-  // If an older host serves a resources.json without `tinyasr`, fall back to this runtime's own pinned descriptors.
-  if (tinyasr) {
-    if (tinyasr.model !== pinned.model
-      || tinyasr.engine?.wasm !== pinned.engine.wasm || tinyasr.engine.wasm_sha256 !== pinned.engine.wasm_sha256
-      || tinyasr.engine.wasm_size !== pinned.engine.wasm_size
-      || tinyasr.engine.wasm_relaxed !== pinned.engine.wasm_relaxed || tinyasr.engine.wasm_relaxed_sha256 !== pinned.engine.wasm_relaxed_sha256
-      || tinyasr.engine.wasm_relaxed_size !== pinned.engine.wasm_relaxed_size
-      || tinyasr.engine.vad !== pinned.engine.vad || tinyasr.engine.vad_sha256 !== pinned.engine.vad_sha256
-      || tinyasr.engine.vad_size !== pinned.engine.vad_size) {
-      throw new Error("TinyASR resources do not match this runtime's verified binaries. Reload the page or type instead.");
-    }
+  // The host's resources.json must carry this runtime's own TinyASR WASM + VAD digests.
+  if (!samePins({ model: pinned.model, engine: pinned.engine }, tinyasr)) {
+    throw new Error("TinyASR resources do not match this runtime's verified binaries. Reload the page or type instead.");
   }
   const absolute = (path: string) => absoluteFromBase(runtime, path);
   const customPackUrl = config?.tinyasrPackUrls?.[resolved.pack.id];
@@ -306,65 +313,23 @@ export async function loadWakeWordResources(
   const metadata = await fetchResourcesJson(runtime, signal);
   const wakeword = metadata.features?.wakeword;
   const pinned = RUNTIME_FEATURES.wakeword;
-  if (wakeword) {
-    if (wakeword.engine !== pinned.engine || wakeword.version !== pinned.version
-      || wakeword.ort?.script !== pinned.ort.script || wakeword.ort.script_sha256 !== pinned.ort.script_sha256
-      || wakeword.ort.script_size !== pinned.ort.script_size
-      || wakeword.ort.glue !== pinned.ort.glue || wakeword.ort.glue_sha256 !== pinned.ort.glue_sha256
-      || wakeword.ort.glue_size !== pinned.ort.glue_size
-      || wakeword.ort.wasm !== pinned.ort.wasm || wakeword.ort.wasm_sha256 !== pinned.ort.wasm_sha256
-      || wakeword.ort.wasm_size !== pinned.ort.wasm_size) {
-      throw new Error("Wake-word runtime resources do not match this runtime's verified binaries. Reload the page or type instead.");
-    }
+  if (!samePins({ engine: pinned.engine, version: pinned.version, ort: pinned.ort }, wakeword)) {
+    throw new Error("Wake-word runtime resources do not match this runtime's verified binaries. Reload the page or type instead.");
   }
   const absolute = (path: string) => absoluteFromBase(runtime, path);
 
   let selected: ResolvedWakeWordModel | null = null;
-  if (customModelOverride) {
-    const valid = validateCustomWakeModel(customModelOverride);
-    selected = {
-      id: valid.id,
-      label: valid.label,
-      phrase: valid.phrase,
-      url: absolute(valid.url),
-      sha256: valid.sha256,
-      size: valid.size ?? 0,
-      threshold: valid.threshold ?? 0.5,
-      debounceSec: valid.debounceSec ?? 2.0,
-      builtin: false,
-    };
+  const custom = customModelOverride ?? config?.wake?.customModels?.find(m => m.id.toLowerCase() === modelId.toLowerCase());
+  if (custom) {
+    const valid = validateCustomWakeModel(custom);
+    selected = resolvedCustomModel(valid, absolute(valid.url));
   } else {
-    const customFromConfig = config?.wake?.customModels?.find(m => m.id.toLowerCase() === modelId.toLowerCase());
-    if (customFromConfig) {
-      const valid = validateCustomWakeModel(customFromConfig);
-      selected = {
-        id: valid.id,
-        label: valid.label,
-        phrase: valid.phrase,
-        url: absolute(valid.url),
-        sha256: valid.sha256,
-        size: valid.size ?? 0,
-        threshold: valid.threshold ?? 0.5,
-        debounceSec: valid.debounceSec ?? 2.0,
-        builtin: false,
-      };
-    } else {
-      const builtin = WAKEWORD_MODEL_CATALOG.find(
-        m => m.id.toLowerCase() === modelId.toLowerCase() || m.phrase.toLowerCase() === modelId.toLowerCase(),
-      );
-      if (builtin) {
-        selected = {
-          id: builtin.id,
-          label: builtin.label,
-          phrase: builtin.phrase,
-          url: absolute(builtin.url),
-          sha256: builtin.sha256,
-          size: builtin.size,
-          threshold: builtin.threshold,
-          debounceSec: builtin.debounceSec,
-          builtin: true,
-        };
-      }
+    const builtin = WAKEWORD_MODEL_CATALOG.find(
+      m => m.id.toLowerCase() === modelId.toLowerCase() || m.phrase.toLowerCase() === modelId.toLowerCase(),
+    );
+    if (builtin) {
+      const { id, label, phrase, sha256, size, threshold, debounceSec } = builtin;
+      selected = { id, label, phrase, url: absolute(builtin.url), sha256, size, threshold, debounceSec, builtin: true };
     }
   }
   if (!selected) {

@@ -33,6 +33,8 @@ import { buildIdentity, prepareWorld } from './workspace.ts';
 import type { BenchBuildIdentity, BenchWorld } from './workspace.ts';
 import { launchBrowser, newProfile } from './browser.ts';
 import type { BenchProfile } from './browser.ts';
+import { collectWebVitals, installWebVitals, measureFrameSmoothness } from './web-vitals.ts';
+import type { WebVitalsSnapshot } from './web-vitals.ts';
 import { aggregateRoutes, flattenPerf, perfCounters, summarize, table } from './stats.ts';
 import type { NumericSummary, PerfSnapshot, RouteAggregate } from './stats.ts';
 import { ownedTempDir } from '../lib/owned-temp-dir.ts';
@@ -47,6 +49,20 @@ interface DesktopSample {
   roundTripMs?: number;
   xtermAfterFrameMs?: number;
   visibleMs?: number;
+  fcpMs?: number | null;
+  lcpMs?: number | null;
+  cls?: number;
+  inpMaxMs?: number | null;
+  longTaskCount?: number;
+  totalBlockingMs?: number;
+  jsHeapMiB?: number | null;
+  domNodes?: number;
+  openMs?: number;
+  filterMs?: number;
+  frameP95Ms?: number | null;
+  frameMaxMs?: number | null;
+  droppedFrames?: number;
+  vitals?: WebVitalsSnapshot;
   error?: string;
   url?: string;
   screenshot?: string;
@@ -90,9 +106,15 @@ const { values } = parseArgs({
     out: { type: 'string' },
     headed: { type: 'boolean' },
     keep: { type: 'boolean' },
+    cpu: { type: 'string' },
+    latency: { type: 'string' },
+    bandwidth: { type: 'string' },
     'rate-limit': { type: 'string', default: '100000' },
   },
 });
+const cpuThrottle = values.cpu ? Number(values.cpu) : 0;
+const netLatencyMs = values.latency ? Number(values.latency) : 0;
+const netBandwidthMbps = values.bandwidth ? Number(values.bandwidth) : 0;
 const runs = Number(values.runs);
 const commands = Number(values.commands);
 const port = Number(values.port);
@@ -233,8 +255,49 @@ try {
   for (let index = 0; index < runs; index++) {
     log(`desktop: cold device ${index + 1}/${runs} (load ${loadavg()[0].toFixed(1)})`);
     const profile = await newProfile(browser, { label: `desktop-${index}` });
+    await installWebVitals(profile.context);
+    await profile.context.addInitScript(() => {
+      const win = window as unknown as {
+        __benchSession?: unknown;
+        tendril?: { transport?: { install?: (s: unknown) => unknown } };
+      };
+      const define = Object.defineProperty;
+      Object.defineProperty = function <T>(target: T, key: PropertyKey, descriptor: PropertyDescriptor & ThisType<unknown>): T {
+        if ((target as unknown) === win && key === 'tendril' && descriptor?.value?.transport?.install) {
+          Object.defineProperty = define;
+          const api = descriptor.value as { transport: { install(session: unknown): unknown } };
+          const transport = api.transport;
+          const wrapped = Object.freeze({
+            ...transport,
+            install(session: unknown) {
+              win.__benchSession = session;
+              return transport.install(session);
+            },
+          });
+          const copy = Object.create(Object.getPrototypeOf(api) as object | null, {
+            ...Object.getOwnPropertyDescriptors(api),
+            transport: { value: wrapped, enumerable: true },
+          }) as object;
+          descriptor = { ...descriptor, value: Object.freeze(copy) };
+        }
+        return define.call(Object, target, key, descriptor) as T;
+      };
+    });
     contexts.push(profile.context);
     const page = (current = await profile.context.newPage());
+    if (cpuThrottle > 1 || netLatencyMs > 0 || netBandwidthMbps > 0) {
+      const cdp = await profile.context.newCDPSession(page);
+      if (cpuThrottle > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuThrottle });
+      if (netLatencyMs > 0 || netBandwidthMbps > 0) {
+        const bps = netBandwidthMbps > 0 ? Math.round((netBandwidthMbps * 1_000_000) / 8) : -1;
+        await cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: netLatencyMs,
+          downloadThroughput: bps,
+          uploadThroughput: bps > 0 ? Math.round(bps / 2) : -1,
+        });
+      }
+    }
     const run: DesktopRun = { index, samples: [] };
     // A visitor first gets the private sandbox or an anonymous shared one; "Sign in" (as the desktop e2e does)
     // makes this device a signed member, admitted by the agent, and enables the Shared scope.
@@ -242,7 +305,19 @@ try {
       await page.goto(page0.page_url, { waitUntil: 'commit', timeout: 120_000 });
       await waitMark(page, 'desktop.interactive', 180_000);
       await waitMark(page, 'desktop.session-ready', 60_000).catch(() => {});
-      return { marks: await desktopMarks(page), perf: await bootPerf(page) };
+      const vitals = await collectWebVitals(page);
+      return {
+        marks: await desktopMarks(page),
+        perf: await bootPerf(page),
+        vitals,
+        fcpMs: vitals.fcpMs,
+        lcpMs: vitals.lcpMs,
+        cls: vitals.cls,
+        longTaskCount: vitals.longTaskCount,
+        totalBlockingMs: vitals.totalBlockingMs,
+        jsHeapMiB: vitals.jsHeapMiB,
+        domNodes: vitals.domNodes,
+      };
     });
     run.samples.push(load);
     run.samples.push(
@@ -273,7 +348,65 @@ try {
       }),
     );
     const local = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
+    // Time-to-first-keystroke: focus terminal, type a character, measure ms until visibly painted in xterm rows.
+    run.samples.push(
+      await timed('time to first keystroke', async () => {
+        const xterm = local.locator('.xterm');
+        await xterm.click();
+        const t0 = Date.now();
+        await page.keyboard.type('z');
+        await local.locator('.xterm-rows', { hasText: /z/ }).waitFor({ timeout: 30_000 });
+        const paintMs = Date.now() - t0;
+        await page.keyboard.press('Backspace');
+        return { roundTripMs: paintMs };
+      }),
+    );
     for (let k = 0; k < commands; k++) run.samples.push(await timed('local echo', async () => ({ roundTripMs: await roundTrip(page, local, 'local') })));
+    // Command Palette open + fuzzy filter latency ("ksh" -> "Keyboard shortcuts")
+    run.samples.push(
+      await timed('command palette', async () => {
+        const tOpen = Date.now();
+        await page.keyboard.press('Control+k');
+        const input = page.locator('#palette-input');
+        await input.waitFor({ state: 'visible', timeout: 10_000 });
+        const openMs = Date.now() - tOpen;
+        const tFilter = Date.now();
+        await input.fill('ksh');
+        await page.locator('#palette-list .palette-item', { hasText: /Keyboard shortcuts/i }).first().waitFor({ state: 'visible', timeout: 10_000 });
+        const filterMs = Date.now() - tFilter;
+        await page.keyboard.press('Escape');
+        await page.locator('#cmd-palette').waitFor({ state: 'hidden', timeout: 10_000 });
+        return { openMs, filterMs };
+      }),
+    );
+    // Files app open latency (drawer click -> tree rendered)
+    run.samples.push(
+      await timed('files app', async () => {
+        await (await drawer(page, '#open-files')).click();
+        const filesWin = page.locator('.wm-window[data-win-kind="file-explorer"]').last();
+        await filesWin.waitFor({ state: 'visible', timeout: 30_000 });
+        await filesWin.locator('.fe-node').first().waitFor({ state: 'visible', timeout: 30_000 });
+      }),
+    );
+    // Split-pane drag smoothness (rAF frame cadence across 8 drag steps with 2 visible panes)
+    run.samples.push(
+      await timed('split drag smoothness', async () => {
+        const resizer = page.locator('#split-resizer');
+        const box = await resizer.boundingBox();
+        if (!box) return { frames: 0, droppedFrames: 0 };
+        const smoothness = await measureFrameSmoothness(page, async () => {
+          const cx = box.x + box.width / 2;
+          const cy = box.y + box.height / 2;
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          for (let step = 1; step <= 8; step++) {
+            await page.mouse.move(cx + (step % 2 === 0 ? -40 : 40), cy, { steps: 2 });
+          }
+          await page.mouse.up();
+        });
+        return { ...smoothness };
+      }),
+    );
     // Shared shell: a process and window on the log (in a Shared VM the Terminal launcher opens shared).
     run.samples.push(
       await timed('shared shell window', async () => {
@@ -304,9 +437,31 @@ try {
         );
       }),
     );
-    // Another device of the room sees the shared shell's output.
+    // Another device of the room sees the shared shell's output and live P2P signals.
     if (shared) {
       const peerPage = shared.page;
+      // Measure direct P2P WebRTC link readiness between the two Desktop browser devices.
+      run.samples.push(
+        await timed('peer link formed', async () => {
+          const t0 = Date.now();
+          await page.waitForFunction(
+            () => {
+              const st = (window as unknown as { tendril?: { transport?: { status?: () => { authenticatedPeers?: number } } } }).tendril?.transport?.status?.();
+              return (st?.authenticatedPeers ?? 0) >= 1;
+            },
+            null,
+            { timeout: 15_000, polling: 50 },
+          ).catch(() => {});
+          const status = await page.evaluate(() => {
+            const st = (window as unknown as { tendril?: { transport?: { status?: () => { authenticatedPeers?: number; connections?: Array<{ via: string[] }> } } } }).tendril?.transport?.status?.();
+            return {
+              authenticatedPeers: st?.authenticatedPeers ?? 0,
+              via: (st?.connections ?? []).map((c) => c.via.join('+')).join(',') || 'none',
+            };
+          });
+          return { linkMs: Date.now() - t0, ...status };
+        }),
+      );
       run.samples.push(
         await timed('shared echo seen by peer', async () => {
           const marker = `peer-${randomUUID().slice(0, 8)}`;
@@ -318,7 +473,57 @@ try {
             .locator('.wm-window.shared[data-win-kind="terminal"] .cterm-screen', { hasText: new RegExp(`\\n${marker}\\r?\\n`) })
             .first()
             .waitFor({ state: 'attached', timeout: 120_000 });
-          return { visibleMs: Date.now() - started };
+          const visibleMs = Date.now() - started;
+          const peers = await page.evaluate(() => {
+            const st = (window as unknown as { tendril?: { transport?: { status?: () => { authenticatedPeers?: number } } } }).tendril?.transport?.status?.();
+            return st?.authenticatedPeers ?? 0;
+          });
+          return { visibleMs, authenticatedPeers: peers };
+        }),
+      );
+      // Measure real Desktop P2P live presence propagation across the two browser devices.
+      run.samples.push(
+        await timed('peer live presence', async () => {
+          const token = `pres-${randomUUID().slice(0, 8)}`;
+          const recv = peerPage.evaluate(
+            async (expected: string) => {
+              const pres = (window as unknown as {
+                __benchSession?: {
+                  presence?: {
+                    entries(): Array<{ state?: { activity?: { summary?: unknown } } }>;
+                    onChange(cb: () => void): () => void;
+                  };
+                };
+              }).__benchSession?.presence;
+              if (!pres) return { at: null as number | null, error: 'no-presence' };
+              return await new Promise<{ at: number | null; error?: string }>((resolve) => {
+                const seen = (): boolean =>
+                  pres.entries().some((e) => e?.state?.activity?.summary === expected);
+                if (seen()) { resolve({ at: Date.now() }); return; }
+                const timer = setTimeout(() => { stop(); resolve({ at: null, error: 'timeout' }); }, 15_000);
+                const stop = pres.onChange(() => {
+                  if (seen()) { clearTimeout(timer); stop(); resolve({ at: Date.now() }); }
+                });
+              });
+            },
+            token,
+          );
+          const sentAt = await page.evaluate(async (expected: string) => {
+            const pres = (window as unknown as {
+              __benchSession?: {
+                presence?: { set(section: string, value: Record<string, unknown>): Promise<unknown> };
+              };
+            }).__benchSession?.presence;
+            if (!pres) return null;
+            const now = Date.now();
+            await pres.set('activity', { phase: 'working', summary: expected });
+            return now;
+          }, token);
+          const got = await recv;
+          if (got.error) throw new Error(`peer live presence: ${got.error}`);
+          return {
+            presenceMs: sentAt !== null && got.at !== null ? Math.max(0, got.at - sentAt) : null,
+          };
         }),
       );
     }
@@ -328,7 +533,20 @@ try {
         await page.reload({ waitUntil: 'commit' });
         await waitMark(page, 'desktop.interactive', 180_000);
         await waitMark(page, 'desktop.session-ready', 180_000).catch(() => {});
-        return { marks: await desktopMarks(page), perf: await bootPerf(page) };
+        const vitals = await collectWebVitals(page);
+        return {
+          marks: await desktopMarks(page),
+          perf: await bootPerf(page),
+          vitals,
+          fcpMs: vitals.fcpMs,
+          lcpMs: vitals.lcpMs,
+          cls: vitals.cls,
+          inpMaxMs: vitals.inpMaxMs,
+          longTaskCount: vitals.longTaskCount,
+          totalBlockingMs: vitals.totalBlockingMs,
+          jsHeapMiB: vitals.jsHeapMiB,
+          domNodes: vitals.domNodes,
+        };
       }),
     );
     run.errors = profile.errors.slice(0, 10);
@@ -348,7 +566,11 @@ try {
     kinds.map((name) => {
       const sampleList = all(name);
       const numeric: Record<string, NumericSummary | string[]> = Object.fromEntries(
-        ['ms', 'roundTripMs', 'xtermAfterFrameMs', 'visibleMs', 'hostRequests']
+        [
+          'ms', 'roundTripMs', 'xtermAfterFrameMs', 'visibleMs', 'linkMs', 'presenceMs', 'authenticatedPeers', 'hostRequests',
+          'fcpMs', 'lcpMs', 'cls', 'inpMaxMs', 'longTaskCount', 'totalBlockingMs',
+          'jsHeapMiB', 'domNodes', 'openMs', 'filterMs', 'frameP95Ms', 'frameMaxMs', 'droppedFrames',
+        ]
           .filter((key) => sampleList.some((s) => typeof s[key] === 'number' && Number.isFinite(s[key] as number)))
           .map((key) => [key, summarize(sampleList.map((s) => s[key] as number))]),
       );

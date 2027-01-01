@@ -4,6 +4,8 @@
  */
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { HttpError } from "../http";
+import type { CloudAgentInvokeResult } from "./durable-agent";
+import { assertSafeExternalUrl } from "../oauth-outbound/providers";
 
 /** Generic Cloudflare Workers AI binding interface (supports modern chat + tool-calling models). */
 export interface WorkersAiBinding {
@@ -378,95 +380,15 @@ export function parseCapabilities(raw: unknown): CloudAgentCapabilities {
   };
 }
 
-function isPrivateIpv4(octets: readonly [number, number, number, number]): boolean {
-  const [a, b] = octets;
-  return (
-    a === 0 || // 0.0.0.0/8
-    a === 10 || // 10.0.0.0/8
-    a === 127 || // 127.0.0.0/8
-    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 (CGNAT)
-    (a === 169 && b === 254) || // 169.254.0.0/16 (link-local / metadata)
-    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
-    (a === 192 && b === 168) // 192.168.0.0/16
-  );
-}
+/** A turn as a page reads it. `answer` repeats `reply` for pages published before 2027, which read only that. */
+export const turnReply = (result: CloudAgentInvokeResult, requestId: string) => ({ ...result, requestId, answer: result.reply });
 
-function parseIpv4(host: string): [number, number, number, number] | null {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
-  if (!match) return null;
-  const octets = match.slice(1).map(Number);
-  return octets.every(n => n >= 0 && n <= 255) ? (octets as [number, number, number, number]) : null;
-}
-
-function parseIpv6Groups(raw: string): number[] | null {
-  if (!raw.includes(":")) return null;
-  let addr = raw;
-  const mappedDot = /:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(addr);
-  if (mappedDot) {
-    const octets = parseIpv4(mappedDot[0].slice(1));
-    if (!octets) return null;
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    addr = addr.slice(0, mappedDot.index) + `:${hi}:${lo}`;
-  }
-  const halves = addr.split("::");
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const parts = [...left, ...Array<string>(missing).fill("0"), ...right];
-  if (parts.length !== 8) return null;
-  const groups: number[] = [];
-  for (const part of parts) {
-    if (!/^[0-9a-f]{1,4}$/iu.test(part)) return null;
-    groups.push(parseInt(part, 16));
-  }
-  return groups;
-}
-
-function isBlockedIp(host: string): boolean {
-  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  const v4 = parseIpv4(bare);
-  if (v4) return isPrivateIpv4(v4);
-  const v6 = parseIpv6Groups(bare);
-  if (!v6) return false;
-  const allZero = v6.every(g => g === 0);
-  const loopback = v6.slice(0, 7).every(g => g === 0) && v6[7] === 1;
-  const ula = (v6[0]! & 0xfe00) === 0xfc00; // fc00::/7
-  const linkLocal = (v6[0]! & 0xffc0) === 0xfe80; // fe80::/10
-  if (allZero || loopback || ula || linkLocal) return true;
-  // IPv4-mapped IPv6 (::ffff:0:0/96)
-  if (v6.slice(0, 5).every(g => g === 0) && v6[5] === 0xffff) {
-    const hi = v6[6]!, lo = v6[7]!;
-    return isPrivateIpv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff]);
-  }
-  return false;
-}
-
+/** A custom provider's base URL without a trailing slash, or null when none is given. Only a public DNS name is reached. */
 export function validateBaseUrl(raw: unknown): string | null {
-  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
-  let parsed: URL;
-  try { parsed = new URL(String(raw).trim()); }
-  catch { throw new HttpError(400, "invalid_base_url", "Enter a valid https:// base URL."); }
-  if (parsed.protocol !== "https:") {
-    throw new HttpError(400, "invalid_base_url", "Custom provider base URLs must use https://.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new HttpError(400, "invalid_base_url", "Custom provider base URLs cannot include credentials.");
-  }
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/u, "");
-  // SSRF guard: refuse loopback, unspecified, CGNAT, link-local, RFC1918, ULA, IPv4-mapped IPv6, and internal hosts.
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    isBlockedIp(host)
-  ) {
-    throw new HttpError(400, "invalid_base_url", "Custom provider base URL cannot target a private or loopback host.");
-  }
-  return parsed.toString().replace(/\/+$/, "");
+  const text = raw === undefined || raw === null ? "" : String(raw).trim();
+  if (!text) return null;
+  try { return assertSafeExternalUrl(text, "Base URL").toString().replace(/\/+$/, ""); }
+  catch (error) { throw error instanceof HttpError ? new HttpError(400, "invalid_base_url", error.message) : error; }
 }
 
 export function maskKeyHint(apiKey: string): string {

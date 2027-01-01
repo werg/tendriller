@@ -10,7 +10,7 @@
  */
 import type { Context, Message, ThinkingLevel, TextContent, ImageContent } from "@earendil-works/pi-ai";
 import { readUnsealedLlmKey } from "../cloud-agents/keys";
-import { buildCloudAgentModels, parseWorkersAiResponse } from "../cloud-agents/models";
+import { buildCloudAgentModels, parseWorkersAiResponse, workersAiDeltas } from "../cloud-agents/models";
 import type { CloudAgentProviderId } from "../cloud-agents/types";
 import type { Env } from "../env";
 import { HttpError, isPlainObject } from "../http";
@@ -24,8 +24,23 @@ const MAX_EMBED_TEXT_CHARS = 8_192;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 55_000;
 
+/**
+ * What a call costs, as far as is known. Nothing until a model ran; then its reservation, whatever
+ * becomes of the answer (an asker who goes away, output that is not the JSON asked for); then what
+ * it used. So no failure after the model ran is free, and one before it is.
+ */
+export class UsageMeter {
+  private charged: number | null = null;
+  constructor(readonly reserved: number) {}
+  ran(): void { this.charged ??= this.reserved; }
+  used(units: number): void { this.charged = units; }
+  /** Units to charge, or null where no model ran. */
+  get units(): number | null { return this.charged; }
+}
+
 export interface PageAiExecutionContext {
   readonly env: Env;
+  readonly meter: UsageMeter;
   readonly ownerAccountId: string;
   readonly provider: CloudAgentProviderId;
   readonly modelId: string;
@@ -94,6 +109,7 @@ function normalizeChatInput(body: Record<string, unknown>): {
   systemPrompt: string;
   messages: NormalizedChatMessage[];
   totalChars: number;
+  images: number;
   maxTokens: number;
   temperature?: number;
   wantsJson: boolean;
@@ -185,7 +201,8 @@ function normalizeChatInput(body: Record<string, unknown>): {
     jsonSchema = body.schema;
   }
 
-  return { systemPrompt, messages, totalChars, maxTokens, temperature, wantsJson, jsonSchema };
+  const images = messages.reduce((sum, { content }) => sum + (typeof content === "string" ? 0 : content.filter(part => part.type === "image_url").length), 0);
+  return { systemPrompt, messages, totalChars, images, maxTokens, temperature, wantsJson, jsonSchema };
 }
 
 function toPiAiContext(systemPrompt: string, messages: readonly NormalizedChatMessage[]): Context {
@@ -229,79 +246,144 @@ function toPiAiContext(systemPrompt: string, messages: readonly NormalizedChatMe
   };
 }
 
-/** Estimate pre-flight minimum units needed before invoking a model (prevents starting over-budget calls). */
+/** What an image weighs in an estimate: about 1,500 tokens, whatever its file's size. */
+const IMAGE_CHARS = 4_800;
+
+/**
+ * The units a call may come to, reserved before its model is asked: all of its input, and as much
+ * output as it allows (none for BYOK). Refuses a request no model would be asked.
+ */
 export function preflightUnits(
   provider: CloudAgentProviderId,
   modelId: string,
   task: PageAiTaskKind,
   body: Record<string, unknown>,
 ): number {
-  if (provider !== "workers-ai") return 0;
-  if (task === "embed") {
-    const texts = Array.isArray(body.texts) ? body.texts : typeof body.text === "string" ? [body.text] : [];
-    const chars = texts.reduce((sum: number, t) => sum + (typeof t === "string" ? t.length : 0), 0);
-    return computeHostedAiUnits({ provider, modelId, task, inputChars: chars });
+  switch (task) {
+    case "embed":
+      return computeHostedAiUnits({ provider, modelId, task, inputChars: normalizeEmbedInput(body).totalChars });
+    case "audio":
+      return computeHostedAiUnits({ provider, modelId, task, audioBytes: Math.ceil(audioInput(body).length * 0.75) });
+    case "chat":
+    case "decide": {
+      const chat = prepareChat(task === "decide" ? decisionPrompt(body).chat : body);
+      return computeHostedAiUnits({ provider, modelId, task, inputChars: chat.inputChars + chat.images * IMAGE_CHARS, outputTokens: chat.maxTokens });
+    }
   }
-  if (task === "audio") {
-    const rawB64 = typeof body.audioBase64 === "string" ? body.audioBase64 : typeof body.audio === "string" ? body.audio : "";
-    return computeHostedAiUnits({ provider, modelId, task, audioBytes: Math.ceil(rawB64.length * 0.75) });
-  }
-  const inputStr = JSON.stringify(body.messages ?? body.prompt ?? body.input ?? "");
-  const estOut = Math.min(MAX_CHAT_OUTPUT_TOKENS, Number(body.maxTokens ?? body.max_tokens) || 512);
-  return computeHostedAiUnits({
-    provider,
-    modelId,
-    task,
-    inputChars: inputStr.length,
-    outputTokens: Math.min(estOut, 1_024),
-  });
 }
 
-/** Execute stateless `chat` (text, structured JSON, multimodal vision) on Workers AI or BYOK. */
-export async function runChatCompute(
-  ctx: PageAiExecutionContext,
-  body: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<PageAiResultEnvelope<{ text: string; thinking?: string; json?: unknown }>> {
+/** A chat request with the system prompt its model is given. */
+function prepareChat(body: Record<string, unknown>) {
   const norm = normalizeChatInput(body);
   const schemaNote = norm.wantsJson
     ? norm.jsonSchema
       ? `\n\nRespond ONLY with valid JSON conforming to this JSON Schema:\n${JSON.stringify(norm.jsonSchema)}`
       : "\n\nRespond ONLY with a single valid JSON object."
     : "";
-  const effectiveSystem = `${norm.systemPrompt}${schemaNote}`.trim();
+  const system = `${norm.systemPrompt}${schemaNote}`.trim();
+  const thinkingLevel = typeof body.thinkingLevel === "string" && body.thinkingLevel !== "off"
+    ? (body.thinkingLevel as ThinkingLevel)
+    : undefined;
+  return { ...norm, system, thinkingLevel, inputChars: norm.totalChars + system.length - norm.systemPrompt.length };
+}
 
+/** Run `work` under the asker's signal and the time one provider call may take. */
+async function withDeadline<T>(signal: AbortSignal | undefined, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error("AI request timed out.")), PROVIDER_TIMEOUT_MS);
-  const combinedSignal = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
+  const timer = setTimeout(() => ac.abort(new Error(`${what} timed out.`)), PROVIDER_TIMEOUT_MS);
+  try { return await work(signal ? AbortSignal.any([signal, ac.signal]) : ac.signal); }
+  finally { clearTimeout(timer); }
+}
 
+/** Ask a Workers AI model. One that was left while it ran has run. */
+async function runWorkersAi(ctx: PageAiExecutionContext, input: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
   try {
+    const raw = await ctx.env.AI.run(ctx.modelId, input, { signal });
+    ctx.meter.ran();
+    return raw;
+  } catch (err) {
+    if (signal.aborted) ctx.meter.ran();
+    throw err;
+  }
+}
+
+/** POST to the OpenAI-compatible API of the account's own key. A redirect is refused: its target was not checked when the key was saved. */
+async function postByok<T>(ctx: PageAiExecutionContext, path: string, body: FormData | Record<string, unknown>, what: string, signal: AbortSignal): Promise<T> {
+  const stored = await readUnsealedLlmKey(ctx.env, ctx.ownerAccountId, ctx.provider);
+  if (!stored) throw new HttpError(400, "byok_key_missing", `No API key saved for provider "${ctx.provider}".`);
+  const fallback = ctx.provider === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
+  const base = (stored.baseUrl || fallback).replace(/\/+$/, "");
+  const isForm = body instanceof FormData;
+  const res = await fetch(`${base.endsWith("/v1") ? base : `${base}/v1`}/${path}`, {
+    method: "POST",
+    signal,
+    redirect: "manual",
+    headers: { Authorization: `Bearer ${stored.apiKey}`, ...(isForm ? {} : { "Content-Type": "application/json" }) },
+    body: isForm ? body : JSON.stringify(body),
+  }).catch((err: unknown) => {
+    if (signal.aborted) ctx.meter.ran();
+    throw err;
+  });
+  const data = await res.json<T & { error?: { message?: string } }>().catch(() => null);
+  if (!res.ok || !data) throw new HttpError(502, "provider_failed", data?.error?.message || `BYOK ${what} failed (${res.status}).`);
+  ctx.meter.ran();
+  return data;
+}
+
+type ChatResult = PageAiResultEnvelope<{ text: string; thinking?: string; json?: unknown }>;
+
+/**
+ * Execute stateless `chat` (text, structured JSON, multimodal vision) on Workers AI or BYOK. With
+ * `onDelta` the model streams, and every piece goes there as it comes.
+ */
+export async function runChatCompute(
+  ctx: PageAiExecutionContext,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  onDelta?: (kind: "delta" | "thinking", delta: string) => void,
+): Promise<ChatResult> {
+  const chat = prepareChat(body);
+  return withDeadline(signal, "AI request", async combinedSignal => {
     let text = "";
     let thinking = "";
     let inputTokens = 0;
     let outputTokens = 0;
+    const add = (delta: { text?: string; thinking?: string }) => {
+      ctx.meter.ran();
+      if (delta.thinking) { thinking += delta.thinking; onDelta?.("thinking", delta.thinking); }
+      if (delta.text) { text += delta.text; onDelta?.("delta", delta.text); }
+    };
 
     if (ctx.provider === "workers-ai") {
-      if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
-      const payload: Record<string, unknown> = {
+      const raw = await runWorkersAi(ctx, {
         messages: [
-          ...(effectiveSystem ? [{ role: "system", content: effectiveSystem }] : []),
-          ...norm.messages,
+          ...(chat.system ? [{ role: "system", content: chat.system }] : []),
+          ...chat.messages,
         ],
-        max_tokens: norm.maxTokens,
-      };
-      if (norm.temperature !== undefined) payload.temperature = norm.temperature;
-      if (norm.wantsJson) {
-        payload.response_format = norm.jsonSchema
-          ? { type: "json_schema", json_schema: { name: "response", schema: norm.jsonSchema } }
-          : { type: "json_object" };
+        max_tokens: chat.maxTokens,
+        ...(onDelta ? { stream: true } : {}),
+        ...(chat.temperature !== undefined ? { temperature: chat.temperature } : {}),
+        ...(chat.wantsJson ? {
+          response_format: chat.jsonSchema
+            ? { type: "json_schema", json_schema: { name: "response", schema: chat.jsonSchema } }
+            : { type: "json_object" },
+        } : {}),
+      }, combinedSignal);
+      if (raw instanceof ReadableStream) {
+        for await (const delta of workersAiDeltas(raw as ReadableStream<Uint8Array>, combinedSignal)) {
+          add(delta);
+          inputTokens = delta.inputTokens || inputTokens;
+          outputTokens = delta.outputTokens || outputTokens;
+        }
+      } else {
+        const parsed = parseWorkersAiResponse(raw);
+        add(parsed);
+        inputTokens = parsed.usage.input;
+        outputTokens = parsed.usage.output;
       }
-      const raw = await ctx.env.AI.run(ctx.modelId, payload, { signal: combinedSignal });
-      const parsed = parseWorkersAiResponse(raw);
-      text = parsed.text;
-      thinking = parsed.thinking;
-      inputTokens = parsed.usage.input || estimateTokensFromChars(norm.totalChars + effectiveSystem.length);
-      outputTokens = parsed.usage.output || estimateTokensFromChars(text.length + thinking.length);
+      inputTokens ||= estimateTokensFromChars(chat.inputChars);
+      outputTokens ||= estimateTokensFromChars(text.length + thinking.length);
     } else {
       const { models, model } = await buildCloudAgentModels(ctx.env, {
         accountId: ctx.ownerAccountId,
@@ -309,37 +391,37 @@ export async function runChatCompute(
         modelId: ctx.modelId,
         allowByok: ctx.allowByok,
       });
-      const piCtx = toPiAiContext(effectiveSystem, norm.messages);
-      const thinkingLevel = typeof body.thinkingLevel === "string" && body.thinkingLevel !== "off"
-        ? (body.thinkingLevel as ThinkingLevel)
-        : undefined;
-      const msg = await models.completeSimple(model, piCtx, {
-        maxTokens: norm.maxTokens,
-        ...(norm.temperature !== undefined ? { temperature: norm.temperature } : {}),
-        ...(thinkingLevel ? { reasoning: thinkingLevel } : {}),
+      const options = {
+        maxTokens: chat.maxTokens,
+        ...(chat.temperature !== undefined ? { temperature: chat.temperature } : {}),
+        ...(chat.thinkingLevel ? { reasoning: chat.thinkingLevel } : {}),
         signal: combinedSignal,
-      });
-      if (msg.stopReason === "error") {
-        throw new HttpError(502, "provider_failed", msg.errorMessage || "BYOK provider returned an error.");
+      };
+      for await (const ev of models.streamSimple(model, toPiAiContext(chat.system, chat.messages), options)) {
+        if (ev.type === "text_delta") add({ text: ev.delta });
+        else if (ev.type === "thinking_delta") add({ thinking: ev.delta });
+        else if (ev.type === "done") {
+          inputTokens = ev.message.usage.input;
+          outputTokens = ev.message.usage.output;
+        } else if (ev.type === "error") {
+          if (combinedSignal.aborted) ctx.meter.ran();
+          throw new HttpError(502, "provider_failed", ev.error.errorMessage || "BYOK provider returned an error.");
+        }
       }
-      for (const block of msg.content) {
-        if (block.type === "text" && block.text) text += (text ? "\n" : "") + block.text;
-        else if (block.type === "thinking" && block.thinking) thinking += (thinking ? "\n" : "") + block.thinking;
-      }
-      inputTokens = msg.usage.input;
-      outputTokens = msg.usage.output;
+      ctx.meter.ran();
     }
 
-    const parsedJson = norm.wantsJson ? parseJsonFromModelText(text) : undefined;
     const unitsCharged = computeHostedAiUnits({
       provider: ctx.provider,
       modelId: ctx.modelId,
       task: "chat",
       inputTokens,
       outputTokens,
-      inputChars: norm.totalChars + effectiveSystem.length,
+      inputChars: chat.inputChars,
       outputChars: text.length + thinking.length,
     });
+    ctx.meter.used(unitsCharged);
+    const parsedJson = chat.wantsJson ? parseJsonFromModelText(text) : undefined;
 
     return {
       ok: true,
@@ -355,200 +437,47 @@ export async function runChatCompute(
         ...(parsedJson !== undefined ? { json: parsedJson } : {}),
       },
     };
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
+/** What a call answers, over JSON and in the last frame of a stream. */
+export const answerOf = ({ payload, ...envelope }: PageAiResultEnvelope): Record<string, unknown> => ({ ...envelope, ...payload });
+
 /**
- * Execute streaming `chat` over Server-Sent Events (`text/event-stream`),
- * emitting `start`, `thinking`, `delta`, `done`, and `error` frames.
- * Calls `onSettle(unitsCharged)` once on completion or `onFail()` on error so
- * the caller reconciles daily & monthly quotas accurately.
+ * Streaming `chat` over Server-Sent Events (`text/event-stream`): `start`, `thinking`, `delta`, `done`
+ * and `error` frames. `onEnd` runs once when the call is over, however it ended, and then
+ * `ctx.meter` says what it costs.
  */
 export function runChatComputeStream(
   ctx: PageAiExecutionContext,
   body: Record<string, unknown>,
-  hooks: {
-    signal?: AbortSignal;
-    onSettle: (unitsCharged: number) => Promise<void>;
-    onFail: () => Promise<void>;
-  },
+  { signal, onEnd }: { readonly signal?: AbortSignal; readonly onEnd: () => Promise<void> },
 ): Response {
-  const norm = normalizeChatInput(body);
-  const schemaNote = norm.wantsJson
-    ? norm.jsonSchema
-      ? `\n\nRespond ONLY with valid JSON conforming to this JSON Schema:\n${JSON.stringify(norm.jsonSchema)}`
-      : "\n\nRespond ONLY with a single valid JSON object."
-    : "";
-  const effectiveSystem = `${norm.systemPrompt}${schemaNote}`.trim();
   const encoder = new TextEncoder();
-  const sseFrame = (event: string, data: unknown) =>
-    encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-
+  const left = new AbortController();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(new Error("AI stream timed out.")), PROVIDER_TIMEOUT_MS);
-      const combinedSignal = hooks.signal ? AbortSignal.any([hooks.signal, ac.signal]) : ac.signal;
-      let settled = false;
+      // Nobody reads a stream that was left, and it takes nothing more
+      const send = (event: string, data: unknown) => {
+        if (!left.signal.aborted) controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      let last: [string, unknown];
       try {
-        controller.enqueue(sseFrame("start", {
-          provider: ctx.provider,
-          model: ctx.modelId,
-          isByok: ctx.provider !== "workers-ai",
-        }));
-
-        let fullText = "";
-        let fullThinking = "";
-        let inputTokens = 0;
-        let outputTokens = 0;
-
-        if (ctx.provider === "workers-ai") {
-          if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
-          const payload: Record<string, unknown> = {
-            messages: [
-              ...(effectiveSystem ? [{ role: "system", content: effectiveSystem }] : []),
-              ...norm.messages,
-            ],
-            max_tokens: norm.maxTokens,
-            stream: true,
-          };
-          if (norm.temperature !== undefined) payload.temperature = norm.temperature;
-          if (norm.wantsJson) {
-            payload.response_format = norm.jsonSchema
-              ? { type: "json_schema", json_schema: { name: "response", schema: norm.jsonSchema } }
-              : { type: "json_object" };
-          }
-          const raw = await ctx.env.AI.run(ctx.modelId, payload, { signal: combinedSignal });
-          if (raw && typeof (raw as ReadableStream).getReader === "function") {
-            const reader = (raw as ReadableStream<Uint8Array>).getReader();
-            const dec = new TextDecoder();
-            let buf = "";
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              buf += dec.decode(value, { stream: true });
-              let nl = buf.indexOf("\n");
-              while (nl >= 0) {
-                const line = buf.slice(0, nl).trim();
-                buf = buf.slice(nl + 1);
-                nl = buf.indexOf("\n");
-                if (!line.startsWith("data:")) continue;
-                const dataStr = line.slice(5).trim();
-                if (!dataStr || dataStr === "[DONE]") continue;
-                try {
-                  const chunk = JSON.parse(dataStr) as Record<string, unknown>;
-                  const choices = Array.isArray(chunk.choices) ? chunk.choices : null;
-                  const deltaObj = choices?.[0] && isPlainObject(choices[0]) && isPlainObject((choices[0] as Record<string, unknown>).delta)
-                    ? ((choices[0] as Record<string, unknown>).delta as Record<string, unknown>)
-                    : null;
-                  const textDelta = typeof deltaObj?.content === "string"
-                    ? deltaObj.content
-                    : typeof chunk.response === "string"
-                      ? chunk.response
-                      : "";
-                  const thinkDelta = typeof deltaObj?.reasoning_content === "string"
-                    ? deltaObj.reasoning_content
-                    : "";
-                  if (thinkDelta) {
-                    fullThinking += thinkDelta;
-                    controller.enqueue(sseFrame("thinking", { delta: thinkDelta }));
-                  }
-                  if (textDelta) {
-                    fullText += textDelta;
-                    controller.enqueue(sseFrame("delta", { delta: textDelta }));
-                  }
-                  if (isPlainObject(chunk.usage)) {
-                    inputTokens = Number(chunk.usage.prompt_tokens ?? chunk.usage.input_tokens ?? inputTokens) || inputTokens;
-                    outputTokens = Number(chunk.usage.completion_tokens ?? chunk.usage.output_tokens ?? outputTokens) || outputTokens;
-                  }
-                } catch { /* ignore malformed chunk */ }
-              }
-            }
-          } else {
-            const parsed = parseWorkersAiResponse(raw);
-            if (parsed.thinking) {
-              fullThinking = parsed.thinking;
-              controller.enqueue(sseFrame("thinking", { delta: parsed.thinking }));
-            }
-            if (parsed.text) {
-              fullText = parsed.text;
-              controller.enqueue(sseFrame("delta", { delta: parsed.text }));
-            }
-            inputTokens = parsed.usage.input;
-            outputTokens = parsed.usage.output;
-          }
-          inputTokens = inputTokens || estimateTokensFromChars(norm.totalChars + effectiveSystem.length);
-          outputTokens = outputTokens || estimateTokensFromChars(fullText.length + fullThinking.length);
-        } else {
-          const { models, model } = await buildCloudAgentModels(ctx.env, {
-            accountId: ctx.ownerAccountId,
-            provider: ctx.provider,
-            modelId: ctx.modelId,
-            allowByok: ctx.allowByok,
-          });
-          const piCtx = toPiAiContext(effectiveSystem, norm.messages);
-          const thinkingLevel = typeof body.thinkingLevel === "string" && body.thinkingLevel !== "off"
-            ? (body.thinkingLevel as ThinkingLevel)
-            : undefined;
-          const evStream = models.streamSimple(model, piCtx, {
-            maxTokens: norm.maxTokens,
-            ...(norm.temperature !== undefined ? { temperature: norm.temperature } : {}),
-            ...(thinkingLevel ? { reasoning: thinkingLevel } : {}),
-            signal: combinedSignal,
-          });
-          for await (const ev of evStream) {
-            if (ev.type === "text_delta" && ev.delta) {
-              fullText += ev.delta;
-              controller.enqueue(sseFrame("delta", { delta: ev.delta }));
-            } else if (ev.type === "thinking_delta" && ev.delta) {
-              fullThinking += ev.delta;
-              controller.enqueue(sseFrame("thinking", { delta: ev.delta }));
-            } else if (ev.type === "done") {
-              inputTokens = ev.message.usage.input;
-              outputTokens = ev.message.usage.output;
-            } else if (ev.type === "error") {
-              throw new HttpError(502, "provider_failed", ev.error.errorMessage || "BYOK stream failed.");
-            }
-          }
-        }
-
-        const parsedJson = norm.wantsJson ? parseJsonFromModelText(fullText) : undefined;
-        const unitsCharged = computeHostedAiUnits({
-          provider: ctx.provider,
-          modelId: ctx.modelId,
-          task: "chat",
-          inputTokens,
-          outputTokens,
-          inputChars: norm.totalChars + effectiveSystem.length,
-          outputChars: fullText.length + fullThinking.length,
-        });
-        await hooks.onSettle(unitsCharged);
-        settled = true;
-        controller.enqueue(sseFrame("done", {
-          ok: true,
-          task: "chat",
-          provider: ctx.provider,
-          model: ctx.modelId,
-          isByok: ctx.provider !== "workers-ai",
-          unitsCharged,
-          usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
-          text: fullText,
-          ...(fullThinking ? { thinking: fullThinking } : {}),
-          ...(parsedJson !== undefined ? { json: parsedJson } : {}),
-        }));
+        send("start", { provider: ctx.provider, model: ctx.modelId, isByok: ctx.provider !== "workers-ai" });
+        const result = await runChatCompute(ctx, body, signal ? AbortSignal.any([signal, left.signal]) : left.signal,
+          (kind, delta) => send(kind, { delta }));
+        last = ["done", answerOf(result)];
       } catch (err) {
-        if (!settled) await hooks.onFail().catch(() => {});
-        controller.enqueue(sseFrame("error", {
+        last = ["error", {
           code: err instanceof HttpError ? err.code : "stream_failed",
           message: err instanceof Error ? err.message : String(err),
-        }));
-      } finally {
-        clearTimeout(timer);
-        controller.close();
+        }];
       }
+      await onEnd().catch(err => { console.error("Page AI stream not settled", err); });
+      send(...last);
+      if (!left.signal.aborted) controller.close();
     },
+    cancel() { left.abort(new Error("The reader left.")); },
   });
 
   return new Response(stream, {
@@ -635,12 +564,8 @@ function normalizeDecisionQuestions(body: Record<string, unknown>): Record<strin
   };
 }
 
-/** Execute structured `decide` (classification, routing, boolean gate, rubric scoring) on Workers AI or BYOK. */
-export async function runDecideCompute(
-  ctx: PageAiExecutionContext,
-  body: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<PageAiResultEnvelope<{ answers: Record<string, unknown>; decision?: unknown }>> {
+/** The questions a `decide` call asks, and the chat request that asks them. */
+function decisionPrompt(body: Record<string, unknown>): { questions: Record<string, DecisionQuestionSpec>; chat: Record<string, unknown> } {
   const questions = normalizeDecisionQuestions(body);
   const inputPayload = body.input ?? body.state ?? body.text;
   if (inputPayload === undefined || inputPayload === null || (typeof inputPayload === "string" && !inputPayload.trim())) {
@@ -702,17 +627,26 @@ export async function runDecideCompute(
     questions,
   }, null, 2);
 
-  const chatResult = await runChatCompute(
-    ctx,
-    {
+  return {
+    questions,
+    chat: {
       system,
       prompt: userPrompt,
       responseFormat: { type: "json_schema", schema },
       temperature: 0,
       maxTokens: Math.min(1_024, Math.max(256, Object.keys(questions).length * 160)),
     },
-    signal,
-  );
+  };
+}
+
+/** Execute structured `decide` (classification, routing, boolean gate, rubric scoring) on Workers AI or BYOK. */
+export async function runDecideCompute(
+  ctx: PageAiExecutionContext,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<PageAiResultEnvelope<{ answers: Record<string, unknown>; decision?: unknown }>> {
+  const { questions, chat } = decisionPrompt(body);
+  const chatResult = await runChatCompute(ctx, chat, signal);
 
   const rawAnswers = isPlainObject(chatResult.payload.json) ? chatResult.payload.json : {};
   const validated: Record<string, unknown> = {};
@@ -763,76 +697,46 @@ export async function runDecideCompute(
   };
 }
 
+function normalizeEmbedInput(body: Record<string, unknown>): { texts: string[]; totalChars: number } {
+  const given = body.texts ?? body.input ?? body.text;
+  const items: unknown[] = Array.isArray(given) ? given : typeof given === "string" ? [given] : [];
+  if (items.length === 0 || items.length > MAX_EMBED_TEXTS) {
+    throw new HttpError(400, "invalid_texts", `Provide 1–${MAX_EMBED_TEXTS} strings in \`texts\`.`);
+  }
+  const texts: string[] = [];
+  let totalChars = 0;
+  for (const item of items) {
+    if (typeof item !== "string" || !item.trim()) throw new HttpError(400, "invalid_texts", "Every item in `texts` must be a non-empty string.");
+    if (item.length > MAX_EMBED_TEXT_CHARS) throw new HttpError(413, "text_too_large", `Each text must be at most ${MAX_EMBED_TEXT_CHARS} chars.`);
+    texts.push(item);
+    totalChars += item.length;
+  }
+  return { texts, totalChars };
+}
+
 /** Execute stateless `embed` (dense vectors for `sqlite-vec` hybrid search) on Workers AI or BYOK. */
 export async function runEmbedCompute(
   ctx: PageAiExecutionContext,
   body: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<PageAiResultEnvelope<{ dimensions: number; embeddings: number[][] }>> {
-  const texts = Array.isArray(body.texts)
-    ? body.texts
-    : Array.isArray(body.input)
-      ? body.input
-      : typeof body.text === "string"
-        ? [body.text]
-        : typeof body.input === "string"
-          ? [body.input]
-          : null;
-  if (!texts || texts.length === 0 || texts.length > MAX_EMBED_TEXTS) {
-    throw new HttpError(400, "invalid_texts", `Provide 1–${MAX_EMBED_TEXTS} strings in \`texts\`.`);
-  }
-  const cleanTexts: string[] = [];
-  let totalChars = 0;
-  for (const item of texts) {
-    if (typeof item !== "string" || !item.trim()) throw new HttpError(400, "invalid_texts", "Every item in `texts` must be a non-empty string.");
-    if (item.length > MAX_EMBED_TEXT_CHARS) throw new HttpError(413, "text_too_large", `Each text must be at most ${MAX_EMBED_TEXT_CHARS} chars.`);
-    cleanTexts.push(item);
-    totalChars += item.length;
-  }
-
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error("Embedding request timed out.")), PROVIDER_TIMEOUT_MS);
-  const combinedSignal = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
-
-  try {
-    let embeddings: number[][] = [];
+  const { texts, totalChars } = normalizeEmbedInput(body);
+  return withDeadline(signal, "Embedding request", async combinedSignal => {
+    let embeddings: number[][];
     if (ctx.provider === "workers-ai") {
-      if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
-      const raw = await ctx.env.AI.run(ctx.modelId, { text: cleanTexts }, { signal: combinedSignal });
-      if (isPlainObject(raw) && Array.isArray(raw.data)) {
-        embeddings = raw.data.map(row => (Array.isArray(row) ? row : isPlainObject(row) && Array.isArray(row.embedding) ? row.embedding : [])) as number[][];
-      } else {
+      const raw = await runWorkersAi(ctx, { text: texts }, combinedSignal);
+      if (!isPlainObject(raw) || !Array.isArray(raw.data)) {
         throw new HttpError(502, "invalid_embed_output", "Workers AI returned unexpected embeddings output.");
       }
+      embeddings = raw.data.map(row => (Array.isArray(row) ? row : isPlainObject(row) && Array.isArray(row.embedding) ? row.embedding : [])) as number[][];
     } else {
-      const stored = await readUnsealedLlmKey(ctx.env, ctx.ownerAccountId, ctx.provider);
-      if (!stored) throw new HttpError(400, "byok_key_missing", `No API key saved for provider "${ctx.provider}".`);
-      const defaultBase = ctx.provider === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
-      const base = (stored.baseUrl || defaultBase).replace(/\/+$/, "");
-      const endpoint = base.endsWith("/v1") ? `${base}/embeddings` : `${base}/v1/embeddings`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        signal: combinedSignal,
-        headers: {
-          Authorization: `Bearer ${stored.apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ model: ctx.modelId, input: cleanTexts }),
-      });
-      const data = await res.json<{ data?: Array<{ embedding?: number[] }>; error?: { message?: string } }>().catch(() => null);
-      if (!res.ok || !Array.isArray(data?.data)) {
-        throw new HttpError(502, "provider_failed", data?.error?.message || `BYOK embeddings failed (${res.status}).`);
-      }
-      embeddings = data.data.map(d => d.embedding ?? []);
+      const { data } = await postByok<{ data?: Array<{ embedding?: number[] }> }>(ctx, "embeddings", { model: ctx.modelId, input: texts }, "embeddings", combinedSignal);
+      if (!Array.isArray(data)) throw new HttpError(502, "invalid_embed_output", "The provider returned unexpected embeddings output.");
+      embeddings = data.map(d => d.embedding ?? []);
     }
 
-    const dimensions = embeddings[0]?.length ?? 0;
-    const unitsCharged = computeHostedAiUnits({
-      provider: ctx.provider,
-      modelId: ctx.modelId,
-      task: "embed",
-      inputChars: totalChars,
-    });
+    const unitsCharged = computeHostedAiUnits({ provider: ctx.provider, modelId: ctx.modelId, task: "embed", inputChars: totalChars });
+    ctx.meter.used(unitsCharged);
     return {
       ok: true,
       task: "embed",
@@ -840,12 +744,14 @@ export async function runEmbedCompute(
       model: ctx.modelId,
       isByok: ctx.provider !== "workers-ai",
       unitsCharged,
-      payload: { dimensions, embeddings },
+      payload: { dimensions: embeddings[0]?.length ?? 0, embeddings },
     };
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
+
+/** The base64 recording of a transcription request, or ''. */
+const audioInput = (body: Record<string, unknown>): string =>
+  typeof body.audioBase64 === "string" ? body.audioBase64 : typeof body.audio === "string" ? body.audio : "";
 
 /** Execute stateless `audio` speech-to-text transcription on Workers AI or BYOK. */
 export async function runAudioCompute(
@@ -853,11 +759,7 @@ export async function runAudioCompute(
   body: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<PageAiResultEnvelope<{ text: string; language?: string }>> {
-  const rawB64 = typeof body.audioBase64 === "string"
-    ? body.audioBase64
-    : typeof body.audio === "string"
-      ? body.audio
-      : "";
+  const rawB64 = audioInput(body);
   if (!rawB64.trim()) {
     throw new HttpError(400, "invalid_audio", "Provide `audioBase64` (base64 or data:audio/... URL).");
   }
@@ -875,61 +777,33 @@ export async function runAudioCompute(
     ? body.language.trim()
     : undefined;
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error("Audio transcription timed out.")), PROVIDER_TIMEOUT_MS);
-  const combinedSignal = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
-
-  try {
-    let text = "";
+  return withDeadline(signal, "Audio transcription", async combinedSignal => {
+    let text: string;
     let detectedLanguage = language;
-
     if (ctx.provider === "workers-ai") {
-      if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
-      const input: Record<string, unknown> = {
+      const raw = await runWorkersAi(ctx, {
         audio: encodeBase64Bytes(bytes),
         ...(language ? { language } : {}),
         ...(typeof body.prompt === "string" && body.prompt.trim() ? { initial_prompt: body.prompt.trim().slice(0, 500) } : {}),
-      };
-      const raw = await ctx.env.AI.run(ctx.modelId, input, { signal: combinedSignal });
-      if (isPlainObject(raw) && typeof raw.text === "string") {
-        text = raw.text;
-        if (isPlainObject(raw.transcription_info) && typeof raw.transcription_info.language === "string") {
-          detectedLanguage = raw.transcription_info.language;
-        }
-      } else {
+      }, combinedSignal);
+      if (!isPlainObject(raw) || typeof raw.text !== "string") {
         throw new HttpError(502, "invalid_audio_output", "Workers AI returned unexpected transcription output.");
       }
+      text = raw.text;
+      if (isPlainObject(raw.transcription_info) && typeof raw.transcription_info.language === "string") detectedLanguage = raw.transcription_info.language;
     } else {
-      const stored = await readUnsealedLlmKey(ctx.env, ctx.ownerAccountId, ctx.provider);
-      if (!stored) throw new HttpError(400, "byok_key_missing", `No API key saved for provider "${ctx.provider}".`);
-      const base = (stored.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-      const endpoint = base.endsWith("/v1") ? `${base}/audio/transcriptions` : `${base}/v1/audio/transcriptions`;
       const form = new FormData();
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      form.append("file", new Blob([copy.buffer], { type: mimeType }), "audio.webm");
+      form.append("file", new Blob([bytes], { type: mimeType }), "audio.webm");
       form.append("model", ctx.modelId);
       if (language) form.append("language", language);
-      const res = await fetch(endpoint, {
-        method: "POST",
-        signal: combinedSignal,
-        headers: { Authorization: `Bearer ${stored.apiKey}` },
-        body: form,
-      });
-      const data = await res.json<{ text?: string; language?: string; error?: { message?: string } }>().catch(() => null);
-      if (!res.ok || typeof data?.text !== "string") {
-        throw new HttpError(502, "provider_failed", data?.error?.message || `BYOK transcription failed (${res.status}).`);
-      }
+      const data = await postByok<{ text?: string; language?: string }>(ctx, "audio/transcriptions", form, "transcription", combinedSignal);
+      if (typeof data.text !== "string") throw new HttpError(502, "invalid_audio_output", "The provider returned unexpected transcription output.");
       text = data.text;
       if (typeof data.language === "string") detectedLanguage = data.language;
     }
 
-    const unitsCharged = computeHostedAiUnits({
-      provider: ctx.provider,
-      modelId: ctx.modelId,
-      task: "audio",
-      audioBytes: bytes.byteLength,
-    });
+    const unitsCharged = computeHostedAiUnits({ provider: ctx.provider, modelId: ctx.modelId, task: "audio", audioBytes: bytes.byteLength });
+    ctx.meter.used(unitsCharged);
     return {
       ok: true,
       task: "audio",
@@ -939,7 +813,5 @@ export async function runAudioCompute(
       unitsCharged,
       payload: { text, ...(detectedLanguage ? { language: detectedLanguage } : {}) },
     };
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }

@@ -11,15 +11,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import type { createCompanion } from '@tendriller/kit/helpers/session-companion';
 import { samePrincipal } from '@tendriller/core/principal';
 import { attachPage } from './agent.ts';
 import type { AttachedSession } from './agent.ts';
+import { intFlag } from './args.ts';
 import type { Flags } from './args.ts';
+import { agentHost } from './agent-host.ts';
 import { beginListening, confirmListening } from './page-listening.ts';
-import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './page-publish.ts';
-import { readInstance } from './template-registry.ts';
+import { createPageFromTemplate } from './page-publish.ts';
+import { detectRepoRoot, findSessionInstance, importSharedKitModule, listInstances, listTemplates, rawParams, readInstance } from './template-registry.ts';
+import { hookArguments, hooksConfig, installHooks, portableHookCommand } from './harness-hooks.ts';
+import type { HookHarness, HooksConfig } from './harness-hooks.ts';
 import {
   acquireLease,
   ensureAgentRunning,
@@ -29,8 +32,10 @@ import {
   releaseLease,
   sweepLeases,
   touchLease,
+  waiterLease,
   writeCliLaunchers,
 } from './session-leases.ts';
+import { firstFound } from './session.ts';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.ts';
 import { readEffectiveConfigSync } from './config-cascade.ts';
 import { emitOscStatus, phaseToOscState } from './osc-status.ts';
@@ -42,6 +47,12 @@ import type { Workspace } from './workspace.ts';
 export type StoredOperation = Awaited<ReturnType<NonNullable<AttachedSession['command']>>>;
 export type Companion = ReturnType<typeof createCompanion<StoredOperation>>;
 export type TemplateListing = Awaited<ReturnType<typeof listTemplates>>[number];
+
+/** What the CLI uses of the page's own copy of the session companion helper. */
+interface CompanionKit {
+  createCompanion(session: AttachedSession, options: { flushMs: number }): Companion;
+  pendingMessages(feed: unknown, options: { selfPublicKey: string; members: unknown }): PageMessage[];
+}
 
 /** A member of the page's roster, used to identify who sent each incoming message. */
 export interface PageMember {
@@ -120,25 +131,12 @@ export interface CompanionRef {
   lasting?: boolean;
 }
 
-interface HookEntry {
-  hooks?: { command?: unknown }[];
-  command?: unknown;
-}
-type HookMap = Record<string, HookEntry[]>;
 type RunCompanion = <T>(fn: (companion: Companion) => T | Promise<T>) => Promise<T>;
 
 const fail = (code: string, message: string, exit = 64) => Object.assign(Error(message), { code, exit });
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/u;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
-/** The workspace's own copy of a starter helper (its kit), so page and CLI share one domain. */
-const kitModule = (workspace: Pick<Workspace, 'root'>, path: string): string => {
-  const local = join(workspace.root, path);
-  if (existsSync(local)) return pathToFileURL(local).href;
-  const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//, ''));
-  if (existsSync(pkgPath)) return pathToFileURL(pkgPath).href;
-  return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
-};
 const sessionFile = (workspace: Workspace, id: string): string => join(workspace.paths.secret, 'sessions', `${sha(id).slice(0, 32)}.json`);
 
 /** The session id: --agent-session, then the harness's own variable, then TENDRIL_SESSION. */
@@ -154,12 +152,9 @@ export function sessionIdFrom(flags: Flags = {}, env: NodeJS.ProcessEnv = proces
   return String(id);
 }
 
-/** Which agent host runs this shell, from the variables each host sets. */
+/** The host a session's page and lease name: the coding agent's, or what TENDRIL_SESSION_HOST says. */
 export function detectHost(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE) return 'claude-code';
-  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return 'codex';
-  if (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS) return 'antigravity';
-  return env.TENDRIL_SESSION_HOST || 'agent';
+  return agentHost(env) ?? (env.TENDRIL_SESSION_HOST || 'agent');
 }
 
 function normalizeHarness(value: string | undefined, input: HookInput = {}, env: NodeJS.ProcessEnv = process.env): string {
@@ -169,7 +164,7 @@ function normalizeHarness(value: string | undefined, input: HookInput = {}, env:
   if (raw === 'antigravity' || raw === 'agy') return 'antigravity';
   if (typeof input.conversationId === 'string' || typeof input.hookEventName === 'string') return 'antigravity';
   if (typeof input.session_id === 'string') {
-    if (typeof input.turn_id === 'string' || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return 'codex';
+    if (typeof input.turn_id === 'string' || agentHost(env) === 'codex') return 'codex';
     return 'claude-code';
   }
   const detected = detectHost(env);
@@ -260,7 +255,7 @@ async function withCompanion<T>(
   { signal, timeoutMs = 15_000, sessionId = null }: { signal?: AbortSignal; timeoutMs?: number; sessionId?: string | null } = {},
 ): Promise<T> {
   if (sessionId) await touchLease(workspace, sessionId, { slug }).catch(() => {});
-  const { createCompanion } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
+  const { createCompanion } = await importSharedKitModule<CompanionKit>(workspace.root, 'helpers/session-companion');
   const owned = await attachPage(workspace, slug, { signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
   try { return await run(createCompanion(owned.session, { flushMs: 0 }), owned.session); }
   finally { await owned.detach().catch(() => {}); }
@@ -703,23 +698,23 @@ export async function collectWaitMessages<M extends PageMessage>(
   return fresh;
 }
 
+/** How long a `wait` lasts (`--timeout` seconds, half an hour by default, a day at most). */
+export const waitTimeoutMs = (flags: Flags): number => Math.min(Math.max(intFlag(flags.timeout, 'timeout', 1800), 1), 86_400) * 1000;
+
+/** A wait reads the local snapshot again this often, should a notice of a change be missed; no network poll. */
+export const RESCAN_MS = 5_000;
+
 /** Wait once. The host, not the waiter, decides whether process exit can wake a conversation. */
 async function waitForMessages(workspace: Workspace, page: CompanionRef, flags: Flags, signal?: AbortSignal) {
-  const timeoutMs = Math.max(Number(flags.timeout ?? 1800), 1) * 1000;
+  const timeoutMs = waitTimeoutMs(flags);
   const timeout = AbortSignal.timeout(timeoutMs);
   const lifetime = AbortSignal.any([timeout, ...(signal ? [signal] : [])]);
   const sessionId = sessionIdFrom(flags) ?? page.session?.id ?? page.slug;
-  const { pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
-  const { announceAgentPresence } = await import(kitModule(workspace, 'shared/helpers/agent-requests.mjs'));
-  const waiterLeaseId = `wait:${sessionId}:${process.pid}`;
+  const { pendingMessages } = await importSharedKitModule<CompanionKit>(workspace.root, 'helpers/session-companion');
+  const { announceAgentPresence } = await importSharedKitModule<typeof import('@tendriller/kit/helpers/agent-requests')>(workspace.root, 'helpers/agent-requests');
   const host = detectHost();
   await touchLease(workspace, sessionId, { host, slug: page.slug, create: true }).catch(() => {});
-  await acquireLease(workspace, { sessionId: waiterLeaseId, host, slug: page.slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
-  const heartbeat = setInterval(() => {
-    void touchLease(workspace, sessionId, { slug: page.slug }).catch(() => {});
-    void touchLease(workspace, waiterLeaseId, { slug: page.slug }).catch(() => {});
-  }, 60_000);
-  heartbeat.unref?.();
+  const release = await waiterLease(workspace, { waiter: `wait:${sessionId}`, session: sessionId, host, slug: page.slug, timeoutMs });
   let owned: Awaited<ReturnType<typeof attachPage>> | undefined;
   let card: { close(): Promise<unknown> } | undefined;
   const noMessages = () => ({ slug: page.slug, messages: [], timedOut: true });
@@ -733,37 +728,29 @@ async function waitForMessages(workspace: Workspace, page: CompanionRef, flags: 
     const pageHandle = wsPage?.handle ?? workspace.config.agent.handle;
     const pageBio = wsPage?.bio !== undefined ? wsPage.bio : (workspace.config.agent.bio ?? '');
     card = announceAgentPresence(owned.session, { handle: pageHandle, bio: pageBio, role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
-    for (;;) {
-      lifetime.throwIfAborted();
+    const { session } = owned;
+    const found = await firstFound(session, async () => {
       const [feedResult, members] = await Promise.all([
-        owned.session.query('agentFeed', null),
-        typeof owned.session.members === 'function' ? owned.session.members().catch(() => []) : Promise.resolve([]),
+        session.query('agentFeed', null),
+        typeof session.members === 'function' ? session.members().catch(() => []) : Promise.resolve([]),
       ]);
       const feed = (feedResult as { value: unknown }).value;
       const pending = attachMessageAuthors(
-        pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey, members }),
+        pendingMessages(feed, { selfPublicKey: session.identity.publicKey, members }),
         members,
       );
       const fresh = await collectWaitMessages(workspace, sessionId, pending, { replayPending: Boolean(flags['replay-pending']) });
-      if (fresh.length) return { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh, { members }) };
-      // Close the read/subscribe gap and recover from missed notices by re-reading
-      // the local snapshot periodically, without changing history or issuing a network poll.
-      const rescan = AbortSignal.timeout(5_000);
-      const changeSignal = AbortSignal.any([lifetime, rescan]);
-      try { for await (const _ of owned.session.changes({ signal: changeSignal })) break; }
-      catch (error) {
-        if (lifetime.aborted) lifetime.throwIfAborted();
-        if (!rescan.aborted) throw error;
-      }
-    }
+      return fresh.length ? { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh, { members }) } : null;
+    }, lifetime, { rescanMs: RESCAN_MS });
+    signal?.throwIfAborted();
+    return found ?? noMessages();
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     if (timeout.aborted && owned) return noMessages();
     if (timeout.aborted) throw fail('OWNER_UNREACHABLE', 'The page owner did not become available before the wait deadline.');
     throw error;
   } finally {
-    clearInterval(heartbeat);
-    await releaseLease(workspace, waiterLeaseId).catch(() => {});
+    await release();
     await card?.close().catch(() => {});
     await owned?.detach().catch(() => {});
   }
@@ -951,7 +938,7 @@ async function pendingFor(
   sessionId: string,
   { includeDelivered = false, signal }: { includeDelivered?: boolean; signal?: AbortSignal } = {},
 ): Promise<PageMessage[]> {
-  const { pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
+  const { pendingMessages } = await importSharedKitModule<CompanionKit>(workspace.root, 'helpers/session-companion');
   const owned = await attachPage(workspace, instance.slug, { signal: AbortSignal.any([AbortSignal.timeout(4000), ...(signal ? [signal] : [])]) });
   try {
     const [feedResult, members] = await Promise.all([
@@ -977,7 +964,7 @@ function startGuidance(
   const waitHint = harness === 'antigravity'
     ? 'When the person wants to steer while you are idle, run `tendril session wait` (or `tendril hub wait --handle <name>`) as a non-daemon background command (IsDaemon: false) so its completion reactively wakes you, and re-arm it after handling each message.'
     : harness === 'codex'
-      ? 'Page messages arrive automatically on prompt, tool boundaries, and turn end. For unattended steering while idle, keep `tendril session wait` / `tendril hub wait --handle <name>` running in the background or use `consumers/codex-queue.mjs`.'
+      ? 'Page messages arrive automatically on prompt, tool boundaries, and turn end. For unattended steering while idle, keep `tendril session wait` / `tendril hub wait --handle <name>` running in the background or use `consumers/codex-queue.ts`.'
       : 'Page messages arrive in your context after tool calls and at turn end; when the person wants to steer while you are idle, keep `tendril session wait` / `tendril hub wait --handle <name>` running as a background task and run it again after each message.';
   const endHint = harness === 'antigravity'
     ? 'Always run `tendril hub end --handle <name>` or `tendril session end --summary "…"` when work finishes so leases release and the shared on-demand client shuts down when no sessions remain.'
@@ -1199,139 +1186,64 @@ export async function harnessHook(
   } catch { return undefined; }
 }
 
-function buildHookCommand(
-  workspace: Workspace,
-  { harness, event, portable = false, eager = false, cli }: { harness?: string; event?: string; portable?: boolean; eager?: boolean; cli?: string } = {},
-): string {
-  const harnessFlag = harness && harness !== 'claude-code' ? ` --harness ${harness}` : '';
-  const eagerFlag = event === 'session-start' && eager ? ' --eager' : '';
-  if (portable) {
-    // Fail open: no `tendril` on PATH, or one that fails (a crash, a broken install), never fails the
-    // harness's turn. No `exec`: with it the shell is gone and `|| exit 0` never runs
-    return `command -v tendril >/dev/null 2>&1 || exit 0; tendril session hook${harnessFlag} ${event}${eagerFlag} || exit 0`;
-  }
-  const defaultMjs = join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs');
-  const resolvedCli = cli ?? (isStandaloneBinary() ? process.execPath : defaultMjs);
+/** What a local (not portable) hook runs: this workspace's own CLI, by absolute path. */
+function localHookCommand(workspace: Workspace, cli: string | undefined): (args: string) => string {
+  const resolvedCli = cli ?? (isStandaloneBinary() ? process.execPath : join(workspace.root, 'node_modules', '@tendriller', 'tools', 'bin', 'tendril.mjs'));
   if (!cli && !existsSync(resolvedCli)) throw fail('tendril_cli_missing', `${resolvedCli} is missing; run npm ci --ignore-scripts in the workspace, pass --cli PATH, or use --portable.`, 1);
   const runner = /\.[mc]?js$/iu.test(resolvedCli) ? `${JSON.stringify(process.execPath)} ${JSON.stringify(resolvedCli)}` : JSON.stringify(resolvedCli);
-  return `${runner} --workspace ${JSON.stringify(workspace.root)} session hook${harnessFlag} ${event}${eagerFlag}`;
+  return args => `${runner} --workspace ${JSON.stringify(workspace.root)} ${args}`;
 }
 
-/** Generate hook configuration for Claude Code, Codex, Antigravity, or all three. */
-export function harnessHooksConfig(workspace: Workspace, flags: Flags = {}) {
-  const target = String(flags.harness ?? 'claude').trim().toLowerCase();
-  const portable = Boolean(flags.portable);
-  const eager = Boolean(flags.eager);
-  const cli = flags.cli;
+const HOOK_FILES: Readonly<Record<HookHarness, string>> = {
+  'claude-code': '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
+};
 
-  const claudeOrCodex = (harness: string) => {
-    const cmd = (event: string) => buildHookCommand(workspace, { harness, event, portable, eager, cli });
-    const entry = (event: string, timeout: number, matcher?: string) => [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: cmd(event), timeout }] }];
-    return {
-      hooks: {
-        SessionStart: entry('session-start', 30, 'startup|resume|clear|compact'),
-        UserPromptSubmit: entry('prompt', 10),
-        PostToolUse: entry('post-tool', 10, '*'),
-        Stop: entry('stop', 10),
-        SessionEnd: entry('session-end', 20),
-      },
-      ...(harness === 'claude-code' && !portable ? { env: { TENDRIL_WORKSPACE: workspace.root } } : {}),
-    };
-  };
-
-  const antigravity = () => {
-    const cmd = (event: string) => buildHookCommand(workspace, { harness: 'antigravity', event, portable, eager, cli });
-    return {
-      'tendriller-session': {
-        SessionStart: [{ type: 'command', command: cmd('session-start'), timeout: 30 }],
-        PreInvocation: [{ type: 'command', command: cmd('pre-invocation'), timeout: 10 }],
-        Stop: [{ type: 'command', command: cmd('stop'), timeout: 10 }],
-      },
-    };
-  };
-
-  if (target === 'claude' || target === 'claude-code') return claudeOrCodex('claude-code');
-  if (target === 'codex') return claudeOrCodex('codex');
-  if (target === 'antigravity' || target === 'agy') return antigravity();
-  if (target === 'all') {
-    return {
-      claude: { file: '.claude/settings.json', config: claudeOrCodex('claude-code') },
-      codex: { file: '.codex/hooks.json', config: claudeOrCodex('codex') },
-      antigravity: { file: '.agents/hooks.json', config: antigravity() },
-    };
-  }
+/** The harnesses `--harness` names. */
+function hookHarnesses(value: string): HookHarness[] {
+  const target = value.trim().toLowerCase();
+  if (target === 'all') return ['claude-code', 'codex', 'antigravity'];
+  if (target === 'claude' || target === 'claude-code') return ['claude-code'];
+  if (target === 'codex') return ['codex'];
+  if (target === 'antigravity' || target === 'agy') return ['antigravity'];
   throw fail('harness_unknown', `Unknown --harness ${target}. Use claude, codex, antigravity or all.`);
 }
 
-const isTendrilHookEntry = (entry: HookEntry | null | undefined): boolean => {
-  const list = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
-  return list.some((h: { command?: unknown } | null | undefined) => typeof h?.command === 'string' && /\btendril(?:\.mjs)?["']?\s+.*session\s+hook\b/u.test(h.command));
-};
-
-async function mergeJsonFile(filePath: string, mutator: (existing: Record<string, unknown>) => unknown) {
-  let existing: Record<string, unknown> = {};
-  let existed = false;
-  if (existsSync(filePath)) {
-    existed = true;
-    try { existing = JSON.parse(await readFile(filePath, 'utf8')) as Record<string, unknown>; }
-    catch { throw fail('hook_config_invalid', `${filePath} is not valid JSON; fix it before running tendril session install.`, 1); }
-  }
-  const next = mutator(existing);
-  await mkdir(join(filePath, '..'), { recursive: true });
-  const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(next, null, 2) + '\n');
-  await rename(tmp, filePath);
-  return { file: filePath, status: existed ? 'updated' : 'created' };
+/** The session hooks of one harness, for any machine or for this workspace on this one. */
+function sessionHooks(workspace: Workspace, harness: HookHarness, { portable, eager, cli }: { portable: boolean; eager: boolean; cli?: string }): HooksConfig {
+  if (portable) return hooksConfig(harness, event => portableHookCommand(harness, event, { eager }));
+  const command = localHookCommand(workspace, cli);
+  return {
+    ...hooksConfig(harness, event => command(hookArguments(harness, event, { eager }))),
+    ...(harness === 'claude-code' ? { env: { TENDRIL_WORKSPACE: workspace.root } } : {}),
+  };
 }
 
-function mergeHookMap(existingHooks: HookMap | undefined, incomingHooks: HookMap): HookMap {
-  const merged: HookMap = { ...(existingHooks && typeof existingHooks === 'object' ? existingHooks : {}) };
-  for (const [event, entries] of Object.entries(incomingHooks)) {
-    const prev = Array.isArray(merged[event]) ? merged[event].filter(item => !isTendrilHookEntry(item)) : [];
-    merged[event] = [...prev, ...entries];
-  }
-  return merged;
+/** `session hooks-config`: the configuration to paste for one harness, or for all with the file of each. */
+function harnessHooksConfig(workspace: Workspace, flags: Flags) {
+  const options = { portable: Boolean(flags.portable), eager: Boolean(flags.eager), ...(flags.cli ? { cli: flags.cli } : {}) };
+  const harnesses = hookHarnesses(flags.harness ?? 'claude');
+  const [only] = harnesses;
+  if (harnesses.length === 1 && only) return sessionHooks(workspace, only, options);
+  return Object.fromEntries(harnesses.map(harness => [harness === 'claude-code' ? 'claude' : harness, { file: HOOK_FILES[harness], config: sessionHooks(workspace, harness, options) }]));
 }
 
 /**
- * Install per-repo session hooks for Claude Code (`.claude/settings.json`), Codex (`.codex/hooks.json`),
- * and/or Antigravity (`.agents/hooks.json`) safely without clobbering unrelated user hooks.
+ * Install per-repo session hooks for Claude Code, Codex and/or Antigravity beside whatever else their files hold.
  */
 export async function installSessionHooks(workspace: Workspace, flags: Flags = {}) {
   const repo = resolve(flags.repo ?? process.cwd());
-  const raw = String(flags.harness ?? 'all').trim().toLowerCase();
-  const targets = raw === 'all' ? ['claude', 'codex', 'antigravity'] : [raw];
   const portable = flags.portable !== false && !flags.local;
-  const written: { file: string; status: string }[] = [];
-  for (const target of targets) {
-    if (target === 'claude' || target === 'claude-code') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'claude', portable }) as { hooks: HookMap; env?: Record<string, string> };
-      written.push(await mergeJsonFile(join(repo, '.claude', 'settings.json'), existing => ({
-        ...existing,
-        hooks: mergeHookMap(existing.hooks as HookMap | undefined, cfg.hooks),
-        ...(cfg.env ? { env: { ...(existing.env as object | undefined ?? {}), ...cfg.env } } : {}),
-      })));
-    } else if (target === 'codex') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'codex', portable }) as { hooks: HookMap; env?: Record<string, string> };
-      written.push(await mergeJsonFile(join(repo, '.codex', 'hooks.json'), existing => ({
-        ...existing,
-        hooks: mergeHookMap(existing.hooks as HookMap | undefined, cfg.hooks),
-      })));
-    } else if (target === 'antigravity' || target === 'agy') {
-      const cfg = harnessHooksConfig(workspace, { ...flags, harness: 'antigravity', portable }) as { hooks: HookMap; env?: Record<string, string> };
-      written.push(await mergeJsonFile(join(repo, '.agents', 'hooks.json'), existing => ({
-        ...existing,
-        ...cfg,
-      })));
-    } else {
-      throw fail('harness_unknown', `Unknown --harness ${target}. Use claude, codex, antigravity or all.`);
-    }
+  const files: { file: string; status: 'created' | 'updated' | 'unchanged' }[] = [];
+  for (const harness of hookHarnesses(flags.harness ?? 'all')) {
+    const file = join(repo, HOOK_FILES[harness]);
+    const config = sessionHooks(workspace, harness, { portable, eager: Boolean(flags.eager), ...(flags.cli ? { cli: flags.cli } : {}) });
+    files.push({ file, status: await installHooks(file, config) });
   }
   const hasRepoTemplates = existsSync(join(repo, '.tendriller', 'templates'));
   return {
     repo,
     portable,
-    files: written,
+    files,
     hasRepoTemplates,
     next: portable
       ? (hasRepoTemplates

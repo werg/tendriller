@@ -378,7 +378,7 @@ export function assertSafeExternalUrl(raw: string, label = 'URL'): URL {
 }
 
 export function assertSafeExternalHost(hostname: string, label = 'host'): string {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
   if (!host || host.length > 253 || !/^[a-z0-9.-]+$/.test(host) || !host.includes('.')) {
     throw new HttpError(400, 'invalid_host', `${label} must be a public DNS hostname`);
   }

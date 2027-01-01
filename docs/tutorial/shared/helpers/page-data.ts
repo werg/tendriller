@@ -9,7 +9,7 @@ import { openNativePage } from '../native-page.ts';
 import type { PageContext } from '../local.ts';
 import type { provisionDeclarativeSandbox } from './wasm-os-setup.ts';
 
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
 const traceSpan = <T>(name: string, run: () => T): T => {
   const tracer = (globalThis as unknown as Record<symbol, { span<R>(name: string, run: () => R): R } | undefined>)[Symbol.for('tendriller.trace')];

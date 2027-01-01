@@ -1,218 +1,46 @@
 #!/usr/bin/env node
-// Cryptographic input-hash verdict cache for heavy CI deploy gates (`sea`, `self-host`,
-// `browser-*`, `first-app-*`, `native-owner`, `sql-starter`, `performance`, and deploy substeps
-// such as `shell-deploy` and `shared-images`).
+// Verdict cache for the heavy CI gates (`sea`, `self-host`, `browser-*`, `first-app-*`,
+// `native-owner`, `sql-starter`, `performance`).
 //
-// Each gate hashes the exact content of every tracked source/config/test input it depends on
-// (plus runtime/container pins via `--extra KEY=VAL`). If a stored pass from an earlier run
-// matches the exact digest and is within MAX_AGE_DAYS (7), the gate reuses that pass instead of
-// rebuilding or re-running untouched suites. Set `TENDRILLER_TEST_CACHE_FULL=1` (weekly full run
-// or manual `workflow_dispatch` `full: true`) to bypass reuse everywhere.
+// A gate's digest covers every git-tracked file except the few paths the gate cannot read
+// (`GATES`), plus the Node version and platform. So a new directory is an input from its first
+// commit, workflow pins (container image, Caddy) count through the tracked workflow files, and
+// what a job builds or fetches (untracked) never changes the digest between `check` and `write`.
+// A stored pass with the exact digest, no older than MAX_AGE_DAYS (7), stands in for a run. Set
+// `TENDRILLER_TEST_CACHE_FULL=1` (weekly full run or manual `full: true`) to bypass reuse.
 //
-//   node scripts/ci-gate-cache.ts key <gate> [--extra K=V ...]
-//   node scripts/ci-gate-cache.ts check <gate> <verdict.json> [--extra K=V ...] [--summary <md>]
-//   node scripts/ci-gate-cache.ts write <gate> <verdict.json> [--commit SHA] [--extra K=V ...]
+//   node scripts/ci-gate-cache.ts key <gate>
+//   node scripts/ci-gate-cache.ts check <gate> <verdict.json> [--summary <md>]
+//   node scripts/ci-gate-cache.ts write <gate> <verdict.json> [--commit SHA]
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
-export const GATE_CACHE_VERSION = 'ci-gate-v1';
+export const GATE_CACHE_VERSION = 'ci-gate-v2';
 export const DEFAULT_MAX_AGE_DAYS = 7;
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', '.cache', '.results', 'test-results', 'dist', 'server/public']);
+/** Tracked paths no gate reads: agent configuration and the live review scripts. */
+const NEVER_READ = ['.agents/', '.claude/', '.codex/', 'scripts/review/'] as const;
+const NOT_BENCH = [...NEVER_READ, 'scripts/bench/'] as const;
 
-const CORE_BUILD_INPUTS = [
-  'package.json',
-  'package-lock.json',
-  'tsconfig.json',
-  'contract',
-  'sdk',
-  'kit',
-  'plugin',
-  'server',
-  'tools',
-  'docs/tutorial',
-  'scripts/archive-metadata.ts',
-  'scripts/build-output.ts',
-  'scripts/deployment-bundle.ts',
-  'scripts/lib',
-  'scripts/onboarding.ts',
-  'scripts/release-composition.ts',
-  'scripts/runtime-manifest.ts',
-  'scripts/session-pin.ts',
-  'test/artifacts',
-] as const;
-
-export interface GateSpec {
-  readonly inputs: readonly string[];
-  readonly allowDistPaths?: readonly string[];
-}
-
-export const GATES: Readonly<Record<string, GateSpec>> = {
-  sea: {
-    inputs: [
-      'package.json',
-      'package-lock.json',
-      'tsconfig.json',
-      'contract',
-      'sdk',
-      'kit',
-      'tools',
-      'docs/tutorial',
-      'scripts/archive-metadata.ts',
-      'scripts/build-output.ts',
-      'scripts/lib',
-      'scripts/onboarding.ts',
-      'scripts/release-composition.ts',
-      'scripts/sea.ts',
-      'scripts/sea-codesign.ts',
-      'scripts/sea-node-pin.ts',
-      'scripts/build-sea.ts',
-      'scripts/test-sea.ts',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-      'test/artifacts',
-    ],
-  },
-  'self-host': {
-    inputs: [
-      'package.json',
-      'package-lock.json',
-      'tsconfig.json',
-      'contract',
-      'sdk',
-      'kit',
-      'server',
-      'tools',
-      'docs/tutorial/shared',
-      'scripts/archive-metadata.ts',
-      'scripts/deployment-bundle.ts',
-      'scripts/harness',
-      'scripts/lib',
-      'scripts/release-composition.ts',
-      'scripts/runtime-manifest.ts',
-      'scripts/test-dev-host.ts',
-      'scripts/test-self-host.ts',
-      'scripts/test-self-host-proxy.ts',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-      'test/artifacts',
-    ],
-  },
-  'browser-1': {
-    inputs: [
-      ...CORE_BUILD_INPUTS,
-      'scripts/harness',
-      'scripts/start-ci-audio.sh',
-      'scripts/test-browser.ts',
-      'scripts/test/browser',
-      'test/e2e',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-    ],
-  },
-  'browser-2': {
-    inputs: [
-      ...CORE_BUILD_INPUTS,
-      'scripts/harness',
-      'scripts/test-browser.ts',
-      'scripts/test/browser',
-      'test/e2e',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-    ],
-  },
-  'first-app-1': {
-    inputs: [
-      ...CORE_BUILD_INPUTS,
-      'scripts/first-app-websocket-host.ts',
-      'scripts/harness',
-      'scripts/test-first-app.ts',
-      'scripts/test-first-app-feedback.ts',
-      'test/e2e',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-    ],
-  },
-  'first-app-2': {
-    inputs: [
-      ...CORE_BUILD_INPUTS,
-      'scripts/first-app-websocket-host.ts',
-      'scripts/harness',
-      'scripts/test-first-app.ts',
-      'scripts/test/collaboration-browser.ts',
-      'scripts/test/collaboration.ts',
-      'test/e2e',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-    ],
-  },
-  'native-owner': {
-    inputs: [
-      'package.json',
-      'package-lock.json',
-      'tsconfig.json',
-      'contract',
-      'sdk',
-      'kit',
-      'server',
-      'tools',
-      'scripts/archive-metadata.ts',
-      'scripts/deployment-bundle.ts',
-      'scripts/harness',
-      'scripts/lib',
-      'scripts/release-composition.ts',
-      'scripts/runtime-manifest.ts',
-      'scripts/test/collaboration.ts',
-      'scripts/test/collaboration-native.ts',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-      'test/artifacts',
-    ],
-  },
-  'sql-starter': {
-    inputs: [
-      'package.json',
-      'package-lock.json',
-      'tsconfig.json',
-      'contract',
-      'sdk',
-      'kit',
-      'server',
-      'tools',
-      'docs/tutorial/shared',
-      'docs/tutorial/templates/notes',
-      'docs/tutorial/templates/sql',
-      'scripts/archive-metadata.ts',
-      'scripts/deployment-bundle.ts',
-      'scripts/harness',
-      'scripts/lib',
-      'scripts/onboarding.ts',
-      'scripts/release-composition.ts',
-      'scripts/runtime-manifest.ts',
-      'scripts/session-pin.ts',
-      'test/e2e/browser-sql-opening.playwright.config.ts',
-      'test/e2e/sql-tutorial.spec.ts',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/agent-onboarding.yml',
-      '.github/workflows/service.yml',
-      'test/artifacts',
-    ],
-  },
-  performance: {
-    inputs: [
-      ...CORE_BUILD_INPUTS,
-      'scripts/bench',
-      'scripts/harness',
-      'scripts/ci-gate-cache.ts',
-      '.github/workflows/service.yml',
-    ],
-  },
-  'shared-images': {
-    inputs: ['package.json', 'package-lock.json', 'scripts/fill-shared-images.ts', 'scripts/ci-gate-cache.ts'],
-  },
+/**
+ * Per gate, the tracked path prefixes it does not depend on. Everything else is an input: add a
+ * prefix here only when nothing the gate builds or runs reads it.
+ */
+export const GATES: Readonly<Record<string, readonly string[]>> = {
+  // The executable embeds the SDK, kit and tools, never the service.
+  sea: [...NOT_BENCH, 'server/'],
+  'self-host': NOT_BENCH,
+  'browser-1': NOT_BENCH,
+  'browser-2': NOT_BENCH,
+  'first-app-1': NOT_BENCH,
+  'first-app-2': NOT_BENCH,
+  'native-owner': NOT_BENCH,
+  'sql-starter': NOT_BENCH,
+  performance: NEVER_READ,
 };
 
 export interface GateVerdict {
@@ -225,52 +53,27 @@ export interface GateVerdict {
 
 export function hashGateInputs(
   gate: string,
-  { base = root, extra = {} }: { base?: string; extra?: Record<string, string> } = {},
+  { base = root, nodeVersion = process.version }: { base?: string; nodeVersion?: string } = {},
 ): { digest: string; key: string; fileCount: number } {
-  const spec = GATES[gate];
-  if (!spec) throw Error(`Unknown CI gate "${gate}". Expected one of: ${Object.keys(GATES).join(', ')}`);
+  const ignored = GATES[gate];
+  if (!ignored) throw Error(`Unknown CI gate "${gate}". Expected one of: ${Object.keys(GATES).join(', ')}`);
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: base, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split('\0')
+    .filter(path => path && !ignored.some(prefix => path.startsWith(prefix)))
+    .sort();
+  if (!tracked.length) throw Error(`No tracked files under ${base}: nothing to key "${gate}" on`);
   const hash = createHash('sha256');
-  hash.update(`${GATE_CACHE_VERSION}\0gate:${gate}\0`);
-  for (const k of Object.keys(extra).sort()) {
-    hash.update(`extra:${k}=${extra[k]}\0`);
+  hash.update(`${GATE_CACHE_VERSION}\0gate:${gate}\0node:${nodeVersion}\0${process.platform}-${process.arch}\0`);
+  for (const path of tracked) {
+    const full = join(base, path);
+    let stat;
+    try { stat = lstatSync(full); } catch { hash.update(`missing:${path}\0`); continue; }
+    if (stat.isSymbolicLink()) hash.update(`link:${path}->${readlinkSync(full)}\0`);
+    else if (stat.isDirectory()) hash.update(`dir:${path}\0`);
+    else hash.update(`file:${path}:${stat.mode & 0o111 ? '+x' : ''}:${createHash('sha256').update(readFileSync(full)).digest('hex')}\0`);
   }
-  const seen = new Set<string>();
-  let fileCount = 0;
-
-  const walk = (absPath: string, allowDist: boolean): void => {
-    const rel = relative(base, absPath).split('\\').join('/');
-    if (!allowDist && (IGNORED_DIRS.has(rel) || IGNORED_DIRS.has(rel.split('/')[0] ?? ''))) return;
-    if (seen.has(rel)) return;
-    seen.add(rel);
-    if (!existsSync(absPath)) {
-      hash.update(`missing:${rel}\0`);
-      return;
-    }
-    const stat = lstatSync(absPath);
-    if (stat.isSymbolicLink()) {
-      hash.update(`link:${rel}->${readlinkSync(absPath)}\0`);
-      fileCount += 1;
-      return;
-    }
-    if (stat.isDirectory()) {
-      for (const name of readdirSync(absPath).sort()) {
-        if (!allowDist && IGNORED_DIRS.has(name)) continue;
-        walk(join(absPath, name), allowDist);
-      }
-      return;
-    }
-    const bytes = readFileSync(absPath);
-    const fileDigest = createHash('sha256').update(bytes).digest('hex');
-    const execFlag = stat.mode & 0o111 ? '+x' : '';
-    hash.update(`file:${rel}:${execFlag}:${fileDigest}\0`);
-    fileCount += 1;
-  };
-
-  for (const rel of [...spec.inputs].sort()) walk(join(base, rel), false);
-  for (const rel of [...(spec.allowDistPaths ?? [])].sort()) walk(join(base, rel), true);
-
   const digest = hash.digest('hex');
-  return { digest, key: `${GATE_CACHE_VERSION}-${gate}-${digest}`, fileCount };
+  return { digest, key: `${GATE_CACHE_VERSION}-${gate}-${digest}`, fileCount: tracked.length };
 }
 
 export function checkVerdict(
@@ -278,13 +81,12 @@ export function checkVerdict(
   verdictPath: string,
   {
     base = root,
-    extra = {},
     full = process.env.TENDRILLER_TEST_CACHE_FULL === '1' || process.env.TENDRILLER_TEST_CACHE_FULL === 'true',
     maxAgeDays = Number(process.env.TENDRILLER_TEST_CACHE_MAX_AGE_DAYS || DEFAULT_MAX_AGE_DAYS),
     nowMs = Date.now(),
-  }: { base?: string; extra?: Record<string, string>; full?: boolean; maxAgeDays?: number; nowMs?: number } = {},
+  }: { base?: string; full?: boolean; maxAgeDays?: number; nowMs?: number } = {},
 ): { hit: boolean; digest: string; key: string; fileCount: number; reason: string; verdict?: GateVerdict } {
-  const { digest, key, fileCount } = hashGateInputs(gate, { base, extra });
+  const { digest, key, fileCount } = hashGateInputs(gate, { base });
   if (full) return { hit: false, digest, key, fileCount, reason: 'full run requested (TENDRILLER_TEST_CACHE_FULL=1)' };
   if (!existsSync(verdictPath)) return { hit: false, digest, key, fileCount, reason: 'no cached verdict for current inputs' };
   let parsed: GateVerdict;
@@ -313,14 +115,13 @@ export function checkVerdict(
 export function writeVerdict(
   gate: string,
   verdictPath: string,
-  { base = root, extra = {}, commit = process.env.GITHUB_SHA || 'local', now = new Date() }: {
+  { base = root, commit = process.env.GITHUB_SHA || 'local', now = new Date() }: {
     base?: string;
-    extra?: Record<string, string>;
     commit?: string;
     now?: Date;
   } = {},
 ): GateVerdict {
-  const { digest } = hashGateInputs(gate, { base, extra });
+  const { digest } = hashGateInputs(gate, { base });
   const verdict: GateVerdict = {
     format: 'tendriller-ci-gate/v1',
     gate,
@@ -333,26 +134,20 @@ export function writeVerdict(
   return verdict;
 }
 
-function parseFlags(args: string[]): { positionals: string[]; extra: Record<string, string>; commit?: string; summary?: string; githubOutput?: string } {
+function parseFlags(args: string[]): { positionals: string[]; commit?: string; summary?: string; githubOutput?: string } {
   const positionals: string[] = [];
-  const extra: Record<string, string> = {};
   let commit: string | undefined;
   let summary: string | undefined;
   let githubOutput: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--extra') {
-      const pair = args[++i];
-      if (!pair || !pair.includes('=')) throw Error('--extra requires KEY=VALUE');
-      const eq = pair.indexOf('=');
-      extra[pair.slice(0, eq)] = pair.slice(eq + 1);
-    } else if (arg === '--commit') commit = args[++i];
+    if (arg === '--commit') commit = args[++i];
     else if (arg === '--summary') summary = args[++i];
     else if (arg === '--github-output') githubOutput = args[++i];
     else if (arg.startsWith('--')) throw Error(`Unknown flag ${arg}`);
     else positionals.push(arg);
   }
-  return { positionals, extra, commit, summary, githubOutput };
+  return { positionals, commit, summary, githubOutput };
 }
 
 function emitOutput(pairs: Record<string, string>, outPath?: string): void {
@@ -362,16 +157,16 @@ function emitOutput(pairs: Record<string, string>, outPath?: string): void {
 }
 
 function main(argv: string[]): number {
-  const { positionals, extra, commit, summary, githubOutput } = parseFlags(argv);
+  const { positionals, commit, summary, githubOutput } = parseFlags(argv);
   const [command, gate, verdictPath] = positionals;
   if (command === 'key' && gate) {
-    const { key, digest, fileCount } = hashGateInputs(gate, { extra });
+    const { key, digest, fileCount } = hashGateInputs(gate);
     emitOutput({ key, digest, files: String(fileCount) }, githubOutput ?? process.env.GITHUB_OUTPUT);
     console.log(`[ci-gate-cache] ${gate}: ${key} (${fileCount} inputs)`);
     return 0;
   }
   if (command === 'check' && gate && verdictPath) {
-    const result = checkVerdict(gate, resolve(verdictPath), { extra });
+    const result = checkVerdict(gate, resolve(verdictPath));
     emitOutput({ hit: String(result.hit), digest: result.digest, key: result.key }, githubOutput ?? process.env.GITHUB_OUTPUT);
     const line = `[ci-gate-cache] ${gate}: ${result.hit ? 'HIT' : 'MISS'} — ${result.reason}`;
     console.log(line);
@@ -380,11 +175,11 @@ function main(argv: string[]): number {
     return 0;
   }
   if (command === 'write' && gate && verdictPath) {
-    const verdict = writeVerdict(gate, resolve(verdictPath), { extra, commit });
+    const verdict = writeVerdict(gate, resolve(verdictPath), { commit });
     console.log(`[ci-gate-cache] wrote ${gate} verdict (${verdict.digest.slice(0, 12)}) to ${verdictPath}`);
     return 0;
   }
-  throw Error('usage: node scripts/ci-gate-cache.ts key|check|write <gate> [<verdict.json>] [--extra K=V] [--commit SHA]');
+  throw Error('usage: node scripts/ci-gate-cache.ts key|check|write <gate> [<verdict.json>] [--commit SHA]');
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) process.exitCode = main(process.argv.slice(2));

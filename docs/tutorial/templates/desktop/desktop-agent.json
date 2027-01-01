@@ -42,7 +42,7 @@
     "tendril os desktop [--page <slug> | --url <page-url> | --context <name>]",
     "tendril chat read|send [--in-reply-to <author:opId>] \"Hello!\"",
     "tendril os presence list|announce --label <Agent> --phase inspecting",
-    "tendril os fs list|read|write /shared/...",
+    "tendril file list|read|write /shared/...",
     "tendril os env list",
     "tendril os env add nixpkgs:nasm pypi:rich --page <slug>",
     "tendril os env search <words>"

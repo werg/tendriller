@@ -106,10 +106,10 @@ try {
         }
       } catch { /* best-effort */ }
     },
-    async onPublish({ session, repo, branch, commitSha }) {
+    async onPublish({ session, repo, branch, commitSha, runCommitScripts }) {
       if (!activeWorkspaceRoot || !activeSlug) throw new Error('Publishing requires a workspace page.');
       const workspace = await openWorkspace({ root: activeWorkspaceRoot });
-      return publishFromCommit(workspace, activeSlug, { session, repo, branch, commitSha });
+      return publishFromCommit(workspace, activeSlug, { session, repo, branch, commitSha, runCommitScripts });
     },
     async onStage({ session, stream, entries }) {
       await stageGitRelease(session, stream, entries);

@@ -8,8 +8,8 @@ import { resolveCustomDomainRequest } from "../custom-domains";
 import { serviceSession } from "../accounts/auth";
 import { renderShell } from "../accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
+import { escapeHtml as escape } from "../escape";
 
-const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export function renderReportPageHtml(options: { prefill?: string; turnstileSiteKey?: string; editable?: boolean } = {}): string {
   const editable = Boolean(options.editable);

@@ -203,6 +203,29 @@ export async function releaseLease(workspace: Workspace, sessionId: string | nul
 }
 
 /**
+ * Hold a lease of its own for a command that waits for messages, and keep the lease of the `session`
+ * it waits for alive. The answer ends both the lease and the renewing.
+ */
+export async function waiterLease(workspace: Workspace, { waiter, session, host, slug, timeoutMs }: {
+  waiter: string;
+  session?: string | null;
+  host: string;
+  slug: string;
+  timeoutMs: number;
+}): Promise<() => Promise<void>> {
+  const sessionId = `${waiter}:${process.pid}`;
+  await acquireLease(workspace, { sessionId, host, slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
+  const renew = setInterval(() => {
+    for (const held of [session, sessionId]) void touchLease(workspace, held, { slug }).catch(() => {});
+  }, 60_000);
+  renew.unref();
+  return async () => {
+    clearInterval(renew);
+    await releaseLease(workspace, sessionId).catch(() => {});
+  };
+}
+
+/**
  * Inspect all leases in `.tendriller/sessions/leases/`, evicting stale entries
  * (previous OS boot, dead owner PID, expired TTL, or corrupt JSON).
  */

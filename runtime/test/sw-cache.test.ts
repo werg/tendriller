@@ -92,6 +92,8 @@ interface SwMessageData {
   t: string;
   publication?: SwPublication;
   offline?: { loaded: string[] };
+  releaseId?: string;
+  files?: Array<{ path: string; bytes: Uint8Array; type: string }>;
 }
 interface SwMessageReply {
   t?: string;
@@ -128,7 +130,7 @@ async function worker(
     async delete(name: string) { return stores.delete(name); },
   };
   runInNewContext(built.outputFiles[0].text, {
-    URL, Response, Request, Headers, MessageChannel, AbortController, ArrayBuffer, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
+    URL, Response, Request, Headers, MessageChannel, AbortController, ArrayBuffer, Uint8Array, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
     self: {
       registration: { scope }, skipWaiting() {},
       addEventListener(type: string, fn: (event: SwEvent) => void) { listeners.set(type, fn); },
@@ -608,6 +610,34 @@ test('peer-recovered assets are served only for a SHA-256 declared by a retained
   assert.equal(await recovered.text(), 'app-1');
 });
 
+test('a restarted worker asks the page for its private release again, and a public on-demand asset still loads through it', { timeout: 10_000 }, async () => {
+  const a = release('1'), net = network(a), releaseId = sha('private');
+  const files = [{ path: 'chunk.mjs', bytes: new TextEncoder().encode('private chunk'), type: 'text/javascript' }];
+  const clients = new Map<string, string>();
+  let asked = 0, sw: Awaited<ReturnType<typeof worker>>;
+  const respond = (data: { t?: string; releaseId?: string }, ports: Array<{ postMessage(v: unknown): void }>) => {
+    if (data.t !== 'private_remount' || data.releaseId !== releaseId) return;
+    asked++;
+    void sw.message('a', { t: 'private_mount', releaseId, files }).then(() => ports[0]?.postMessage({ ok: true }));
+  };
+  const stores = new Map<string, Map<string, Response>>();
+  sw = await worker(net, stores, clients, { respond });
+  await sw.install(); await sw.announce('a', a.publication);
+  await sw.message('a', { t: 'private_mount', releaseId, files });
+  const path = `_tendril/private/${releaseId}/chunk.mjs`;
+  assert.equal(await (await sw.request(path)).text(), 'private chunk');
+  assert.equal(asked, 0);
+
+  sw = await worker(net, stores, clients, { respond }); // the browser stopped the idle worker; its memory is gone
+  const both = await Promise.all([sw.request(path), sw.request(path)]);
+  assert.deepEqual(await Promise.all(both.map(response => response.text())), ['private chunk', 'private chunk']);
+  assert.equal(asked, 1, 'requests at once share one question');
+
+  stores.get(cacheName('1'))!.delete(absolute('_publications/1/lazy.js'));
+  const shared = await sw.request(`_tendril/private/${releaseId}/lazy.js`);
+  assert.equal(await shared.text(), 'lazy-1', 'what the private release does not hold comes from the public one');
+});
+
 test('publication_refresh bypasses stale-while-revalidate when reload navigation has no clientId, and a 404 on a declared asset invalidates the cached release', async () => {
   const a = release('1'), b = release('2'), net = network(a), sw = await worker(net);
   await sw.install(); await sw.announce('a', a.publication);
@@ -760,6 +790,23 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
     assert.equal(await (await restarted.request(shared(`runtime/${runtime.id}/${path}`))).text(), bytes);
   assert.equal(await (await restarted.request(sdk('kit-own.mjs?own'))).text(), 'export const w=2;');
   await assert.rejects(restarted.request(sdk('prover.mjs')), /offline/, 'what only a proof takes is not fetched for a page that loaded none');
+  // The next platform release: what it no longer has is dropped, and every entry module kept is brought along
+  net.online = true;
+  const next = JSON.parse(graph) as { modules: Record<string, [string[], string[]]>; optional: string[] };
+  delete next.modules['chunks/w.mjs'];
+  next.modules['chunks/w2.mjs'] = [[], []];
+  next.modules['kit-page-worker.mjs'] = [['chunks/w2.mjs'], []];
+  serve(sdk('graph.json'), JSON.stringify(next));
+  serve(sdk('chunks/w2.mjs'), 'export const w=3;');
+  serve(sdk('kit-page-worker.mjs'), 'import"./chunks/w2.mjs";');
+  const renewed: SwMessageReply[] = [];
+  await restarted.message('a', { t: 'publication', publication: a.publication, offline: { loaded: [sdk('kit-shell.mjs')] } }, renewed);
+  assert.equal(renewed[0]?.status, 'ready');
+  net.online = false;
+  assert.equal(await (await restarted.request(sdk('kit-page-worker.mjs'))).text(), 'import"./chunks/w2.mjs";');
+  assert.equal((await restarted.request(sdk('chunks/w2.mjs'))).status, 200);
+  assert.equal((await restarted.request(sdk('kit-own.mjs?own'))).status, 200);
+  await assert.rejects(restarted.request(sdk('chunks/w.mjs')), /offline/, 'a chunk of the earlier release is gone');
   // A module the page's boot can reach has to be there, or the page is not saved
   net.online = true;
   const refused: SwMessageReply[] = [];

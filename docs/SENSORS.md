@@ -19,7 +19,7 @@ Keep four responsibilities separate on every sensor path:
 | Live telemetry, location previews, tilt/motion readings, derived detections | `session.signals` | Ephemeral signed JSON, max 16 KiB per frame. `mode: 'latest'` coalesces newly received values within an active subscription; it does not replay missed sends. Rate-limit and coalesce at the producer before `send()`. See [live signals](APPLICATION_SIGNALS.md#page-observations-and-sensor-readings). |
 | Bounded photo, screen frame, audio clip, or other binary evidence | `session.content` (`stage` → `write` → `commit`) | Encrypted 64 KiB peer-to-peer chunks up to 128 MiB; pass the small immutable `ContentReference` + SHA-256 over a signal or command. |
 | Reviewed observation, accepted measurement, inspection record | `session.command` | Durable signed operation with a stable `operationId`. Check reviewed domain versions inside the definition. The captured revision is not an order input. |
-| Continuous real-time RTP audio/video & binary data streams | `attachment.rtc` (`link.media` / `link.streams`), `shared/media/call-room.mjs`, `shared/media/call-agent.mjs` | Direct authenticated Chronolog WebRTC links support trickle ICE, in-band Perfect Negotiation, RTP audio/video tracks, and dynamic `app:*` binary DataChannels. On TCP relay fallback, direct media reports unavailable while CRDT sync and per-person on-device transcripts (`createStreamTranscriber`) continue uninterrupted. |
+| Continuous real-time RTP audio/video & binary data streams | `attachment.rtc` (`link.media` / `link.streams`), `shared/media/call-room.ts`, `shared/media/call-agent.ts` | Direct authenticated Chronolog WebRTC links support trickle ICE, in-band Perfect Negotiation, RTP audio/video tracks, and dynamic `app:*` binary DataChannels. On TCP relay fallback, direct media reports unavailable while CRDT sync and per-person on-device transcripts (`createStreamTranscriber`) continue uninterrupted. |
 
 Document units, capture time (`observedAtMs`), and accuracy/quality in your
 application payload. Transport issue time is assigned at `send()`, so a freshly
@@ -51,8 +51,8 @@ hardware or add new capability keys.
 
 | Capability / sensor | Standard browser API or starter module | `tendril.capabilities()` key(s) | `tendril.sensors` tracking | Fallback |
 | --- | --- | --- | --- | --- |
-| Camera (photo/frame) | `shared/media/camera.mjs` (`createCameraController`) or `getUserMedia` | `camera` | Automatic (`camera`) | Image file picker (`camera.useFile`) |
-| Voice (on-device STT / wake / TTS) | `await tendril.loadVoice()` (`bindDictation`, `transcribeAudio`, `createVoice`, `mountVoiceControls`), or `shared/media/voice.mjs` (`createVoiceController`) | `microphone`, `speech_recognition`, `speech_synthesis` | Automatic (`microphone`) | Typed input |
+| Camera (photo/frame) | `shared/media/camera.ts` (`createCameraController`) or `getUserMedia` | `camera` | Automatic (`camera`) | Image file picker (`camera.useFile`) |
+| Voice (on-device STT / wake / TTS) | `await tendril.loadVoice()` (`bindDictation`, `transcribeAudio`, `createVoice`, `mountVoiceControls`), or `shared/media/voice.ts` (`createVoiceController`) | `microphone`, `speech_recognition`, `speech_synthesis` | Automatic (`microphone`) | Typed input |
 | Raw audio clip | `getUserMedia({ audio: true })` + `MediaRecorder` | `microphone` | Automatic (`microphone`) | Audio file upload |
 | Screen capture (frame) | `navigator.mediaDevices.getDisplayMedia` | `screen_capture` | Automatic (`screen`) | Screenshot file upload |
 | Location (fix / watch) | `navigator.geolocation` | `location` | Automatic (`location`) | Manual stop/address selection |
@@ -60,8 +60,8 @@ hardware or add new capability keys.
 | Generic Sensors & hardware connectors | `Accelerometer`, `Gyroscope`, `AmbientLightSensor`, `BarcodeDetector`, `navigator.bluetooth`, `navigator.serial`, `navigator.usb`, `navigator.hid`, `NDEFReader`, `navigator.wakeLock` | `accelerometer`, `gyroscope`, `ambient_light`, `barcode`, `bluetooth`, `serial`, `usb`, `hid`, `nfc`, `wake_lock` | Cooperative `tendril.sensors.register({ kind, stop })` + own visible Stop button | Recorded log or manual entry |
 
 The [first-app source archive](/downloads/tendriller-first-app.tgz) includes
-`shared/media/camera.mjs`, `shared/media/voice.mjs`, `shared/helpers/reviewed-input.mjs`, and
-`shared/helpers/signal-request.mjs`. For detailed patterns and acceptance criteria across
+`shared/media/camera.ts`, `shared/media/voice.ts`, `shared/helpers/reviewed-input.ts`, and
+`shared/helpers/signal-request.ts`. For detailed patterns and acceptance criteria across
 other modalities, see the [Tendriller cookbooks](https://github.com/werg/tendriller-contrib):
 `discover-capabilities`, `capture-reviewed-evidence`, `follow-location-progress`,
 `interpret-motion`, `notice-visual-changes`, `connect-instrument`, and
@@ -179,7 +179,7 @@ tracking cannot discover resources that page code never registered.
 while keeping consent and review strictly local:
 
 1. **Agent requests an observation** via a declared command (for durable requests
-   that survive reload) or a bounded signal using `shared/helpers/signal-request.mjs`
+   that survive reload) or a bounded signal using `shared/helpers/signal-request.ts`
    (for live sessions), e.g. `{ requestId, kind: 'camera', prompt: 'Show the router LEDs' }`.
 2. **Page checks `tendril.capabilities(filter)` and renders a request card** showing
    what the agent asked for, the best available capture action, and a file or

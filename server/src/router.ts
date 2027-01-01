@@ -40,7 +40,8 @@ import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readP
 import { approvalWindow } from "./approval-window";
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors, withHeaders } from "./http";
-import { escapeHtml, landingPage } from "./inject";
+import { landingPage } from "./inject";
+import { escapeHtml } from "./escape";
 import { etagMatches } from "./immutable-cache";
 import { handlePublicCasChunk } from "./cas-cache";
 import { handleSharedContent } from "./shared-content-http";
@@ -117,6 +118,34 @@ async function forward(env: Env, id: string, kind: string, req: Request, url: UR
 function crossOriginModuleFetch(req: Request): boolean {
   const dest = req.headers.get("Sec-Fetch-Dest");
   return (dest === "script" || dest === "worker") && req.headers.get("Sec-Fetch-Mode") !== "same-origin" && !new URL(req.url).search;
+}
+
+/** A public SDK module of this release. Opaque-origin previews (os-bridge `mountPreviewIframe`) load them too, which takes CORS. */
+async function ownSdkModule(env: Env, req: Request, file: string, context?: CacheContext): Promise<Response> {
+  const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${file}`, context);
+  if (!res.ok) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("Cache-Control", file.startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+  out.headers.set("Access-Control-Allow-Origin", "*");
+  out.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+  return out;
+}
+
+/** An SDK module as a page or the service asks for it: from the static origin all of them share, where that may serve it. */
+async function sdkModule(env: Env, req: Request, url: URL, file: string, context?: CacheContext): Promise<Response> {
+  const shared = crossOriginModuleFetch(req) && !file.startsWith("chunks/") && file.endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(file)
+    ? sharedStaticOrigin(env, url) : null;
+  if (!shared) return ownSdkModule(env, req, file, context);
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: `${shared}/_tendril/sdk/${file}`,
+      "Cache-Control": "public, max-age=300",
+      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      Vary: "Sec-Fetch-Dest, Sec-Fetch-Mode",
+    },
+  });
 }
 
 /** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */
@@ -282,15 +311,7 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     if (req.method === "GET" || req.method === "HEAD") {
       const staticSdk = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
       if (staticSdk && staticSdk[1] && !staticSdk[1].split("/").includes("..")) {
-        const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${staticSdk[1]}`, context);
-        if (res.ok) {
-          const out = new Response(res.body, res);
-          out.headers.set("Cache-Control", staticSdk[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
-          out.headers.set("Access-Control-Allow-Origin", "*");
-          out.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
-          return out;
-        }
-        return res;
+        return ownSdkModule(env, req, staticSdk[1], context);
       }
       const staticRuntime = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
       if (staticRuntime && staticRuntime[1] && staticRuntime[2] && !staticRuntime[2].split("/").includes("..")) {
@@ -432,30 +453,7 @@ async function routeInner(
   }
   if (publicRead && rootRuntime && rootRuntime[1] && rootRuntime[2]) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
   if (publicRead && rootSdk && rootSdk[1] && !rootSdk[1].split("/").includes("..")) {
-    const sharedStatic = crossOriginModuleFetch(req) && !rootSdk[1].startsWith("chunks/") && rootSdk[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(rootSdk[1])
-      ? sharedStaticOrigin(env, url)
-      : null;
-    if (sharedStatic) {
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `${sharedStatic}/_tendril/sdk/${rootSdk[1]}`,
-          "Cache-Control": "public, max-age=300",
-          "Access-Control-Allow-Origin": "*",
-          "Cross-Origin-Resource-Policy": "cross-origin",
-          Vary: "Sec-Fetch-Dest, Sec-Fetch-Mode",
-        },
-      });
-    }
-    const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
-    if (res.ok) {
-      const out = new Response(res.body, res);
-      out.headers.set("Cache-Control", rootSdk[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
-      // Public SDK modules load from opaque-origin previews (os-bridge `mountPreviewIframe`), which fetch module scripts with CORS
-      out.headers.set("Access-Control-Allow-Origin", "*");
-      return out;
-    }
-    return res;
+    return sdkModule(env, req, url, rootSdk[1], context);
   }
   if (!onPagesDomain && publicRead && rootHomeBundle && rootHomeBundle[1] && !rootHomeBundle[1].split("/").includes("..")) {
     const response = await asset(env, url, path, {
@@ -614,30 +612,7 @@ async function routeInner(
       }
       if (runtime && runtime[1] && runtime[2] && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (sdkAsset && sdkAsset[1] && !sdkAsset[1].split("/").includes("..")) {
-        const sharedStatic = crossOriginModuleFetch(req) && !sdkAsset[1].startsWith("chunks/") && sdkAsset[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(sdkAsset[1])
-          ? sharedStaticOrigin(env, url)
-          : null;
-        if (sharedStatic) {
-          return new Response(null, {
-            status: 302,
-            headers: {
-              Location: `${sharedStatic}/_tendril/sdk/${sdkAsset[1]}`,
-              "Cache-Control": "public, max-age=300",
-              "Access-Control-Allow-Origin": "*",
-              "Cross-Origin-Resource-Policy": "cross-origin",
-              Vary: "Sec-Fetch-Dest, Sec-Fetch-Mode",
-            },
-          });
-        }
-        const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${sdkAsset[1]}`, context);
-        if (res.ok) {
-          const out = new Response(res.body, res);
-          out.headers.set("Cache-Control", sdkAsset[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
-          // Public SDK modules load from opaque-origin previews (os-bridge `mountPreviewIframe`), which fetch module scripts with CORS
-          out.headers.set("Access-Control-Allow-Origin", "*");
-          return out;
-        }
-        return res;
+        return sdkModule(env, req, url, sdkAsset[1], context);
       }
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }

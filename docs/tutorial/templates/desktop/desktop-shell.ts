@@ -217,10 +217,14 @@ function mountDrawer(): void {
   };
   search.addEventListener('input', filter);
   search.addEventListener('keydown', event => {
+    const visibleButtons = () => ([...drawer.querySelectorAll('.dock-grid > button, #room-packages button')] as HTMLButtonElement[])
+      .filter(b => b.style.display !== 'none' && !b.hidden && !b.disabled && b.offsetParent);
     if (event.key === 'Enter') {
-      const first = ([...drawer.querySelectorAll('.dock-grid > button, #room-packages button')] as HTMLButtonElement[])
-        .find(b => b.style.display !== 'none' && !b.hidden && !b.disabled && b.offsetParent);
+      const first = visibleButtons()[0];
       if (first) { event.preventDefault(); first.click(); }
+    } else if (event.key === 'ArrowDown') {
+      const first = visibleButtons()[0];
+      if (first) { event.preventDefault(); first.focus(); }
     }
   });
   new MutationObserver(() => {

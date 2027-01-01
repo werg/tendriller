@@ -134,9 +134,9 @@ A backend error is propagated unchanged, including a lost acknowledgement after 
 transaction committed. The wrapper never retries a conditional write or turns an
 uncertain storage error into `false`. Recovery must inspect the retained state
 under a new transaction before deciding what to do next. The source regressions in
-`contract/test/serverless-store.test.mjs` exercise stale comparisons,
+`contract/test/serverless-store.test.ts` exercise stale comparisons,
 SQL rollback, queued-buffer mutation, and a committed write with a lost reply.
-The native storage regressions in `scripts/test/serverless-storage.test.mjs`
+The native storage regressions in `scripts/test/serverless-storage.test.ts`
 also verify quota rollback and scope isolation after closing and reopening the
 public SQLite backend.
 

@@ -264,7 +264,7 @@ export async function openGitObjects(cwd: string, { env }: { env?: NodeJS.Proces
   const types = new Map<string, GitType | null>();
   let checkQueue: Promise<void> = Promise.resolve();
   const checkMissing = (shas: string[]) => (checkQueue = checkQueue.then(async () => {
-    const unknown = [...new Set(shas)].filter(sha => SHA1_RE.test(sha) && !types.has(sha));
+    const unknown = [...new Set(shas)].filter(sha => SHA1_RE.test(sha) && !types.get(sha)); // one that was missing may be fetched meanwhile
     if (!unknown.length) return;
     checkChild.stdin.write(unknown.join('\n') + '\n');
     for (const sha of unknown) {
@@ -390,7 +390,7 @@ async function importFromLocal(
     env?: NodeJS.ProcessEnv;
     onProgress?: (note: string) => void;
   },
-): Promise<Partial<SourcePushResult> & { dryRun?: boolean }> {
+): Promise<SourcePushResult> {
   const gitOpts = env ? { env } : {};
   const remoteAll = (await allRefs(repo)).refs.map(r => r.sha);
   const candidates = [...new Set([expectedOldSha, ...remoteAll].filter((c): c is string => Boolean(c)))];
@@ -423,29 +423,7 @@ async function importFromLocal(
     }
   }
 
-  const { assertPublicSourceSafe, decodeGitTree, parseGitCommit } = await loadSourceCore();
-  if (dryRun) {
-    // Validate commits, trees, path policy and fast-forward/CAS without mutating the page.
-    const seenTrees = new Set<string>();
-    const checkTree = async (treeSha: string, prefix = ''): Promise<void> => {
-      if (seenTrees.has(treeSha)) return;
-      seenTrees.add(treeSha);
-      for (const entry of decodeGitTree(await objects.read(treeSha, 'tree'))) {
-        if (entry.mode === '40000') await checkTree(entry.sha, `${prefix}${entry.name}/`);
-        else if (entry.mode !== '160000' && !(await repo.isPrivateLog()) && !allowUnignored) assertPublicSourceSafe([`${prefix}${entry.name}`]);
-      }
-    };
-    for (const c of commits) await checkTree(parseGitCommit(c.raw).treeSha);
-    const current = await repo.resolve(ref);
-    if (cas && current !== (expectedOldSha ?? null)) return { outcome: 'rejected', rejectionCode: 'non_fast_forward' };
-    if (!force && current && current !== sha) {
-      let isAnc = false;
-      try { git(cwd, ['merge-base', '--is-ancestor', current, commitTip ?? sha], gitOpts); isAnc = true; } catch { isAnc = false; }
-      if (!isAnc) return { outcome: 'rejected', rejectionCode: 'non_fast_forward' };
-    }
-    return { outcome: current === sha ? 'unchanged' : 'updated', dryRun: true };
-  }
-
+  const { decodeGitTree } = await loadSourceCore();
   return repo.importGit({
     ref,
     newSha: sha,
@@ -455,6 +433,7 @@ async function importFromLocal(
     force,
     cas,
     allowUnignored,
+    dryRun,
     operationId,
     loadTree: async (treeSha: string) => decodeGitTree(await objects.read(treeSha, 'tree')),
     loadBlob: (blobSha: string) => objects.read(blobSha, 'blob'),
@@ -529,6 +508,8 @@ export async function runGitRemoteHelper({
     repo: SourceRepo;
     branch: string;
     commitSha: string;
+    /** `-o run-commit-scripts` */
+    runCommitScripts: boolean;
   }) => Promise<{ revision?: unknown; version?: unknown; url?: string } | null | undefined>;
   onStage?: (push: { session: StagingSession; stream: string; entries: ReleaseEntry[] }) => unknown;
 }) {
@@ -573,12 +554,12 @@ export async function runGitRemoteHelper({
     if (name === 'cloning') { state.cloning = value === 'true'; return 'ok\n'; }
     if (name === 'dry-run') { state.dryRun = value === 'true'; return 'ok\n'; }
     if (name === 'push-option') {
-      if (['publish', 'allow-unignored', 'ci', 'propose'].includes(value) ||
+      if (['publish', 'allow-unignored', 'run-commit-scripts', 'ci', 'propose'].includes(value) ||
           value.startsWith('stage=') && RELEASE_STREAM.test(value.slice('stage='.length))) {
         state.pushOptions.add(value);
         return 'ok\n';
       }
-      return `error unsupported push option '${value}' (supported: publish, allow-unignored, ci, propose, stage=<stream>)\n`;
+      return `error unsupported push option '${value}' (supported: publish, allow-unignored, run-commit-scripts, ci, propose, stage=<stream>)\n`;
     }
     if (name === 'cas') {
       const colon = value.indexOf(':');
@@ -678,21 +659,8 @@ export async function runGitRemoteHelper({
               if (stageStream && typeof onStage !== 'function') throw fail('release_stage_unavailable', 'This remote does not accept release staging.');
               if (publish && typeof onPublish !== 'function') throw fail('publish_unavailable', 'This remote does not accept page publication.');
               if (!src) {
-                if (state.dryRun) {
-                  const current = await repo.resolve(dst);
-                  if (hasCas && current !== (expectedOldSha ?? null)) {
-                    out(`error ${dst} non_fast_forward\n`);
-                    continue;
-                  }
-                  if (!current) {
-                    out(`error ${dst} ref_not_found\n`);
-                    continue;
-                  }
-                  out(`ok ${dst}\n`);
-                  continue;
-                }
-                await repo.deleteRef({ ref: dst, ...(expectedOldSha ? { expectedOldSha } : {}), operationId: pushOperationId(dst, prev.sha, prev.opId, 'delete') });
-                remoteRefs.delete(dst);
+                await repo.deleteRef({ ref: dst, ...(expectedOldSha ? { expectedOldSha } : {}), dryRun: state.dryRun, operationId: pushOperationId(dst, prev.sha, prev.opId, 'delete') });
+                if (!state.dryRun) remoteRefs.delete(dst);
                 out(`ok ${dst}\n`);
                 continue;
               }
@@ -752,7 +720,7 @@ export async function runGitRemoteHelper({
                     }
                     note(`Staged ${sha} on ${stageStream}.`);
                   } else if (publish) {
-                    const pub = await onPublish!({ session, repo, branch, commitSha: sha });
+                    const pub = await onPublish!({ session, repo, branch, commitSha: sha, runCommitScripts: state.pushOptions.has('run-commit-scripts') });
                     note(`Published branch '${branch}' (rev ${pub?.revision ?? pub?.version ?? '?'})${pub?.url ? ` -> ${pub.url}` : ''}`);
                   } else if (!propose) {
                     const pubStatus = await repo.publication({ branch }).catch(() => null);
@@ -879,7 +847,7 @@ export async function mirrorSourceWithGitRemote(
     const mirrored: { ref: string; pulledSha: string | null; pushedSha: string | null; latestSha: string | null }[] = [];
     try {
       // Probe the remote up front so auth/network errors fail immediately instead of being swallowed.
-      const lsRaw = await gitRemote(scratch, ['ls-remote', '--heads', '--tags', gitRemoteUrl], gitRemoteUrl, { env });
+      const lsRaw = await gitRemote(scratch, ['ls-remote', '--heads', '--tags', '--', gitRemoteUrl], gitRemoteUrl, { env });
       const remoteMap = new Map<string, string>();
       for (const line of lsRaw ? lsRaw.split('\n') : []) {
         const [sha, name] = line.split('\t');
@@ -910,7 +878,7 @@ export async function mirrorSourceWithGitRemote(
 
         if (direction !== 'push' && remoteSha && remoteSha !== localSha) {
           const tmpRef = `refs/remotes/mirror/${createHash('sha1').update(ref).digest('hex')}`;
-          await gitRemote(scratch, ['fetch', '-q', gitRemoteUrl, `+${ref}:${tmpRef}`], gitRemoteUrl, { env });
+          await gitRemote(scratch, ['fetch', '-q', '--', gitRemoteUrl, `+${ref}:${tmpRef}`], gitRemoteUrl, { env });
           let fastForward = !localSha;
           if (localSha) {
             try { git(scratch, ['merge-base', '--is-ancestor', localSha, remoteSha], { env }); fastForward = true; } catch { fastForward = false; }
@@ -939,7 +907,7 @@ export async function mirrorSourceWithGitRemote(
           }
         }
         if (direction !== 'pull' && localSha && localSha !== remoteSha) {
-          await gitRemote(scratch, ['push', '-q', gitRemoteUrl, `${ref}:${ref}`], gitRemoteUrl, { env });
+          await gitRemote(scratch, ['push', '-q', '--', gitRemoteUrl, `${ref}:${ref}`], gitRemoteUrl, { env });
           pushedSha = localSha;
         }
         mirrored.push({ ref, pulledSha, pushedSha, latestSha: pushedSha ?? pulledSha ?? localSha });
@@ -961,43 +929,54 @@ export async function mirrorSourceWithGitRemote(
   }
 }
 
-/** Simple `.gitignore` matcher for non-Git directory snapshots (`tendril source push`). */
-async function loadGitignoreMatcher(dir: string): Promise<(rel: string, isDir: boolean) => boolean> {
-  const path = join(dir, '.gitignore');
-  if (!existsSync(path)) return () => false;
-  const text = await readFile(path, 'utf8').catch(() => '');
-  const rules: { negated: boolean; dirOnly: boolean; re: RegExp }[] = [];
+/** Whether one folder's `.gitignore` ignores a path below that folder (`true`), keeps it (`false`), or says nothing. */
+export function gitignoreRules(text: string): (rel: string, isDir: boolean) => boolean | undefined {
+  const rules: { keep: boolean; dirOnly: boolean; re: RegExp }[] = [];
   for (const raw of text.split(/\r?\n/u)) {
-    const line = raw.trim();
+    const line = raw.replace(/(?<!\\)\s+$/u, '');
     if (!line || line.startsWith('#')) continue;
-    const negated = line.startsWith('!');
-    const pattern = negated ? line.slice(1) : line;
+    const keep = line.startsWith('!');
+    const pattern = keep ? line.slice(1) : line.replace(/^\\(?=[#!])/u, '');
     const dirOnly = pattern.endsWith('/');
-    const clean = pattern.replace(/^\/+/u, '').replace(/\/+$/u, '');
+    const clean = pattern.replace(/^\/+|\/+$/gu, '');
     if (!clean) continue;
     const anchored = pattern.startsWith('/') || clean.includes('/');
-    const escaped = clean.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replace(/\*\*/gu, '::GLOBSTAR::').replace(/\*/gu, '[^/]*').replace(/\?/gu, '[^/]').replace(/::GLOBSTAR::/gu, '.*');
-    const re = new RegExp(anchored ? `^${escaped}(?:/|$)` : `(?:^|/)${escaped}(?:/|$)`, 'u');
-    rules.push({ negated, dirOnly, re });
+    const body = clean.replace(/\*\*\/|\/\*\*$|\*+|\?|\[[!^]?\]?[^\]/]*\]|\\.|[.+^${}()|[\]\\/]/gu, token =>
+      token === '**/' ? '(?:.*/)?'
+        : token === '/**' ? '/.+'
+          : token.startsWith('*') ? '[^/]*'
+            : token === '?' ? '[^/]'
+              : token.length > 2 && token.startsWith('[') ? `[${token.slice(1, -1).replace(/^[!^]/u, '^').replace(/[\\[\]&]/gu, '\\$&')}]`
+                : token.at(-1)!.replace(/\W/u, '\\$&')); // `\d` is the letter d there, not a digit
+    try { rules.push({ keep, dirOnly, re: new RegExp(`${anchored ? '^' : '(?:^|/)'}${body}$`) }); } catch { /* Git matches nothing with it either */ }
   }
   return (rel, isDir) => {
-    let ignored = false;
-    for (const rule of rules) {
-      if (rule.dirOnly && !isDir && !rel.includes('/')) continue;
-      if (rule.re.test(rel)) ignored = !rule.negated;
-    }
-    return ignored;
+    const last = rules.findLast(rule => (isDir || !rule.dirOnly) && rule.re.test(rel));
+    return last && !last.keep;
   };
 }
 
 /** Walk a local page directory into `{ files, fileModes }`, skipping ignored, `.gitignore`d, and secret files. */
 export async function collectDirectorySourceFiles(dir: string, { allowUnignored = false } = {}) {
   const { isIgnoredSourcePath, normalizeSourcePath } = await loadSourceCore();
-  const gitignored = allowUnignored ? () => false : await loadGitignoreMatcher(dir);
   const files: Record<string, Uint8Array> = {};
   /** Git modes of links and executables. */
   const fileModes: Record<string, '100755' | '120000'> = {};
-  const walk = async (cur: string, prefix = ''): Promise<void> => {
+  /** The `.gitignore` files from `dir` down to the folder walked, the deepest first: the first that says something counts. */
+  type Ignores = readonly { prefix: string; rules: ReturnType<typeof gitignoreRules> }[];
+  const walk = async (cur: string, prefix = '', above: Ignores = []): Promise<void> => {
+    const own = allowUnignored ? null : await readFile(join(cur, '.gitignore'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
+      throw error;
+    });
+    const ignores: Ignores = own === null ? above : [{ prefix: prefix && `${prefix}/`, rules: gitignoreRules(own) }, ...above];
+    const gitignored = (rel: string, isDir: boolean): boolean => {
+      for (const at of ignores) {
+        const said = at.rules(rel.slice(at.prefix.length), isDir);
+        if (said !== undefined) return said;
+      }
+      return false;
+    };
     for (const entry of (await readdir(cur, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (/^\.git[. ]*$/iu.test(entry.name) || (!allowUnignored && isIgnoredSourcePath(rel))) continue;
@@ -1005,7 +984,7 @@ export async function collectDirectorySourceFiles(dir: string, { allowUnignored 
       const st = await lstat(full);
       if (!allowUnignored && gitignored(rel, st.isDirectory())) continue;
       if (st.isSymbolicLink()) { files[normalizeSourcePath(rel)] = encoder.encode(await readlink(full)); fileModes[rel] = '120000'; }
-      else if (st.isDirectory()) await walk(full, rel);
+      else if (st.isDirectory()) await walk(full, rel, ignores);
       else if (st.isFile()) {
         files[normalizeSourcePath(rel)] = new Uint8Array(await readFile(full));
         if ((st.mode & 0o111) !== 0) fileModes[rel] = '100755';

@@ -40,7 +40,7 @@ export interface TestUnit {
 
 export const SUITES: SuiteSpec[] = [
   { name: 'ci-main', script: 'test:ci', cwd: '.', flags: ['--test-concurrency=1', '--test-timeout=120000'],
-    files: ['scripts/test/!(project-hub-chaos|agentic-dx-integration).test.ts'], defaultSeconds: 3 },
+    files: ['scripts/test/!(project-hub-chaos|agentic-dx-integration).test.ts', 'test/*.test.ts'], defaultSeconds: 3 },
   { name: 'ci-agentic', script: 'test:ci', cwd: '.', flags: ['--test-timeout=300000'], files: ['scripts/test/agentic-dx-integration.test.ts'], defaultSeconds: 70 },
   { name: 'ci-hub-chaos', script: 'test:ci', cwd: '.', flags: ['--test-timeout=240000'], files: ['scripts/test/project-hub-chaos.test.ts'], defaultSeconds: 80 },
   { name: 'contract', script: 'test:contract', cwd: '.', flags: ['--test-timeout=120000'], files: ['contract/test/*.test.ts'], defaultSeconds: 1 },

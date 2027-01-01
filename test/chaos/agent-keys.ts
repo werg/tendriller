@@ -10,22 +10,23 @@ const STATUS_FIELDS = ['phase', 'online', 'pendingOperations', 'lastSyncAtMs', '
 const short = (key: unknown): string | null => (typeof key === 'string' ? key.slice(0, 16) : null);
 
 interface AgentMember {
-  principalHex?: string;
+  principalId?: string;
   role?: string | null;
   accountId?: string | null;
-  capabilities?: string[];
-  wrapKey?: boolean;
+  scopes?: string[];
+  keyReady?: boolean;
+  self?: boolean;
 }
 
 interface SummarizeAgentKeysInput {
   status?: (Record<string, unknown> & { error?: unknown }) | null;
-  admission?: { error?: unknown; members?: AgentMember[]; self?: string } | null;
+  admission?: { error?: unknown; members?: AgentMember[] } | null;
   devices?: Record<string, string | null | undefined>;
 }
 
 /**
- * `status`: `tendril --page <slug> status`; `admission`: `tendril --page <slug> admission members`
- * (`{ members, self }`); `devices`: `{ [tab]: publicKey }` of the tabs on the page that did not get
+ * `status`: `tendril --page <slug> status`; `admission`: `tendril page devices <slug>`
+ * (`{ members }`); `devices`: `{ [tab]: publicKey }` of the tabs on the page that did not get
  * ready. Either answer may be `{ error }`.
  */
 export function summarizeAgentKeys({ status, admission, devices = {} }: SummarizeAgentKeysInput): Record<string, unknown> {
@@ -36,28 +37,28 @@ export function summarizeAgentKeys({ status, admission, devices = {} }: Summariz
     return out;
   }
   const members = admission.members;
-  const self = members.find(m => m.principalHex === admission.self) ?? null;
-  const capabilities = self?.capabilities ?? [];
-  out.agent = self ? { key: short(self.principalHex), role: self.role ?? null, accountId: self.accountId ?? null, capabilities, wrapKey: self.wrapKey === true }
-    : { key: short(admission.self), inOwnView: false };
+  const self = members.find(m => m.self) ?? null;
+  const capabilities = self?.scopes ?? [];
+  out.agent = self ? { key: short(self.principalId), role: self.role ?? null, accountId: self.accountId ?? null, capabilities, wrapKey: self.keyReady === true }
+    : { key: null, inOwnView: false };
   out.mayKey = capabilities.includes('admit') || capabilities.includes('deliver_keys');
   out.memberCount = members.length;
   // Who Chronolog may seal page keys to: readers with a wrap key, other than the agent. Its own
   // gate also waits until each one's role and wrap key are settled (not visible from here).
-  const keyCandidates = members.filter(m => m.principalHex !== admission.self && m.wrapKey === true && m.capabilities?.includes('read'))
-    .map(m => ({ key: short(m.principalHex), role: m.role ?? null, accountId: m.accountId ?? null }));
+  const keyCandidates = members.filter(m => !m.self && m.keyReady === true && m.scopes?.includes('read'))
+    .map(m => ({ key: short(m.principalId), role: m.role ?? null, accountId: m.accountId ?? null }));
   out.keyCandidates = keyCandidates;
   out.devices = Object.fromEntries(Object.entries(devices).map(([tab, key]) => {
     if (typeof key !== 'string' || !key) return [tab, { key: null, error: 'device key unreadable' }];
-    const member = members.find(m => m.principalHex === key);
+    const member = members.find(m => m.principalId === key);
     return [tab, member
       ? {
           key: short(key),
           inAgentView: true,
           role: member.role ?? null,
           accountId: member.accountId ?? null,
-          capabilities: member.capabilities ?? [],
-          wrapKey: member.wrapKey === true,
+          capabilities: member.scopes ?? [],
+          wrapKey: member.keyReady === true,
           keyCandidate: keyCandidates.some(c => c.key === short(key)),
         }
       : { key: short(key), inAgentView: false }];
@@ -72,9 +73,9 @@ export async function diagnoseAgentKeys(
   devices: Record<string, string | null | undefined>,
 ): Promise<Record<string, unknown>> {
   if (world.agentAlive === false) return { agent: 'not running' };
-  const ask = (args: string[]) => world.tendril(['--page', slug, ...args], { timeoutMs: 30_000 })
+  const ask = (args: string[]) => world.tendril(args, { timeoutMs: 30_000 })
     .catch((error: { stderr?: unknown; message?: unknown }) => ({ error: String(error?.stderr || error?.message || error).slice(-400) }));
-  const [status, admission] = await Promise.all([ask(['status']), ask(['admission', 'members'])]);
+  const [status, admission] = await Promise.all([ask(['--page', slug, 'status']), ask(['page', 'devices', slug])]);
   return summarizeAgentKeys({
     status: status as SummarizeAgentKeysInput['status'],
     admission: admission as SummarizeAgentKeysInput['admission'],

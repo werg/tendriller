@@ -2,6 +2,18 @@
   "schema_version": 1,
   "entries": [
     {
+      "slug": "2027-01-01-one-command-for-members-files-and-apps",
+      "date": "2027-01-01",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "One CLI command each for members, files and window apps",
+      "summary": "`tendril page` now does everything for a page’s devices and invites, `tendril file` its files and `tendril os install` its window apps. The second commands for the same work are gone.",
+      "body": "What to write instead:\n\n| Before | Now |\n| --- | --- |\n| `admission members`, `admission status` | `page devices SLUG` |\n| `admission set-member '{\"publicKey\":…,\"role\":…,\"accountId\":…}'` | `page approve SLUG KEY --role reader\\|writer\\|admin [--account ID]` |\n| `admission remove-member KEY` | `page remove-device SLUG KEY` |\n| `admission invite JSON`, `admission revoke-invite ID` | `page invite SLUG --open` or `--public [--max N]`, with `--role` and `--expires` (days, `30m`, `12h`); `page revoke-invite SLUG ID` |\n| `page approve … --writer`, `--admin` | `--role writer`, `--role admin` |\n| `os fs list`, `read`, `write`, `delete` | `file list`, `read`, `write`, `remove`; `file write PATH - < local` for a file of this computer |\n| `os app install ./clock.wasm`, `os app remove NAME` | `os install ./clock.wasm`, `os install NAME --remove` |\n\n`admission name` and `admission recovery-*` stay. `tendril source upstreams SLUG update` also works again for a page that follows one template page and has changes of its own: it merges the template’s newer source and lists the template in `tendril.json`, like any other upstream.",
+      "docs_path": "/docs/tools/CLI.md",
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-30-one-set-of-page-commands",
       "date": "2026-12-30",
       "category": "breaking",

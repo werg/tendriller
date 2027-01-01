@@ -108,21 +108,21 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 Requires Node 24+ (uses Node's built-in `node:sqlite`):
 
 ```sh
-node scripts/fetch-artifacts.mjs
+node scripts/fetch-artifacts.ts
 npm ci --ignore-scripts
 npm run check
 npx playwright install --with-deps chromium
 npm run test:browser
 ```
 
-`node scripts/fetch-artifacts.mjs` downloads the artifacts too large for git, listed in `test/artifacts/external.json` (today the Chronolog OS image, `@chronolog/wasm-os-nixpkgs`), into the ignored `test/artifacts/external/`, where `npm ci` installs them from. It checks each against its pinned SHA-256 and keeps a copy in `~/.cache/tendriller-artifacts` (`TENDRILLER_ARTIFACT_CACHE` moves it), so it downloads once per version; a mismatch or no network fails it, and `npm ci` fails without the file. Run it again when the manifest changes.
+`node scripts/fetch-artifacts.ts` downloads the artifacts too large for git, listed in `test/artifacts/external.json` (today the Chronolog OS image, `@chronolog/wasm-os-nixpkgs`), into the ignored `test/artifacts/external/`, where `npm ci` installs them from. It checks each against its pinned SHA-256 and keeps a copy in `~/.cache/tendriller-artifacts` (`TENDRILLER_ARTIFACT_CACHE` moves it), so it downloads once per version; a mismatch or no network fails it, and `npm ci` fails without the file. Run it again when the manifest changes.
 
 `npm run build` produces `@tendriller/core`, `@tendriller/runtime`, `@tendriller/kit`, and `@tendriller/engine` (including static `quickjs.wasm` for QuickJS-NG, and `sqlite-cas.wasm` for hosted MCP; excluding `OpenMLS` and `Automerge`). `npm run build:tools` packages `@tendriller/tools` against those artifacts. `npm run build:sea` compiles a self-contained **Node SEA** single-executable binary (`dist/sea/tendril-<os>-<arch>`, multi-call `tendril` + `git-remote-tendril`) that runs with zero Node or `node_modules` installed. `npm run dev` starts a local host. Production deployment is a separate authorized action.
 
 | Directory | Responsibility |
 | --- | --- |
 | `contract/` | Host SDK, application/signal contracts, OAuth/assistant clients, browser declarations |
-| `session/` | Page log opener (`log-page.mjs`), browser owner (dedicated Worker + tab RTC host), Node supervisor + `node:sqlite` effect journal, log admission, direct peer links (`log-peers.mjs`), diagnostics |
+| `session/` | Page log opener (`log-page.ts`), browser owner (dedicated Worker + tab RTC host), Node supervisor + `node:sqlite` effect journal, log admission, direct peer links (`log-peers.ts`), diagnostics |
 | `server/` | Application-neutral Cloudflare Worker host (the page log service over Chronolog's `LogService` on R2, static crypto jets, and static `quickjs-ng`/`sqlite-cas.wasm` for opt-in host-trusted `/mcp`) plus the entry that `tendril host` runs on your own machine (`server/src/self-host.ts`) |
 | `deploy/` | Agent runtime templates (`Dockerfile`, `tendriller.service`, launchd, Windows task) and the self-hosted service's systemd unit (`tendriller-host.service`) |
 | `runtime/` | Zero-Chronolog browser composition, immutable offline code cache, sensor tracking, optional voice, and kernel/voice declarations |

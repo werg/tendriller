@@ -16,7 +16,7 @@ import type { Env } from './env';
 import { logServiceOriginRule } from './urls';
 import { HttpError, withHeaders } from './http';
 import { transact, createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes, type R2TransactStats } from './log-r2-store';
-import { cachedAccountEntitlements } from './billing/entitlements';
+import { cachedAccountEntitlements, type AccountEntitlements } from './billing/entitlements';
 import { PLANS } from './billing/plans';
 import { MB } from './limits';
 import { runQuotaCheck } from './page-lifecycle';
@@ -316,7 +316,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   );
 }
 
-import { createLogServiceHandler, decodeLogValue, decodeLogWire, encodeLogValue, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { createLogServiceHandler, encodeLogValue, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '../../contract/codec.ts';
 import { anchorDutyAfterWrite } from './log-anchors';
 import { ROOT } from '../../contract/topic-readers';
@@ -410,6 +410,37 @@ async function loadPageIndex(env: Env, tid: string): Promise<PageIndex | null> {
         .first<PageIndex>(),
     env.ACCOUNTS,
   );
+}
+
+/** The bytes the page's log may hold: its plan's limit for a page, and no more than its account has left. `null`: no limit. */
+function logByteCap(ent: AccountEntitlements | null, index: Pick<PageIndex, 'account_reserved' | 'log_bytes'> | null): number | null {
+  if (ent?.unlimitedHost) return null;
+  const pageLimit = ent?.quotas.pageStorageBytes ?? PLANS.free.quotas.pageStorageBytes;
+  if (!ent || ent.quotas.storageBytes === null || !index) return pageLimit;
+  const others = Math.max(0, (index.account_reserved ?? 0) - (index.log_bytes ?? 0));
+  return Math.min(pageLimit, Math.max(0, ent.quotas.storageBytes - others));
+}
+export const pageLogByteCap = async (env: Env, tid: string, ent: AccountEntitlements | null): Promise<number | null> => logByteCap(ent, await loadPageIndex(env, tid));
+
+/**
+ * Tell the accounts what the page's log holds after a write, in whole MiB: an ordinary small write
+ * costs no D1 write, and growth counts towards the account's storage. Never fails the write.
+ */
+export async function syncLogBytes(env: Env, tid: string): Promise<void> {
+  try {
+    const [index, actual] = await Promise.all([loadPageIndex(env, tid), notaryLogBytes(env, tid)]);
+    const bucket = Math.floor(actual / MB) * MB, before = index?.log_bytes ?? 0;
+    if (!index || bucket === before) return;
+    const note = () => env.ACCOUNTS.prepare('UPDATE tendrils SET log_bytes = ? WHERE id = ? AND log_bytes != ?').bind(bucket, tid, bucket).run();
+    try { await note(); }
+    catch (err) {
+      if (!String(err).includes('account_full') || !index.owner_account || bucket <= before) throw err;
+      const freed = await runQuotaCheck(env, index.owner_account, { needBytes: bucket - before });
+      if (freed.deleted.length === 0) return;
+      await note();
+    }
+    invalidateNotaryPage(tid);
+  } catch (err) { console.error('log size not noted', tid, err); }
 }
 
 /** Resolve up to 4 active public (`open_readers = 1`) ancestor logs for zero-copy public CAS read-through. */
@@ -549,21 +580,7 @@ export async function handleStatelessLogRoute(
         ? cachedAccountEntitlements(env, index.owner_account).catch(() => null)
         : Promise.resolve(null),
     ]);
-    let maxLogBytes: number | null | undefined;
-    if (isWriteMethod) {
-      if (ownerEnt?.unlimitedHost) {
-        maxLogBytes = null;
-      } else {
-        const pageLimit = ownerEnt?.quotas.pageStorageBytes ?? PLANS.free.quotas.pageStorageBytes;
-        if (ownerEnt && ownerEnt.quotas.storageBytes !== null) {
-          const otherBytes = Math.max(0, (index.account_reserved ?? 0) - (index.log_bytes ?? 0));
-          const accountRemaining = Math.max(0, ownerEnt.quotas.storageBytes - otherBytes);
-          maxLogBytes = Math.min(pageLimit, accountRemaining);
-        } else {
-          maxLogBytes = pageLimit;
-        }
-      }
-    }
+    const maxLogBytes = isWriteMethod ? logByteCap(ownerEnt, index) : undefined;
     const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     let r2: R2TransactStats | null = null;
@@ -738,32 +755,10 @@ export async function handleStatelessLogRoute(
         if (context) context.waitUntil(clearBoot);
         else await clearBoot;
       }
-      // Coalesce R2 log size accounting to 1 MiB buckets so ordinary small ops cost zero D1 writes,
-      // while multi-megabyte log/SQLite/CAS growth is reflected in accounts.reserved & storage quotas.
       if (method !== 'deleteLog') {
-        const syncLogBytes = async () => {
-          const actual = await notaryLogBytes(env, tid);
-          const bucket = Math.floor(actual / MB) * MB;
-          const prev = index.log_bytes ?? 0;
-          if (bucket === prev) return;
-          try {
-            await env.ACCOUNTS.prepare('UPDATE tendrils SET log_bytes = ? WHERE id = ? AND log_bytes != ?')
-              .bind(bucket, tid, bucket).run();
-            invalidateNotaryPage(tid);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('account_full') && index.owner_account && bucket > prev) {
-              const freed = await runQuotaCheck(env, index.owner_account, { needBytes: bucket - prev }).catch(() => ({ deleted: [] }));
-              if (freed.deleted.length > 0) {
-                await env.ACCOUNTS.prepare('UPDATE tendrils SET log_bytes = ? WHERE id = ? AND log_bytes != ?')
-                  .bind(bucket, tid, bucket).run().catch(() => {});
-                invalidateNotaryPage(tid);
-              }
-            }
-          }
-        };
-        if (context) context.waitUntil(syncLogBytes());
-        else await syncLogBytes();
+        const syncing = syncLogBytes(env, tid);
+        if (context) context.waitUntil(syncing);
+        else await syncing;
       }
     }
     const tTotal = performance.now() - tStart;

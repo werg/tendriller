@@ -175,31 +175,14 @@ export class SpeechTextChunker {
 
   /**
    * Feed a full accumulated snapshot (e.g. from `agent/stream` frames).
-   * Automatically extracts the newly appended suffix; ignores shrinking/duplicate frames.
+   * Speaks what follows the part already spoken; ignores shrinking/duplicate frames.
    */
   updateFullText(fullText: string): string[] {
     if (this.finished || !fullText) return [];
-    if (fullText.length <= this.rawConsumed) return [];
-    if (this.rawSeen && fullText.startsWith(this.rawSeen)) {
-      const delta = fullText.slice(this.rawSeen.length);
-      return delta ? this.pushDelta(delta) : [];
-    }
-    // If an earlier prefix was slightly rewritten (rare), advance from common prefix.
-    let common = 0;
-    const maxCommon = Math.min(this.rawSeen.length, fullText.length);
-    while (common < maxCommon && this.rawSeen.charCodeAt(common) === fullText.charCodeAt(common)) {
-      common++;
-    }
-    if (common < this.rawConsumed) {
-      // Already spoke past the divergence point: only append characters beyond what was consumed.
-      const tail = fullText.slice(this.rawConsumed);
-      this.rawSeen = fullText;
-      this.pending = tail;
-      return this.drain(false);
-    }
-    const delta = fullText.slice(this.rawSeen.length);
+    if (this.rawSeen.startsWith(fullText)) return [];
+    // What was spoken stays spoken; everything after it comes from the newest snapshot, rewrites included.
     this.rawSeen = fullText;
-    if (delta) this.pending += delta;
+    this.pending = fullText.slice(this.rawConsumed);
     return this.drain(false);
   }
 

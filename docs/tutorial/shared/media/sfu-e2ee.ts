@@ -1,7 +1,9 @@
 // End-to-end media encryption for Cloudflare Realtime SFU calls (`media/sfu-transport.ts`).
 //
 // Frame layer (SFrame-style AES-256-GCM over W3C `RTCRtpScriptTransform` or Chromium Encoded Streams):
-//   [unencrypted codec header (H bytes)] || [AES-GCM ciphertext + 16B tag (RBSP-escaped if H.264)] || [17B trailer]
+//   [unencrypted codec header (H bytes)] || [AES-GCM ciphertext + 16B tag] || [17B trailer]
+//   (of an H.264 frame, everything after the header is RBSP-escaped, the trailer too: its epoch and
+//   counter are mostly zeros, which read as start codes)
 //   Trailer layout (big-endian):
 //     [0]      version  = 0x01
 //     [1..4]   epoch    (uint32)
@@ -18,18 +20,18 @@
 // across concurrent audio/video/screen tracks.
 //
 // Key distribution layer (pure PQ ML-KEM-768 + RFC 9180 HPKE over signed Chronolog signals):
-//   - Each participant generates an ephemeral per-call ML-KEM-768 wrap keypair and advertises
-//     its public key in its `call` presence (`e2eeKey`).
+//   - Each participant generates an ephemeral per-call ML-KEM-768 wrap keypair. Its public key (1184
+//     bytes) is larger than a whole presence state (1 KiB), so it travels in signals, whose author is
+//     verified: in a `call/sfu.e2ee.want` to everyone when the device starts, and in every key signal.
 //   - Each sender generates a random 32-byte epoch media key and seals it individually to every
 //     active participant via `sealKeyEnvelope` (ML-KEM-768/HKDF-SHA256/AES-256-GCM), chunked at
 //     <= 16 recipients per `call/sfu.e2ee.key` signal (stays safely under Chronolog's 60 KiB signal
 //     frame cap even for 50-peer Team SFU rooms).
-//   - Whenever any participant leaves, the sender immediately ratchets `epoch += 1` with a fresh
-//     random 32-byte key sealed ONLY to remaining participants (forward secrecy).
-//   - Late joiners or peers that missed an ephemeral key signal send `call/sfu.e2ee.want` (throttled)
-//     to request a re-seal of the sender's current epoch key.
-//   - Fail-closed: when `required` is true, frames without a verified key or failing authentication
-//     / replay checks are dropped rather than passed through in plaintext.
+//   - Only who is in the call (`syncParticipants`) is ever sealed a key. Whenever one leaves, the
+//     sender moves to a fresh random 32-byte key of the next epoch, sealed only to who remains.
+//   - A receiver that misses a key says so with a `call/sfu.e2ee.want` addressed to the sender.
+//   - Fail-closed: frames without a verified key or failing authentication / replay checks are
+//     dropped, and nothing is sent in plaintext.
 import type { KeyEnvelope } from '@tendriller/core/key-envelope';
 
 export const SFU_E2EE_ALGORITHM = 'ML-KEM-768+AES-256-GCM' as const;
@@ -44,6 +46,7 @@ const KEY_BYTES = 32;
 const REPLAY_WINDOW_SIZE = 512n;
 const MAX_KEPT_SENDER_EPOCHS = 3;
 const MAX_BOXES_PER_SIGNAL = 16;
+const MAX_WRAP_KEYS = 128;
 const MISSING_KEY_THROTTLE_MS = 2_000;
 const WANT_REPLY_THROTTLE_MS = 1_500;
 const H264_RBSP_FLAG = 0x80;
@@ -62,7 +65,8 @@ export interface SfuKeyRingEntry {
   readonly epoch: number;
   readonly cryptoKey: CryptoKey;
   readonly ivSalt: Uint8Array;
-  readonly replay: ReplayWindow;
+  /** The next frame counter of a track: counters live and die with the key, so no nonce repeats. */
+  nextCounter(trackTag: number): bigint;
   replayFor(trackTag: number): ReplayWindow;
 }
 
@@ -71,26 +75,27 @@ export interface SfuE2eeKeySignalPayload {
   readonly callId: string;
   readonly senderId: string;
   readonly epoch: number;
+  /** The sender's own wrap key: who learns it here seals its key in return. */
+  readonly e2eeKey: string;
   readonly boxes: Readonly<Record<string, KeyEnvelope>>;
 }
 
 export interface SfuE2eeWantSignalPayload {
   readonly v: 1;
   readonly callId: string;
-  readonly to: string;
+  /** The sender whose key is missing; null asks everyone in the call (a device that starts). */
+  readonly to: string | null;
   readonly e2eeKey: string;
 }
 
 export interface SfuE2eeStatus {
   readonly enabled: boolean;
-  readonly required: boolean;
   readonly supported: boolean;
   readonly algorithm: typeof SFU_E2EE_ALGORITHM;
   readonly epoch: number;
 }
 
 export interface SfuE2eeHooks {
-  readonly required: boolean;
   readonly useLegacyEncodedStreams: boolean;
   attachSender(sender: RTCRtpSender, kind: SfuMediaKind): void;
   attachReceiver(receiver: RTCRtpReceiver, peerId: string, kind: SfuMediaKind): void;
@@ -237,13 +242,17 @@ export async function deriveSfuEpochMaterial(
   const cryptoKey = await crypto.subtle.importKey('raw', keyBytes as Uint8Array<ArrayBuffer>, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   bits.fill(0);
   const replays = new Map<number, ReplayWindow>();
-  const defaultReplay = new ReplayWindow();
-  replays.set(0, defaultReplay);
+  const counters = new Map<number, bigint>();
   return {
     epoch,
     cryptoKey,
     ivSalt,
-    replay: defaultReplay,
+    nextCounter(trackTag: number): bigint {
+      const id = trackTag & TRACK_TAG_MASK;
+      const next = (counters.get(id) ?? 0n) + 1n;
+      counters.set(id, next);
+      return next;
+    },
     replayFor(trackTag: number): ReplayWindow {
       const id = trackTag & TRACK_TAG_MASK;
       let win = replays.get(id);
@@ -251,6 +260,19 @@ export async function deriveSfuEpochMaterial(
       return win;
     },
   };
+}
+
+/**
+ * Keep a sender's `material`, and of its epochs the last few that arrived. A sender that joins again
+ * starts over at epoch 1, so the newest is the last to arrive, not the highest. A key sent again
+ * keeps the replay windows of the first.
+ */
+export function keepSenderEpoch(ring: Map<number, SfuKeyRingEntry>, material: SfuKeyRingEntry): void {
+  const held = ring.get(material.epoch);
+  const same = held !== undefined && held.ivSalt.every((byte, i) => byte === material.ivSalt[i]);
+  ring.delete(material.epoch);
+  ring.set(material.epoch, same ? held : material);
+  while (ring.size > MAX_KEPT_SENDER_EPOCHS) ring.delete(ring.keys().next().value!);
 }
 
 /** Build a non-colliding 96-bit AES-GCM IV from `(epoch: 32b, trackTag: 8b, counter: 56b) XOR ivSalt`. */
@@ -314,12 +336,9 @@ export async function encryptSfuFrame(
     material.cryptoKey,
     body as Uint8Array<ArrayBuffer>,
   ));
-  const cipher = isH264 ? escapeAnnexB(rawCipher) : rawCipher;
-  const out = new Uint8Array(headerLen + cipher.byteLength + TRAILER_BYTES);
-  out.set(header, 0);
-  out.set(cipher, headerLen);
-  const trailerOffset = headerLen + cipher.byteLength;
-  const view = new DataView(out.buffer, trailerOffset, TRAILER_BYTES);
+  const sealed = new Uint8Array(rawCipher.byteLength + TRAILER_BYTES);
+  sealed.set(rawCipher, 0);
+  const view = new DataView(sealed.buffer, rawCipher.byteLength, TRAILER_BYTES);
   view.setUint8(0, FRAME_VERSION);
   view.setUint32(1, material.epoch >>> 0, false);
   view.setBigUint64(5, counter, false);
@@ -327,6 +346,10 @@ export async function encryptSfuFrame(
   view.setUint8(14, tag | (isH264 ? H264_RBSP_FLAG : 0));
   view.setUint8(15, FRAME_MAGIC_HI);
   view.setUint8(16, FRAME_MAGIC_LO);
+  const tail = isH264 ? escapeAnnexB(sealed) : sealed;
+  const out = new Uint8Array(headerLen + tail.byteLength);
+  out.set(header, 0);
+  out.set(tail, headerLen);
   return out;
 }
 
@@ -346,24 +369,25 @@ export async function decryptSfuFrame(
   },
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   if (frameBytes.byteLength < TRAILER_BYTES + GCM_TAG_BYTES) return null;
-  const trailerOffset = frameBytes.byteLength - TRAILER_BYTES;
-  const view = new DataView(frameBytes.buffer, frameBytes.byteOffset + trailerOffset, TRAILER_BYTES);
-  if (view.getUint8(0) !== FRAME_VERSION || view.getUint8(15) !== FRAME_MAGIC_HI || view.getUint8(16) !== FRAME_MAGIC_LO) {
-    return null;
-  }
+  // The last four bytes (header length, track tag, magic) read the same escaped or not
+  const end = frameBytes.byteLength;
+  if (frameBytes[end - 2] !== FRAME_MAGIC_HI || frameBytes[end - 1] !== FRAME_MAGIC_LO) return null;
+  const headerLen = frameBytes[end - 4]!;
+  const tagByte = frameBytes[end - 3]!;
+  const trackTag = tagByte & TRACK_TAG_MASK;
+  if (headerLen > end - TRAILER_BYTES - GCM_TAG_BYTES) return null;
+  const header = frameBytes.subarray(0, headerLen);
+  const wire = frameBytes.subarray(headerLen);
+  const sealed = (tagByte & H264_RBSP_FLAG) !== 0 ? unescapeAnnexB(wire) : wire;
+  const trailerOffset = sealed.byteLength - TRAILER_BYTES;
+  if (trailerOffset < GCM_TAG_BYTES) return null;
+  const view = new DataView(sealed.buffer, sealed.byteOffset + trailerOffset, TRAILER_BYTES);
+  if (view.getUint8(0) !== FRAME_VERSION) return null;
   const epoch = view.getUint32(1, false);
   const counter = view.getBigUint64(5, false);
-  const headerLen = view.getUint8(13);
-  const tagByte = view.getUint8(14);
-  const trackTag = tagByte & TRACK_TAG_MASK;
-  const isH264 = (tagByte & H264_RBSP_FLAG) !== 0;
-  if (headerLen > trailerOffset - GCM_TAG_BYTES) return null;
   const material = lookupEpoch(epoch);
   if (!material) return null;
-  const header = frameBytes.subarray(0, headerLen);
-  const wireCipher = frameBytes.subarray(headerLen, trailerOffset);
-  const cipher = isH264 ? unescapeAnnexB(wireCipher) : wireCipher;
-  if (cipher.byteLength < GCM_TAG_BYTES) return null;
+  const cipher = sealed.subarray(0, trailerOffset);
   const iv = buildIv(material.ivSalt, epoch, trackTag, counter);
   const aad = buildAad(callId, senderId, epoch, counter, kind, trackTag, header);
   let plainBody: Uint8Array;
@@ -395,34 +419,43 @@ export function supportsSfuE2ee(): { readonly supported: boolean; readonly legac
   return { supported: legacyEncodedStreams || scriptTransform, legacyEncodedStreams, scriptTransform };
 }
 
+/**
+ * Where the page serves the transform Worker. This code may run from a chunk of the SDK, from the
+ * static host or from a page's own bundle, and a Worker must come from the page's own origin.
+ */
+export function sfuE2eeWorkerUrl(moduleUrl: string, origin: string | undefined): URL | null {
+  if (!origin || !/^https?:/u.test(origin) || !/^https?:/u.test(moduleUrl)) return null;
+  if (moduleUrl.endsWith('.ts')) return new URL('./sfu-e2ee-worker.ts', moduleUrl);
+  const sdk = /^\/_tendril\/(?:runtime\/[^/]+\/)?sdk\//u.exec(new URL(moduleUrl).pathname)?.[0] ?? '/_tendril/sdk/';
+  return new URL(`${sdk}kit-media-sfu-e2ee-worker.mjs`, origin);
+}
+
 export interface SfuKeyManagerOptions {
   readonly callId: string;
   readonly selfKey: string;
-  readonly required: boolean;
   readonly sendKeySignal: (payload: SfuE2eeKeySignalPayload) => Promise<unknown>;
-  readonly sendWantSignal?: (payload: SfuE2eeWantSignalPayload) => Promise<unknown>;
+  readonly sendWantSignal: (payload: SfuE2eeWantSignalPayload) => Promise<unknown>;
   readonly onEpochChange?: (epoch: number) => void;
-  /** Optional explicit URL for the `RTCRtpScriptTransform` worker module (defaults to sibling `kit-media-sfu-e2ee-worker.mjs`). */
+  /** The transform Worker did not load or broke: no media goes in or out any more. */
+  readonly onFailed?: () => void;
+  /** Optional explicit URL for the `RTCRtpScriptTransform` worker module (`sfuE2eeWorkerUrl` by default). */
   readonly workerUrl?: string | URL | null;
 }
 
 export type SfuKeyManager = ReturnType<typeof createSfuKeyManager>;
 
 /**
- * Per-call PQ ML-KEM-768 key manager for SFU E2EE:
- * - Generates an ephemeral ML-KEM-768 wrap keypair for receiving remote sender keys.
- * - Generates a random 32-byte AES-256-GCM media key per sender epoch and seals it individually
- *   to every active participant's ML-KEM-768 public key over Chronolog signed signals (chunked <= 16).
- * - Ratchets epoch forward immediately whenever any participant leaves (forward secrecy).
- * - Supports both W3C `RTCRtpScriptTransform` (Safari/Firefox/Chrome) and legacy `createEncodedStreams`.
+ * Per-call PQ ML-KEM-768 key manager for SFU E2EE (the key distribution layer above): this device's
+ * wrap keypair and sender epochs, the keys of the others, and the transforms of senders and
+ * receivers, as W3C `RTCRtpScriptTransform` or legacy `createEncodedStreams`.
  */
 export function createSfuKeyManager({
   callId,
   selfKey,
-  required,
   sendKeySignal,
   sendWantSignal,
   onEpochChange,
+  onFailed,
   workerUrl,
 }: SfuKeyManagerOptions) {
   let wrapPublicKeyHex: string | null = null;
@@ -431,36 +464,26 @@ export function createSfuKeyManager({
   let senderMaterial: SfuKeyRingEntry | null = null;
   let senderEpoch = 0;
   let nextVideoTrackTag = 1;
-  const senderCounters = new Map<number, bigint>();
   let disposed = false;
+  let greeted = false;
 
-  /** Active recipients we last sealed for: peerId -> e2eeKeyHex. */
-  const activeRecipients = new Map<string, string>();
+  /** Who is in the call: the only ones this device seals its key to. */
+  let participants = new Set<string>();
+  /** Wrap keys the others signed: peerId -> e2eeKeyHex. One may arrive before its author shows in the call. */
+  const wrapKeys = new Map<string, string>();
   /** Remote sender keys: senderId -> Map<epoch, SfuKeyRingEntry>. */
   const remoteKeys = new Map<string, Map<number, SfuKeyRingEntry>>();
-  /** Raw remote keys kept only while a Worker is not yet started? Never keep raw keys; push directly to Worker on arrival. */
   const lastWantSent = new Map<string, number>();
   const lastWantReplied = new Map<string, number>();
 
   const caps = supportsSfuE2ee();
-  const resolveWorkerUrl = (): string | URL | null => {
-    if (workerUrl !== undefined) return workerUrl;
-    try {
-      const url = import.meta.url;
-      if (url && /^https?:/u.test(url)) {
-        const file = url.endsWith('.ts') ? './sfu-e2ee-worker.ts' : './kit-media-sfu-e2ee-worker.mjs';
-        return new URL(file, url);
-      }
-    } catch { /* non-URL module loader */ }
-    return null;
-  };
-  const resolvedWorkerUrl = resolveWorkerUrl();
+  const resolvedWorkerUrl = workerUrl !== undefined ? workerUrl : sfuE2eeWorkerUrl(import.meta.url, globalThis.location?.origin);
   const useScriptTransform = caps.scriptTransform && resolvedWorkerUrl !== null;
   const useLegacyEncodedStreams = !useScriptTransform && caps.legacyEncodedStreams;
   let worker: Worker | null = null;
 
   function requestMissingKey(peerId: string): void {
-    if (disposed || !sendWantSignal || !wrapPublicKeyHex || peerId === selfKey) return;
+    if (disposed || !wrapPublicKeyHex || peerId === selfKey) return;
     const now = Date.now();
     if (now - (lastWantSent.get(peerId) ?? 0) < MISSING_KEY_THROTTLE_MS) return;
     lastWantSent.set(peerId, now);
@@ -476,6 +499,7 @@ export function createSfuKeyManager({
         requestMissingKey(event.data.peerId);
       }
     });
+    w.addEventListener('error', () => { if (!disposed) onFailed?.(); });
     if (senderRawKey && senderEpoch >= 1) {
       const copy = senderRawKey.slice();
       w.postMessage({ type: 'setSenderKey', callId, selfKey, epoch: senderEpoch, rawKey: copy.buffer }, [copy.buffer]);
@@ -497,7 +521,6 @@ export function createSfuKeyManager({
     const nextRaw = new Uint8Array(KEY_BYTES);
     crypto.getRandomValues(nextRaw);
     senderEpoch += 1;
-    senderCounters.clear();
     senderRawKey = nextRaw;
     senderMaterial = await deriveSfuEpochMaterial(nextRaw, callId, selfKey, senderEpoch);
     if (worker) {
@@ -507,10 +530,13 @@ export function createSfuKeyManager({
     onEpochChange?.(senderEpoch);
   }
 
-  async function distributeTo(targets: ReadonlyArray<readonly [peerId: string, pubKeyHex: string]>): Promise<void> {
-    if (disposed || !senderRawKey || senderEpoch < 1 || targets.length === 0) return;
-    const validTargets = targets.filter(([, pubKeyHex]) => MLKEM_PUBKEY_RE.test(pubKeyHex));
-    if (validTargets.length === 0) return;
+  /** Seal the current key to those of `peerIds` whose wrap key is known; the others get it with their want. */
+  async function distributeTo(peerIds: Iterable<string>): Promise<void> {
+    const validTargets = [...peerIds].flatMap(peerId => {
+      const key = wrapKeys.get(peerId);
+      return key ? [[peerId, key] as const] : [];
+    });
+    if (disposed || !senderRawKey || !wrapPublicKeyHex || senderEpoch < 1 || validTargets.length === 0) return;
     const { sealKeyEnvelope } = await import('@tendriller/core/key-envelope');
     const keyBase64 = toBase64(senderRawKey);
     // Chunk into batches of <= 16 recipients so each `call/sfu.e2ee.key` signal stays well under 60 KiB.
@@ -525,9 +551,9 @@ export function createSfuKeyManager({
           `${callId}:${selfKey}:${peerId}:${senderEpoch}`,
         );
       }
-      if (Object.keys(boxes).length > 0) {
-        await sendKeySignal({ v: 1, callId, senderId: selfKey, epoch: senderEpoch, boxes });
-      }
+      if (disposed) return;
+      // One that is lost is asked for again by who misses it
+      await sendKeySignal({ v: 1, callId, senderId: selfKey, epoch: senderEpoch, e2eeKey: wrapPublicKeyHex, boxes }).catch(() => {});
     }
   }
 
@@ -542,54 +568,54 @@ export function createSfuKeyManager({
     return wrapPublicKeyHex;
   })();
 
-  /** Reconcile active call participants: ratchet epoch on departure, seal current epoch for newcomers. */
-  const syncParticipants = (list: readonly { readonly peerId: string; readonly e2eeKey?: string | null }[]): Promise<void> =>
+  /** Learn a wrap key its owner signed; whether it is new. */
+  const learnWrapKey = (authorId: string, key: unknown): boolean => {
+    if (typeof key !== 'string' || !MLKEM_PUBKEY_RE.test(key) || wrapKeys.get(authorId) === key) return false;
+    wrapKeys.set(authorId, key);
+    for (const peerId of wrapKeys.keys()) {
+      if (wrapKeys.size <= MAX_WRAP_KEYS) break;
+      if (!participants.has(peerId)) wrapKeys.delete(peerId);
+    }
+    return true;
+  };
+
+  /** Who is in the call now: someone new is sealed the current key; after someone left, the rest get a fresh one. */
+  const syncParticipants = (list: readonly { readonly peerId: string }[]): Promise<void> =>
     enqueue(async () => {
       if (disposed) return;
       await init();
-      const next = new Map<string, string>();
-      for (const p of list) {
-        if (p.peerId === selfKey) continue;
-        if (typeof p.e2eeKey === 'string' && MLKEM_PUBKEY_RE.test(p.e2eeKey)) {
-          next.set(p.peerId, p.e2eeKey);
-        }
+      const before = participants;
+      participants = new Set(list.map(p => p.peerId).filter(peerId => peerId !== selfKey));
+      if (!greeted) {
+        greeted = true;
+        await sendWantSignal({ v: 1, callId, to: null, e2eeKey: wrapPublicKeyHex! }).catch(() => {});
       }
-      let departed = false;
-      for (const [peerId, prevKey] of activeRecipients) {
-        if (!next.has(peerId) || next.get(peerId) !== prevKey) {
-          departed = true;
-          break;
-        }
-      }
-      const newcomers: [string, string][] = [];
-      for (const [peerId, keyHex] of next) {
-        if (activeRecipients.get(peerId) !== keyHex) newcomers.push([peerId, keyHex]);
-      }
-      activeRecipients.clear();
-      for (const [peerId, keyHex] of next) activeRecipients.set(peerId, keyHex);
-      if (departed) {
-        // Forward secrecy: rotate our sender key and redistribute ONLY to remaining active participants
+      const departed = [...before].filter(peerId => !participants.has(peerId));
+      if (departed.length > 0) {
+        for (const peerId of departed) wrapKeys.delete(peerId);
         await rotateOwnEpoch();
-        await distributeTo([...activeRecipients.entries()]);
-      } else if (newcomers.length > 0) {
-        await distributeTo(newcomers);
+        await distributeTo(participants);
+      } else {
+        await distributeTo([...participants].filter(peerId => !before.has(peerId)));
       }
     });
 
-  /** Handle a `call/sfu.e2ee.want` key re-request from a peer that missed our ephemeral key signal. */
+  /**
+   * Handle a `call/sfu.e2ee.want` from `authorId`: a device that starts, or one that missed this
+   * device's key. Whoever is not in the call gets nothing.
+   */
   const handleKeyWant = (authorId: string, rawPayload: unknown): Promise<boolean> =>
     enqueue(async () => {
       if (disposed || !rawPayload || typeof rawPayload !== 'object' || authorId === selfKey) return false;
       const payload = rawPayload as Partial<SfuE2eeWantSignalPayload>;
-      if (payload.v !== 1 || payload.callId !== callId || payload.to !== selfKey) return false;
-      const pubKeyHex = activeRecipients.get(authorId) ?? (typeof payload.e2eeKey === 'string' ? payload.e2eeKey : '');
-      if (!MLKEM_PUBKEY_RE.test(pubKeyHex)) return false;
+      if (payload.v !== 1 || payload.callId !== callId || (payload.to !== null && payload.to !== selfKey)) return false;
+      const isNew = learnWrapKey(authorId, payload.e2eeKey);
+      if (!participants.has(authorId) || (!isNew && payload.to === null)) return false;
       const now = Date.now();
-      if (now - (lastWantReplied.get(authorId) ?? 0) < WANT_REPLY_THROTTLE_MS) return false;
+      if (!isNew && now - (lastWantReplied.get(authorId) ?? 0) < WANT_REPLY_THROTTLE_MS) return false;
       lastWantReplied.set(authorId, now);
       await init();
-      activeRecipients.set(authorId, pubKeyHex);
-      await distributeTo([[authorId, pubKeyHex]]);
+      await distributeTo([authorId]);
       return true;
     });
 
@@ -604,6 +630,10 @@ export function createSfuKeyManager({
     }
     if (!Number.isSafeInteger(payload.epoch) || (payload.epoch as number) < 1 || !payload.boxes || typeof payload.boxes !== 'object') {
       return false;
+    }
+    // Who seals this device a key for the first time has not been sealed this device's yet
+    if (learnWrapKey(authorId, payload.e2eeKey)) {
+      void enqueue(async () => { if (participants.has(authorId)) await distributeTo([authorId]); }).catch(() => {});
     }
     const box = Object.hasOwn(payload.boxes, selfKey) ? payload.boxes[selfKey] : undefined;
     if (!box) return false;
@@ -639,11 +669,7 @@ export function createSfuKeyManager({
       const material = await deriveSfuEpochMaterial(rawKey, callId, authorId, epoch);
       let ring = remoteKeys.get(authorId);
       if (!ring) remoteKeys.set(authorId, ring = new Map());
-      ring.set(material.epoch, material);
-      if (ring.size > MAX_KEPT_SENDER_EPOCHS) {
-        const oldest = [...ring.keys()].sort((a, b) => a - b).slice(0, ring.size - MAX_KEPT_SENDER_EPOCHS);
-        for (const oldEpoch of oldest) ring.delete(oldEpoch);
-      }
+      keepSenderEpoch(ring, material);
       return true;
     } finally {
       rawKey.fill(0);
@@ -656,14 +682,12 @@ export function createSfuKeyManager({
     { trackTag = kind === 'audio' ? 0 : 1, codec = 'auto' }: { trackTag?: number; codec?: SfuVideoCodec } = {},
   ): Promise<boolean> => {
     const material = senderMaterial;
-    if (!material) return !required;
+    if (!material) return false;
     const tag = trackTag & TRACK_TAG_MASK;
-    const counter = (senderCounters.get(tag) ?? 0n) + 1n;
-    senderCounters.set(tag, counter);
     const encrypted = await encryptSfuFrame(material, new Uint8Array(frame.data), {
       callId,
       senderId: selfKey,
-      counter,
+      counter: material.nextCounter(tag),
       kind,
       trackTag: tag,
       frameType: frame.type,
@@ -706,7 +730,6 @@ export function createSfuKeyManager({
           kind,
           trackTag,
           codec,
-          required,
         });
         return;
       }
@@ -715,8 +738,7 @@ export function createSfuKeyManager({
       createEncodedStreams?: () => { readable: ReadableStream<SfuEncodedFrame>; writable: WritableStream<SfuEncodedFrame> };
     };
     if (typeof s.createEncodedStreams !== 'function') {
-      if (required) throw new Error('SFU_E2EE_UNSUPPORTED: browser lacks RTCRtpSender encoded streams');
-      return;
+      throw new Error('SFU_E2EE_UNSUPPORTED: browser lacks RTCRtpSender encoded streams');
     }
     const { readable, writable } = s.createEncodedStreams();
     const transform = new TransformStream<SfuEncodedFrame, SfuEncodedFrame>({
@@ -725,12 +747,16 @@ export function createSfuKeyManager({
           const liveCodec = kind === 'video' && codec === 'auto' ? detectVideoCodec(sender) : codec;
           if (await encryptOutbound(frame, kind, { trackTag, codec: liveCodec })) controller.enqueue(frame);
         } catch {
-          if (!required) controller.enqueue(frame);
+          // Fail closed: a frame that could not be sealed is not sent
         }
       },
     });
     void readable.pipeThrough(transform).pipeTo(writable).catch(() => {});
   };
+
+  // The SFU gives a transceiver that fell free to another track, maybe another participant's: the
+  // `track` event comes again for the same receiver, whose encoded streams can be taken only once.
+  const receiverPeers = new WeakMap<RTCRtpReceiver, string>();
 
   const attachReceiver = (receiver: RTCRtpReceiver, peerId: string, kind: SfuMediaKind): void => {
     if (useScriptTransform) {
@@ -743,7 +769,6 @@ export function createSfuKeyManager({
           peerId,
           kind,
           trackTag: 0,
-          required,
         });
         return;
       }
@@ -751,15 +776,17 @@ export function createSfuKeyManager({
     const r = receiver as unknown as {
       createEncodedStreams?: () => { readable: ReadableStream<SfuEncodedFrame>; writable: WritableStream<SfuEncodedFrame> };
     };
+    const attached = receiverPeers.has(receiver);
+    receiverPeers.set(receiver, peerId);
+    if (attached) return;
     if (typeof r.createEncodedStreams !== 'function') {
-      if (required) throw new Error('SFU_E2EE_UNSUPPORTED: browser lacks RTCRtpReceiver encoded streams');
-      return;
+      throw new Error('SFU_E2EE_UNSUPPORTED: browser lacks RTCRtpReceiver encoded streams');
     }
     const { readable, writable } = r.createEncodedStreams();
     const transform = new TransformStream<SfuEncodedFrame, SfuEncodedFrame>({
       async transform(frame, controller) {
         try {
-          if (await decryptInbound(peerId, frame, kind)) controller.enqueue(frame);
+          if (await decryptInbound(receiverPeers.get(receiver) ?? peerId, frame, kind)) controller.enqueue(frame);
         } catch {
           // Fail closed: drop undecryptable / tampered / replayed frames
         }
@@ -778,7 +805,6 @@ export function createSfuKeyManager({
     encryptOutbound,
     decryptInbound,
     hooks: Object.freeze<SfuE2eeHooks>({
-      required,
       useLegacyEncodedStreams,
       attachSender,
       attachReceiver,
@@ -788,8 +814,8 @@ export function createSfuKeyManager({
       if (senderRawKey) { senderRawKey.fill(0); senderRawKey = null; }
       if (wrapSecretKey) { wrapSecretKey.fill(0); wrapSecretKey = null; }
       senderMaterial = null;
-      senderCounters.clear();
-      activeRecipients.clear();
+      participants.clear();
+      wrapKeys.clear();
       remoteKeys.clear();
       lastWantSent.clear();
       lastWantReplied.clear();

@@ -41,5 +41,11 @@ test('what only a shell can say goes to a shell, and what the line spells out in
     ['tendril chat send $(tendril page publish) ok', 'always page|publish'],
     ['tendril chat send - <<< hello', 'always chat|send|-'],
     ['echo a\ntendril page publish\n', 'always page|publish'],
+    // Quoted text and a here-document are data, whatever they say
+    ["echo $'\\'; tendril page delete x ; \\''"],
+    ['echo "$(grep "; tendril page delete x; " f)"'],
+    ['echo ${x:-; tendril page delete x;}'],
+    ['cat <<\\END > n\ntendril page delete x\nEND\nsh n'],
+    ['cat <<"$E" > n\ntendril page delete x\n$E\ntendril page check', 'always page|check'],
   ] as const) assert.deepEqual(read(line), [commands, false], line);
 });

@@ -3,9 +3,8 @@
 /// bytes in Cache Storage, and streams 24 kHz Float32 PCM chunks with mid-utterance
 /// cancellation support.
 
-export {};
+import { verifiedAsset } from "./verified-asset";
 
-const CACHE_NAME = "tendril-atlas-tts-v1";
 const ATLAS_SIZE_TXT = "c 128\ntext 3\ntext_ff 256\nsteps 4\nff 384\nkernel 7\npredictor 96\n";
 const OUT_CHUNK_SAMPLES = 8192;
 
@@ -55,127 +54,6 @@ function post(message: Record<string, unknown>, transfer?: Transferable[]) {
   );
 }
 
-function toHex(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) out += bytes[i]!.toString(16).padStart(2, "0");
-  return out;
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
-  return toHex(digest);
-}
-
-async function openCache(): Promise<Cache | null> {
-  try {
-    return typeof caches !== "undefined" ? await caches.open(CACHE_NAME) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readResponseWithProgress(
-  response: Response,
-  onBytes: (delta: number) => void,
-): Promise<Uint8Array> {
-  if (!response.body || typeof response.body.getReader !== "function") {
-    const arr = new Uint8Array(await response.arrayBuffer());
-    onBytes(arr.byteLength);
-    return arr;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      chunks.push(value);
-      total += value.byteLength;
-      onBytes(value.byteLength);
-    }
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-async function fetchVerifiedAsset(
-  primaryUrl: string,
-  fallbackUrl: string | null | undefined,
-  expectedSha256: string,
-  expectedSize: number,
-  label: string,
-  onBytes: (delta: number, cached: boolean) => void,
-): Promise<Uint8Array> {
-  const cache = await openCache();
-  const cacheKey = `https://atlas-tts.cache.local/${expectedSha256}/${encodeURIComponent(label)}`;
-  if (cache) {
-    try {
-      const hit = await cache.match(cacheKey);
-      if (hit) {
-        const cachedBytes = new Uint8Array(await hit.arrayBuffer());
-        if (cachedBytes.byteLength === expectedSize && await sha256Hex(cachedBytes) === expectedSha256) {
-          onBytes(cachedBytes.byteLength, true);
-          return cachedBytes;
-        }
-        await cache.delete(cacheKey).catch(() => {});
-      }
-    } catch { /* proceed to network */ }
-  }
-
-  const urls = fallbackUrl && fallbackUrl !== primaryUrl ? [primaryUrl, fallbackUrl] : [primaryUrl];
-  let lastError: Error | null = null;
-  for (const url of urls) {
-    let fetchedSoFar = 0;
-    try {
-      const isSameOrigin = typeof location !== "undefined" && new URL(url, location.href).origin === location.origin;
-      const response = await fetch(url, {
-        credentials: isSameOrigin ? "same-origin" : "omit",
-        cache: "force-cache",
-      });
-      if (!response.ok) {
-        lastError = new Error(`${label}: HTTP ${response.status}`);
-        continue;
-      }
-      const bytes = await readResponseWithProgress(response, delta => {
-        fetchedSoFar += delta;
-        onBytes(delta, false);
-      });
-      if (bytes.byteLength !== expectedSize) {
-        onBytes(-fetchedSoFar, false);
-        lastError = new Error(`${label}: size mismatch (expected ${expectedSize}, got ${bytes.byteLength})`);
-        continue;
-      }
-      const digest = await sha256Hex(bytes);
-      if (digest !== expectedSha256) {
-        onBytes(-fetchedSoFar, false);
-        lastError = new Error(`${label}: SHA-256 verification failed`);
-        continue;
-      }
-      if (cache) {
-        try {
-          await cache.put(cacheKey, new Response(bytes.slice().buffer, {
-            headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" },
-          }));
-        } catch { /* cache storage may be full or restricted */ }
-      }
-      return bytes;
-    } catch (err) {
-      if (fetchedSoFar > 0) onBytes(-fetchedSoFar, false);
-      lastError = err instanceof Error ? err : new Error(String(err));
-    }
-  }
-  throw lastError ?? new Error(`Failed to fetch ${label}`);
-}
-
 function allocAndCopy(wasm: AtlasWasmExports, bytes: Uint8Array): number {
   const ptr = wasm.blood_alloc(bytes.byteLength, 16) >>> 0;
   if (!ptr) throw new Error(`Atlas TTS allocation failed (${bytes.byteLength} bytes)`);
@@ -206,31 +84,32 @@ async function handleInit(id: number, config: InitConfig) {
     return;
   }
   const total = config.wasmSize + config.weightsSize + config.frontSize;
-  let loaded = 0;
+  const received = new Map<string, number>();
   let allCached = true;
   let lastProgressAt = 0;
-  const reportProgress = (delta: number, cached: boolean, force = false) => {
-    loaded = Math.max(0, Math.min(total, loaded + delta));
-    if (!cached) allCached = false;
+  const reportProgress = () => {
+    const loaded = Math.min(total, [...received.values()].reduce((sum, bytes) => sum + bytes, 0));
     const now = performance.now();
-    if (force || now - lastProgressAt >= 80 || loaded >= total) {
-      lastProgressAt = now;
-      post({ type: "progress", id, loaded, total, cached: allCached });
-    }
+    if (now - lastProgressAt < 80 && loaded < total) return;
+    lastProgressAt = now;
+    post({ type: "progress", id, loaded, total, cached: allCached });
   };
+  const fetchAsset = (label: string, url: string, sha256: string, size: number, fallbackUrl?: string | null) =>
+    verifiedAsset({ url, fallbackUrl, sha256, size, maximum: size, subject: "Fast voice", label }, progress => {
+      if (progress.stage !== "cached") allCached = false;
+      received.set(label, progress.received);
+      reportProgress();
+    });
 
   try {
     const [wasmBytes, weightsBytes, frontBytes] = await Promise.all([
-      fetchVerifiedAsset(config.wasmUrl, null, config.wasmSha256, config.wasmSize, "atlas-tts.wasm", (d, c) => reportProgress(d, c)),
-      fetchVerifiedAsset(config.weightsUrl, config.weightsFallbackUrl, config.weightsSha256, config.weightsSize, "atlas-weights.bin", (d, c) => reportProgress(d, c)),
-      fetchVerifiedAsset(config.frontUrl, config.frontFallbackUrl, config.frontSha256, config.frontSize, "atlas-front.bin", (d, c) => reportProgress(d, c)),
+      fetchAsset("engine", config.wasmUrl, config.wasmSha256, config.wasmSize),
+      fetchAsset("weights", config.weightsUrl, config.weightsSha256, config.weightsSize, config.weightsFallbackUrl),
+      fetchAsset("dictionary", config.frontUrl, config.frontSha256, config.frontSize, config.frontFallbackUrl),
     ]);
     if (disposed) return;
-    reportProgress(0, allCached, true);
 
-    const wasmCopy = new Uint8Array(wasmBytes.byteLength);
-    wasmCopy.set(wasmBytes);
-    const instantiated = await WebAssembly.instantiate(wasmCopy.buffer, {});
+    const instantiated = await WebAssembly.instantiate(wasmBytes, {});
     const wasm = instantiated.instance.exports as unknown as AtlasWasmExports;
     if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
 
@@ -317,6 +196,8 @@ async function runSynthesize(id: number, text: string) {
     post({ type: "done", id });
   } catch (err) {
     post({ type: "error", id, message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    cancelled.delete(id);
   }
 }
 

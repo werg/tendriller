@@ -62,7 +62,7 @@ const undo = window.tendril.chat.configure({
 
 `configure` returns a function that undoes exactly what that call set. To embed the chat in your own layout instead of the floating dialog, use `window.tendril.chat.mount(container, { title, room })`; `close()` on the result unmounts it.
 
-`@tendriller/kit/helpers/room-agents` provides `roomAgents()` (the @cloud and @local relays) and `reviewedSharedFile()` (save a relayed file under `/shared/proposals/<message-id>/`, never overwriting a different file). `session/chat-relay.mjs` holds the bounded relay shapes both ends check: `directedRequest` and `relayedAnswer`. Rebuilding the conversation never contacts a model. Only the sending tab dispatches, after its own request is stored. A lost cloud response can be looked up by the same request ID without another inference.
+`@tendriller/kit/helpers/room-agents` provides `roomAgents()` (the @cloud and @local relays) and `reviewedSharedFile()` (save a relayed file under `/shared/proposals/<message-id>/`, never overwriting a different file). `session/chat-relay.ts` holds the bounded relay shapes both ends check: `directedRequest` and `relayedAnswer`. Rebuilding the conversation never contacts a model. Only the sending tab dispatches, after its own request is stored. A lost cloud response can be looked up by the same request ID without another inference.
 
 ## Host configuration
 

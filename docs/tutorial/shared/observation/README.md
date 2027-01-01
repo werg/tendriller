@@ -11,7 +11,7 @@ provider key, or mandatory cross-application observation protocol.
 From the Tendriller repository, with its normal dependencies installed:
 
 ```sh
-node --test scripts/test/media-observation.test.mjs
+node --test scripts/test/media-observation.test.ts
 ```
 
 It tests malformed and stale samples, authenticated identity, pending permission
@@ -24,7 +24,7 @@ service is called.
 ## Use in an authored application
 
 For a **new** example application, copy this directory beside the starter's
-`helpers/` directory. Import `definition` from `observation/domain.mjs` in both the
+`helpers/` directory. Import `definition` from `observation/domain.ts` in both the
 native and browser session bootstrap before creating its signed descriptor.
 Keep normal setup, publication, enrollment, and participation from the
 [session bootstrap guide](../../../SESSION_BOOTSTRAP.md). Do not replace an existing
@@ -74,7 +74,7 @@ Run it from the workspace, substituting the page slug and its verified browser
 device ID:
 
 ```sh
-node shared/observation/native.mjs --page notes --allow BROWSER_DEVICE_ID --request simulated
+node shared/observation/native.ts --page notes --allow BROWSER_DEVICE_ID --request simulated
 ```
 
 Omit `--request` to observe only locally initiated sharing. Use `--request location`
@@ -122,7 +122,7 @@ durable journal until that explicit choice.
 
 ## Related media transport
 
-The starter's `media/inference-protocol.mjs` preserves `IMAGE_TYPES` and exports
+The starter's `media/inference-protocol.ts` preserves `IMAGE_TYPES` and exports
 `AUDIO_TYPES` and `MEDIA_TYPES`. It accepts `audio/webm`, `audio/mp4`, `audio/ogg`, and
 `audio/wav` clips (including bounded recorder codec metadata) within the existing
 8 MiB evidence ceiling. Content references use the canonical container MIME type
@@ -130,6 +130,6 @@ The starter's `media/inference-protocol.mjs` preserves `IMAGE_TYPES` and exports
 The client validates type and size before content staging;
 the native service revalidates the immutable reference and digest. Acquisition
 controllers must also bound recording duration. The bundled
-`media/provider-openai.mjs` remains image-only and rejects audio before HTTP; pair
+`media/provider-openai.ts` remains image-only and rejects audio before HTTP; pair
 an audio-capable provider explicitly and name the destination in the review UI.
 Use the contributed sensor cookbooks for screen frames and bounded audio capture.

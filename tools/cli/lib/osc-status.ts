@@ -44,8 +44,14 @@ function sanitizeId(raw: string | undefined): string | undefined {
   return segments.join('/');
 }
 
-function encodeBase64Field(text: string, maxLen: number): string {
-  const clean = text.replace(CTRL_RE, ' ').replace(/\s+/gu, ' ').trim().slice(0, maxLen);
+/** `text` on one line of at most `maxChars` characters, cut between two of them to the `maxBytes` a terminal takes. */
+function encodeBase64Field(text: string, maxChars: number, maxBytes: number): string {
+  let clean = '', bytes = 0;
+  for (const char of [...text.replace(CTRL_RE, ' ').replace(/\s+/gu, ' ').trim()].slice(0, maxChars)) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > maxBytes) break;
+    clean += char;
+  }
   return Buffer.from(clean, 'utf8').toString('base64').replace(/=+$/u, '');
 }
 
@@ -58,7 +64,7 @@ function decodeBase64Field(encoded: string, maxBytes = 512): string | null {
     const buf = Buffer.from(padded, 'base64');
     if (buf.length > maxBytes) return null;
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-    return CTRL_RE.test(text) ? null : text;
+    return text.search(CTRL_RE) >= 0 ? null : text;
   } catch {
     return null;
   }
@@ -86,8 +92,8 @@ export function formatOsc7501(options: OscStatusOptions): string {
   if (options.app && /^[A-Za-z0-9_./+-]{1,64}$/u.test(options.app)) {
     parts.push(`app=${options.app}`);
   }
-  if (options.title) parts.push(`title=${encodeBase64Field(options.title, 120)}`);
-  if (options.msg) parts.push(`msg=${encodeBase64Field(options.msg, 240)}`);
+  if (options.title) parts.push(`title=${encodeBase64Field(options.title, 120, 256)}`);
+  if (options.msg) parts.push(`msg=${encodeBase64Field(options.msg, 240, 512)}`);
   return `\x1b]7501;${parts.join(':')}\x1b\\`;
 }
 

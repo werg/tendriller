@@ -50,9 +50,12 @@ let sequence: Promise<void> = Promise.resolve();
 const saving = new AbortController();
 let forgotten = false;
 // In-memory decrypted virtual file mounts for two-layer encrypted private publications.
-// Never persisted to Cache Storage; cleared immediately on `forgetLocalData()`.
+// Never persisted to Cache Storage; cleared immediately on `forgetLocalData()`. The browser stops an
+// idle worker, and its mounts go with it: the page that holds the files mounts them again (`privateMount`).
 const PRIVATE_MOUNT_RE = /\/_tendril\/private\/([a-f0-9]{64})\/(.+)$/;
-const privateMounts = new Map<string, Map<string, { bytes: Uint8Array; type: string }>>();
+type PrivateMount = Map<string, { bytes: Uint8Array; type: string }>;
+const privateMounts = new Map<string, PrivateMount>();
+const privateRemounts = new Map<string, Promise<PrivateMount | undefined>>();
 const queued = (task: () => Promise<void>): Promise<void> => {
   const pending = sequence.then(task, task);
   sequence = pending.catch(() => {});
@@ -286,14 +289,18 @@ async function saveSdk(roots: string[]): Promise<void> {
   const graphResponse = await fetch(absolute("/_tendril/sdk/graph.json"), { cache: "no-cache", signal: saving.signal });
   if (!graphResponse.ok) throw new Error("Platform files are not saved: their list is unavailable");
   const graph = await graphResponse.json() as SdkGraph, optional = new Set(graph.optional);
-  const wanted = new Set<string>(), left = roots;
+  const cache = await openCache(SDK_CACHE), missing: string[] = [];
+  // Modules of an earlier platform release, which nothing of this one imports. The entry modules kept
+  // with them may still import them, so those are brought up to this release before they go.
+  const kept = (await cache.keys()).flatMap(request => sdkName(request.url) ?? []).filter(name => name.endsWith(".mjs"));
+  const stale = kept.filter(name => !Object.hasOwn(graph.modules, name));
+  const wanted = new Set<string>(), left = stale.length ? [...roots, ...kept.filter(name => !name.startsWith("chunks/"))] : [...roots];
   for (let name = left.pop(); name !== undefined; name = left.pop()) {
     const imports = Object.hasOwn(graph.modules, name) ? graph.modules[name] : undefined;
     if (!imports || wanted.has(name)) continue;
     wanted.add(name);
     left.push(...imports[0], ...imports[1].filter(target => !optional.has(target)));
   }
-  const cache = await openCache(SDK_CACHE), missing: string[] = [];
   await bounded([...wanted].map(name => async () => {
     const url = absolute("/_tendril/sdk/" + name);
     // A chunk is named by its content; an entry module changes with the platform release
@@ -304,6 +311,7 @@ async function saveSdk(roots: string[]): Promise<void> {
     else await cache.put(url, response);
   }));
   if (missing.length) throw new Error("Platform files are not saved: " + missing.slice(0, 5).join(", "));
+  for (const name of stale) await cache.delete(absolute("/_tendril/sdk/" + name));
 }
 
 /** The interpreter and the store: an offline write needs them, and the page Worker may have fetched them unseen. */
@@ -605,6 +613,30 @@ async function forgetScope(): Promise<void> {
   await (await openCache(META_CACHE)).delete(META_KEY);
   registry = null;
   staleClients.clear(); expiredClients.clear(); pendingRefreshClients.clear(); pendingRefreshUntil = 0;
+}
+
+/** The files of private release `releaseId`; a worker that started again asks the open pages for them. */
+async function privateMount(releaseId: string): Promise<PrivateMount | undefined> {
+  const mount = privateMounts.get(releaseId);
+  if (mount || forgotten) return mount;
+  let asking = privateRemounts.get(releaseId);
+  if (!asking) {
+    asking = (async () => {
+      const pages = (await sw.clients.matchAll({ type: "window", includeUncontrolled: false })).filter(client => client.url.startsWith(SCOPE));
+      if (pages.length) await new Promise<void>(resolve => {
+        // A page that does not run this release stays silent
+        const timer = setTimeout(resolve, 4000);
+        for (const page of pages) {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => { clearTimeout(timer); channel.port1.close(); resolve(); };
+          try { page.postMessage({ t: "private_remount", releaseId }, [channel.port2]); } catch { /* That page is going. */ }
+        }
+      });
+      return privateMounts.get(releaseId);
+    })().finally(() => { privateRemounts.delete(releaseId); });
+    privateRemounts.set(releaseId, asking);
+  }
+  return asking;
 }
 
 function safeDecode(value: string): string | undefined {
@@ -1035,41 +1067,37 @@ sw.addEventListener("fetch", event => {
   if (privMatch) {
     const releaseId = privMatch[1]!;
     const relPath = safeDecode(privMatch[2]!);
-    const mount = privateMounts.get(releaseId);
-    const file = relPath !== undefined ? mount?.get(relPath) : undefined;
-    if (file) {
-      event.respondWith(new Response(file.bytes.slice().buffer, {
-        status: 200,
-        headers: {
-          "Content-Type": file.type,
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-          "Cross-Origin-Resource-Policy": "same-origin",
-        },
-      }));
-      return;
-    }
-    // Fall back to the active public shell publication for shared public assets
-    // (worker.mjs, kit.mjs, chunks/*, assets/*.wasm, explicitly allowlisted publicAssets).
-    if (mount && relPath && safePath(relPath)) {
-      event.respondWith((async () => {
-        const meta = await readRegistry();
-        const pubId = meta.clients[event.clientId] || meta.latest;
-        const pub = pubId ? meta.publications[pubId] : undefined;
-        if (pub) {
-          const fallbackUrl = absolute(encodePublicationPath(relPath), absolute(pub.base));
-          const fallbackEvent = {
-            ...event,
-            clientId: event.clientId,
-            request: new Request(fallbackUrl, { method: "GET", credentials: "same-origin" }),
-          } as FetchEvent;
-          return staticAsset(fallbackEvent);
-        }
-        return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
-      })());
-      return;
-    }
-    event.respondWith(new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } }));
+    event.respondWith((async () => {
+      const notFound = () => new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      const mount = await privateMount(releaseId);
+      const file = relPath !== undefined ? mount?.get(relPath) : undefined;
+      if (file) {
+        return new Response(file.bytes.slice().buffer, {
+          status: 200,
+          headers: {
+            "Content-Type": file.type,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "same-origin",
+          },
+        });
+      }
+      // Fall back to the active public shell publication for shared public assets
+      // (worker.mjs, kit.mjs, chunks/*, assets/*.wasm, explicitly allowlisted publicAssets).
+      if (!mount || !relPath || !safePath(relPath)) return notFound();
+      const meta = await readRegistry();
+      const pubId = meta.clients[event.clientId] || meta.latest;
+      const pub = pubId ? meta.publications[pubId] : undefined;
+      if (!pub) return notFound();
+      const fallbackUrl = absolute(encodePublicationPath(relPath), absolute(pub.base));
+      return staticAsset({
+        ...event,
+        // A native event's methods are not its own properties: spreading leaves them out
+        waitUntil: (work: Promise<unknown>) => event.waitUntil(work),
+        clientId: event.clientId,
+        request: new Request(fallbackUrl, { method: "GET", credentials: "same-origin" }),
+      } as FetchEvent);
+    })());
     return;
   }
   if (request.mode === "navigate" && url.href.startsWith(SCOPE)) event.respondWith(navigate(event));

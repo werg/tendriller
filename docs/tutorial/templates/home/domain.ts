@@ -174,13 +174,13 @@ const hex = /^[0-9a-f]{64}$/;
 const pageIdRe = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
 const MAX_CONFIRMED = 500;
-// The entry of Home's inbox key (HOME_INBOX_ENTRY in session/log-home.mjs), and how many of those before it stay
+// The entry of Home's inbox key (HOME_INBOX_ENTRY in session/log-home.ts), and how many of those before it stay
 const INBOX = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e', MAX_EARLIER = 64;
 const MAX_LINKS = 2000, MAX_REMOVALS = 16, MAX_KEEP = 512, MAX_OPEN = 500, MAX_BEFORE = 16;
 const deviceKey = /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/, browserId = /^[0-9a-f]{32}$/;
 const orNull = (value, test) => value === null || (typeof value === 'string' && test.test(value));
 
-// Devices being removed from Home and the pages (session/log-home-removal.mjs), until every page
+// Devices being removed from Home and the pages (session/log-home-removal.ts), until every page
 // has. Several of the person's devices may work on one at once, so each write says only what changed,
 // and none brings back a removal another device finished. The device itself has no say in it.
 function begin(state, { device, label }, now) {
@@ -207,7 +207,7 @@ function step(state, input, isOut) {
   return { ok: true, state: { ...state, removals: { ...state.removals, [input.device]: { ...before, browser, keep, open, visit, inbox } } } };
 }
 
-// A keyring put to the approvers of a page where several approve (session/log-home-relink.mjs): its
+// A keyring put to the approvers of a page where several approve (session/log-home-relink.ts): its
 // secret, the inbox key Home had then, and the secrets of those it takes the place of
 function propose(state, { logId, secret, inbox, asked }) {
   const { [logId]: before, ...others } = state.proposed;

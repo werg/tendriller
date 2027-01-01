@@ -246,12 +246,12 @@ Use the application's durable inbox/result records or an existing bounded checkp
 
 ## Runnable worker and current CLI
 
-The starter's `consumers/request-worker.mjs` attaches to an already declared
+The starter's `consumers/request-worker.ts` attaches to an already declared
 request-pattern application and runs the real handler with worker-owned presence,
 durable receipt/answer inputs and a scoped handled checkpoint. Start it with
 `--echo` for a harmless receipt/answer check or `--handler` for an implemented
 application handler; see the [runnable consumer](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint).
-`shared/helpers/agent-consumer.mjs` exposes `consumeNativeEvents` and
+`shared/helpers/agent-consumer.ts` exposes `consumeNativeEvents` and
 `openConsumerCheckpoint` for adapting the same pattern. Its adapter performs the
 reset above: on `EVENT_CURSOR_STALE` it reads the topic's feed again from its
 start in the current coherent snapshot (`onCursorReset`) and relies on durable

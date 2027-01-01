@@ -24,6 +24,7 @@ import {
   type BridgeStatus,
   type MessageReference,
 } from '../../docs/tutorial/consumers/antigravity-bridge.ts';
+import { shouldAnswerEvent } from '../../docs/tutorial/consumers/queue-core.ts';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.ts';
 import type { LogSignals } from '@chronolog/peer-session';
 import type { AgentMessage, AgentReceipt } from '../../docs/tutorial/shared/helpers/agent-requests.ts';
@@ -104,6 +105,7 @@ function makeFakeSession({
   const currentFeed: FakeFeedState = structuredClone(feed);
   const listeners = new Set<() => void>();
   const signalFrames: SignalFrame[] = [];
+  const signalListeners = new Set<(event: SignalEvent) => void>();
   // The page's one presence (session.presence), where the bridge publishes its agent card
   const network = presenceNetwork();
   const presenceRaw = network.raw(AGENT_KEY);
@@ -188,22 +190,19 @@ function makeFakeSession({
       async send(signalTopic: string, payload: unknown, opts?: unknown) {
         return { seq: signalFrames.push({ topic: signalTopic, payload: structuredClone(payload) as Record<string, unknown>, opts }) };
       },
-      subscribe({ signal }: { readonly topics?: readonly string[]; readonly signal?: AbortSignal } = {}): AsyncIterable<SignalEvent> {
-        return {
-          [Symbol.asyncIterator]() {
-            return {
-              next(): Promise<IteratorResult<SignalEvent>> {
-                if (signal?.aborted) return Promise.resolve({ value: undefined, done: true });
-                return new Promise((resolvePromise) => {
-                  signal?.addEventListener('abort', () => resolvePromise({ value: undefined, done: true }), { once: true });
-                });
-              },
-              return(): Promise<IteratorResult<SignalEvent>> {
-                return Promise.resolve({ value: undefined, done: true });
-              },
-            };
-          },
-        };
+      async *subscribe({ topics = [], signal }: { readonly topics?: readonly string[]; readonly signal?: AbortSignal } = {}): AsyncIterable<SignalEvent> {
+        const queue: SignalEvent[] = [];
+        let wake = (): void => {};
+        const heard = (event: SignalEvent): void => { if (topics.includes(event.topic)) { queue.push(event); wake(); } };
+        signalListeners.add(heard);
+        signal?.addEventListener('abort', () => wake(), { once: true });
+        try {
+          while (!signal?.aborted) {
+            const next = queue.shift();
+            if (next) yield next;
+            else await new Promise<void>((resolvePromise) => { wake = resolvePromise; });
+          }
+        } finally { signalListeners.delete(heard); }
       },
     },
   };
@@ -211,6 +210,10 @@ function makeFakeSession({
   return {
     session,
     signalFrames,
+    /** A signal from the person on the page. */
+    hear(signalTopic: string, payload: Record<string, unknown>): void {
+      for (const fn of [...signalListeners]) fn({ topic: signalTopic, authorId: USER_KEY, payload } as unknown as SignalEvent);
+    },
     /** Whether a published presence lists one of this device's agent workers as stopped. */
     agentStopped: (): boolean =>
       (presenceRaw.sets as PresenceSetState[]).some((state) => state?.agent?.workers?.some((worker) => worker.state === 'stopped')),
@@ -916,6 +919,91 @@ test('headless-stream driver streams deltas to streamAgentReply, detects soft-de
     assert.ok((doneState?.softDenials?.length ?? 0) >= 1);
     assert.ok(states.some((s) => s.state === 'headless_soft_deny_detected'));
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a headless reply previews in the message\'s room, and only an interrupt from that room stops it', async () => {
+  const dir = ownedTempDir('agy-room-');
+  const proc = new FakeChildProcess();
+  const settle = () => new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+  const fakeSession = makeFakeSession({ events: [makeMessageEvent('op-room', 'Draw it', { room: 'design' })] });
+  let survivedOtherRoom = false;
+  proc.stdin.on('data', () => {
+    void (async () => {
+      proc.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Drawing' } }) + '\n');
+      await settle();
+      fakeSession.hear('agent/interrupt', { room: 'main', reason: 'user_speech' });
+      await settle();
+      survivedOtherRoom = driver.isBusy();
+      fakeSession.hear('agent/interrupt', { room: 'design', reason: 'user_stop' });
+    })();
+  });
+  const driver = createHeadlessStreamDriver({ cwd: dir, spawnProcess: () => proc as unknown as AgyProcess });
+  const cp = await openConsumerCheckpoint(join(dir, 'page.json'), { scope: 'room-test' });
+  const ac = new AbortController();
+  try {
+    await assert.rejects(() => consumeAntigravityRequests({
+      mode: 'headless-stream', cwd: dir, headlessDriver: driver, handle: 'atlas',
+      page: { id: 'p1', slug: 'notes' }, session: fakeSession.session, checkpoint: cp, roster: makeRoster(), signal: ac.signal,
+      onState: (s: BridgeStateEvent) => { if (s.state === 'headless-done') ac.abort(); },
+    }));
+  } finally {
+    await driver.close();
+    await cp.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  assert.equal(survivedOtherRoom, true);
+  const frames = fakeSession.signalFrames.filter((f) => f.topic === 'agent/stream').map((f) => f.payload);
+  assert.equal(frames[0]?.text, 'Drawing');
+  assert.ok(frames.every((frame) => frame.room === 'design'));
+  assert.equal(frames.at(-1)?.done, true);
+  assert.equal(frames.at(-1)?.interrupted, true);
+});
+
+test('a message to another handle on the same key, or a question for people, wakes nobody here', async () => {
+  const roster = await makeRoster()();
+  const answers = (extra: Record<string, unknown>) =>
+    shouldAnswerEvent(makeMessageEvent('op', 'Hello', extra), { selfPublicKey: AGENT_KEY, roster });
+  assert.equal(answers({}), true);
+  assert.equal(answers({ toHandles: ['atlas'], to: [AGENT_KEY] }), true);
+  assert.equal(answers({ toHandles: ['atlas'] }), true);
+  assert.equal(answers({ toHandles: ['scout'], to: [AGENT_KEY] }), false);
+  assert.equal(answers({ toHandles: ['scout'] }), false);
+  assert.equal(answers({ ask: { kind: 'question', options: ['Yes', 'No'] } }), false);
+});
+
+test('a headless turn after an interrupted one gets a new process on the same conversation', async () => {
+  const dir = ownedTempDir('agy-interrupt-');
+  const spawned: Array<{ argv: readonly string[]; proc: FakeChildProcess }> = [];
+  const driver = createHeadlessStreamDriver({
+    cwd: dir,
+    spawnProcess: ((_bin: string, argv: readonly string[]) => {
+      const proc = new FakeChildProcess();
+      proc.kill = () => true; // it takes its time to exit
+      spawned.push({ argv, proc });
+      const first = spawned.length === 1;
+      proc.stdin.on('data', () => {
+        proc.stdout.write(JSON.stringify({ event: 'init', conversation_id: CREATED_CONV_ID }) + '\n');
+        proc.stdout.write(JSON.stringify(first
+          ? { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Well' } }
+          : { event: 'result', result: { conversation_id: CREATED_CONV_ID, status: 'SUCCESS', response: 'Second' } }) + '\n');
+      });
+      return proc as unknown as AgyProcess;
+    }) as never,
+  });
+  try {
+    const stop = new AbortController();
+    await assert.rejects(driver.sendTurn('one', { signal: stop.signal, onTextDelta: () => stop.abort(Error('Interrupted')) }), /Interrupted/);
+    const second = driver.sendTurn('two');
+    spawned[0]!.proc.emit('exit', null);
+    assert.equal((await second).response, 'Second');
+    assert.equal(spawned.length, 2);
+    assert.deepEqual(spawned[1]!.argv.slice(-2), ['--conversation', CREATED_CONV_ID]);
+    assert.equal(driver.isAlive(), true);
+  } finally {
+    spawned[1]?.proc.emit('exit', 0);
+    await driver.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

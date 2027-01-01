@@ -29,7 +29,7 @@ Over a link the two devices:
 authors, reads and catches up through the log service alone.
 
 In a browser the page's Worker holds the session and signs the rendezvous, and the tab holds the
-`RTCPeerConnection`s (`createWorkerRtcEndpoint` and `tabLogPeers` in `session/browser-rtc.mjs`,
+`RTCPeerConnection`s (`createWorkerRtcEndpoint` and `tabLogPeers` in `session/browser-rtc.ts`,
 [multi-tab](MULTI_TAB.md)); a native page holds both (`nativePeerHandles` in
 `@tendriller/core/log-peers`, Werift). Tabs of one browser profile are one device: they share its
 key, so they never link to each other. Each tab still runs its own session (`session.signals.session`)
@@ -68,7 +68,7 @@ never an error: the answer is STUN only, and `turnUnavailable: { reason, message
 `turn_upstream_error`). TURN relay is charged to the page owner from Cloudflare's TURN analytics;
 see [How media is metered](PRICING.md#how-media-is-metered).
 
-`createIcePolicy` (`session/ice-policy.mjs`) is the page session's only ICE source: Chronolog's mesh
+`createIcePolicy` (`session/ice-policy.ts`) is the page session's only ICE source: Chronolog's mesh
 calls its `ice()` before every dial, so links, the call room's media and the SFU connection all use
 it. It caches the answer until five minutes before it lapses; when the host cannot be asked, dials
 get the last answer's STUN servers without TURN, `status().error` says why, and the host is asked

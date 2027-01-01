@@ -1675,7 +1675,7 @@ templatesWrap.prepend(el('section.ds-card',
 const bridgeStatusSlot = el('span', badge('Checking…', 'neutral'));
 const rollbackControlSlot = el('div');
 const trustedContactsSlot = el('section.ds-card', { id: 'trusted-contacts' }, el('div.ds-section-head', el('strong', 'Trusted contacts')));
-/** Home's owner methods (session/log-home.mjs, session/log-recovery.mjs). */
+/** Home's owner methods (session/log-home.ts, session/log-recovery.ts). */
 const homeCall = (name: string, ...args: unknown[]) => {
   if (!session?.extensions) throw new Error('Your Home is still opening.');
   return session.extensions.call(name, args);

@@ -1,6 +1,6 @@
 // How a visitor knows a result: who signed it, whether this browser ran it, checked it or took a
 // proof for it, and what checking it cost. Pure: no DOM (the Desktop renders it with its design
-// system, `templates/desktop/trust-ui.mjs`), so every mapping is tested in Node.
+// system, `templates/desktop/trust-ui.ts`), so every mapping is tested in Node.
 //
 //   const badge = trustBadge({ signer: 'Ada', attestation: await view.attestation() });
 //   badge.text   // "Signed by Ada · not checked"
@@ -21,7 +21,7 @@
 // fact's `basis`, the weakest way any step behind it was known, its `claimers` and any `proofRef`).
 // Its badge follows the basis alone, so a trusted answer elsewhere in the topic never marks it.
 //
-// Guards (each has a mutation in scripts/test/trust.test.mjs's witnesses):
+// Guards (each has a mutation in scripts/test/trust.test.ts's witnesses):
 // - "checked" needs at least one answer run again here that matched, and no answer still taken
 //   on trust alone.
 // - "proved" needs at least one answer taken from a proof, and none taken on trust alone.

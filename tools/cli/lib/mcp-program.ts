@@ -14,7 +14,7 @@ const TWO_WORD: ReadonlySet<string> = new Set(['page', 'source', 'template', 'os
 const TERMINAL_ONLY: ReadonlySet<string> = new Set([
   'page export', 'page eject', 'page init', 'page join', 'page passkey', 'source checkout', 'source export', 'source push', 'source mirror', 'source remotes',
   'template new', 'template install', 'template update', 'template publish', 'reducers publish', 'sql migrate-file', 'sql rls', 'connection connect', 'connection pull',
-  'os fs', 'os pkg',
+  'os pkg',
 ]);
 /** Flags that name a file, a folder, another service, a local build tool, or keep a command running. */
 const COMPUTER_FLAGS: ReadonlySet<string> = new Set([
@@ -23,25 +23,32 @@ const COMPUTER_FLAGS: ReadonlySet<string> = new Set([
 ]);
 const READS: ReadonlySet<string> = new Set([
   'pages', 'page list', 'page info', 'page errors', 'page devices', 'source status', 'source check', 'template list', 'template show', 'template search', 'template sources',
+  'reducers', 'reducers inspect', 'sql schema', 'sql tables', 'os env list', 'os env search',
   'status', 'doctor', 'guide', 'service', 'readiness', 'broadcasts', 'changelog',
 ]);
 const CHANGES: ReadonlySet<string> = new Set([
-  'page build', 'page publish', 'page restore', 'page pin', 'page unpin', 'page sync-template', 'source publish', 'os env', 'os app', 'exec', 'retry', 'refusals', 'notify', 'feedback',
+  'page build', 'page publish', 'page restore', 'page pin', 'page unpin', 'page sync-template', 'source publish', 'os env', 'exec', 'retry', 'refusals', 'notify', 'feedback',
 ]);
-/** Flags that make a command do more than its name says: clear something, or decide who sees it. */
+/** Flags that make a command that reads write something of this workspace. */
+const WRITES: ReadonlySet<string> = new Set(['ack', 'ack-all', 'ack-advisory']);
+/** Flags that make a command do more than its name says: clear something, show a keyed address, or decide who sees it. */
 const WIDENS: ReadonlySet<string> = new Set([
-  'clear', 'access', 'publication', 'group', 'owner-grant', 'public', 'paranoid', 'no-paranoid', 'network', 'start-over', 'force',
+  'clear', 'access', 'publication', 'group', 'owner-grant', 'public', 'paranoid', 'no-paranoid', 'network', 'start-over', 'force', 'show-url',
 ]);
 /** Families whose commands name their page as a word, not as `--page`. */
 const NAMES_PAGE = /^(?:page|pages|source|template|guide|service|readiness|broadcasts|changelog|status|action|team|home|connection)$/u;
+
+/** A package by the name of a registry, of the catalogue or of the page's own drive; anything else names a program or flake of this computer, or one to build on it. */
+const PAGE_PACKAGE = /^(?:[\w.-]+=)?(?:(?:nixpkgs[:#]|pypi:|npm:|starter:|oci:|page:|cas:)\S+|[\w@+-][\w@+.-]*)$/u;
+const pagePackage = (spec: string): boolean => PAGE_PACKAGE.test(spec) && (/^(?:[\w.-]+=)?(?:page|cas|oci):/u.test(spec) || !spec.endsWith('.wasm'));
 
 /** What `tendril help` says of these commands beside those of the page. */
 export const PROGRAM_HELP = `
 This workspace, its pages and who gets in (tendril help <words> says more, such as tendril help page invite):
 read:    pages, page info|errors|devices <slug>, source status|check <slug>, template list|show|search, status, doctor, broadcasts, changelog, guide
-change:  page build|publish|restore|pin|unpin|sync-template <slug>, source publish <slug>, os env|app, exec, notify, retry, refusals, feedback
+change:  page build|publish|restore|pin|unpin|sync-template <slug>, source publish <slug>, os env, exec, notify, retry, refusals, feedback
 manage:  page new|fork|follow|merge|archive|invite|approve|access|guests|ban|withdraw|remove-device|remove-account <slug> and the other
-         page commands, source delete-branch, os network, sql, admission, groups, info, link, action, team, home
+         page commands, source delete-branch, os network, sql, admission name|recovery-*, groups, info, link, action, team, home
 What works on files of this computer, keys, or what keeps running is for a terminal.
 `;
 
@@ -60,14 +67,15 @@ export function programCommand(words: readonly string[], kind: CommandKind, page
   const flagNames = Object.keys(parsed.flags);
   const barred = flagNames.find(flag => COMPUTER_FLAGS.has(flag));
   const localFileSubcommand =
-    (name === 'os env' && sub === 'apply') ||
-    (name === 'os app' && sub === 'install' && typeof parsed.flags['vfs-path'] !== 'string');
+    (name === 'os env' && (sub === 'apply' || sub === 'add' && !parsed.args.slice(2).every(pagePackage))) ||
+    (name === 'source publish' && parsed.args.length > 2);
   if (!FAMILIES.has(family) || TERMINAL_ONLY.has(name) || localFileSubcommand || barred !== undefined) {
     const why = barred !== undefined ? `${name} with --${barred}` : localFileSubcommand ? `${name} ${sub}` : name;
     return { refused: `tendril: ${why} works on this computer, not on a page: it runs in a terminal, not here. \`tendril help\` lists the commands.` };
   }
   const widens = flagNames.some(flag => WIDENS.has(flag) && parsed.flags[flag as keyof typeof parsed.flags] !== false);
-  const needs: CommandKind = widens ? 'manage' : READS.has(name) ? 'read' : CHANGES.has(name) ? 'change' : 'manage';
+  const reads = READS.has(name) || READS.has(`${name} ${sub ?? ''}`);
+  const needs: CommandKind = widens ? 'manage' : reads ? flagNames.some(flag => WRITES.has(flag)) ? 'change' : 'read' : CHANGES.has(name) ? 'change' : 'manage';
   if (needs !== 'read' && needs !== kind) return { refused: `tendril: ${name}${widens ? ' with these flags' : ''} is for the ${needs} tool.` };
   if (needs !== 'read' && !spelled) return { refused: `tendril: ${notSpelled(name)}` };
   if (page === undefined || NAMES_PAGE.test(family) || parsed.flags.page !== undefined || parsed.flags.url !== undefined) return { argv: words };

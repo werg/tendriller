@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hostedSourceSession } from '../src/mcp-participant';
+import { hostedSourceSession } from '../src/mcp-calls';
 
 // A public page with a key group: `source` sits in the public root, the group's topics are sealed for it. The page log counts as private (`source.meta` `privateLog`), so no source of it is public content.
 const GROUP = 'ab'.repeat(32);

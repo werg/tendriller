@@ -59,6 +59,7 @@ export const PKG_STORE_STORAGE_KEY = 'tendriller:pkg-store:v1';
 
 const CAS_REF_RE = /^cas:sha256-[0-9a-f]{64}$/u;
 
+/** What this device recorded itself, for every page it has open. */
 const memoryIndex = new Map<string, PkgStoreEntry>();
 
 export function pkgStoreKey(ecosystem: string, name: string, version: string, integrity = ''): string {
@@ -68,6 +69,10 @@ export function pkgStoreKey(ecosystem: string, name: string, version: string, in
   const sri = String(integrity || '').trim();
   return sri ? `${eco}:${pkg}@${ver}#${sri}` : `${eco}:${pkg}@${ver}`;
 }
+
+/** The keys an entry is kept under: with its integrity, and for whoever names none. */
+const keysOf = ({ ecosystem, name, version, integrity }: PkgStoreEntry): string[] =>
+  [...new Set([pkgStoreKey(ecosystem, name, version, integrity), pkgStoreKey(ecosystem, name, version)])];
 
 export function pkgStoreDirName(ecosystem: string, name: string, version: string, treeRef: string): string {
   const hash = String(treeRef || '').replace(/^cas:sha256-/u, '').slice(0, 16) || '0000000000000000';
@@ -141,7 +146,8 @@ function writeBrowserStorage(entriesObj: Record<string, PkgStoreEntry>, storage:
  *   and the page's `/pkg/store/index.json`, then verifies the CAS tree root is locally held
  *   before returning a cache hit.
  * - `record(entry)` persists verified CAS tree roots into memory, shared storage, and optionally
- *   `/pkg/store/index.json` on the page VFS.
+ *   `/pkg/store/index.json` on the page VFS. Anyone who writes the page's drive writes that index, so
+ *   its entries serve this page alone, after the device's own.
  * - `linkToTarget(entry, destPath)` links a cached CAS tree directly into `destPath` via a
  *   single `vfs` `writeTree` fact (0 network fetches, 0 tar extraction, 0 duplicate blobs).
  */
@@ -167,6 +173,8 @@ export function createSharedPkgStore({
     return false;
   };
 
+  /** The page's `/pkg/store/index.json`. */
+  const pageIndex = new Map<string, PkgStoreEntry>();
   let vfsIndexLoaded = false;
   const loadVfsIndex = async (): Promise<void> => {
     if (vfsIndexLoaded || !os?.file) return;
@@ -178,26 +186,24 @@ export function createSharedPkgStore({
       const entries = parsed?.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
       for (const [k, v] of Object.entries(entries)) {
         const norm = normalizePkgStoreEntry(v);
-        if (norm) memoryIndex.set(k, norm);
+        // Under the name it is the package of, not one the index gives it
+        if (norm && keysOf(norm).includes(k)) pageIndex.set(k, norm);
       }
     } catch { /* ignore */ }
   };
 
   return {
     async lookup(ecosystem: string, name: string, version: string, integrity = ''): Promise<PkgStoreEntry | null> {
-      const exactKey = pkgStoreKey(ecosystem, name, version, integrity);
-      const looseKey = pkgStoreKey(ecosystem, name, version, '');
+      const key = pkgStoreKey(ecosystem, name, version, integrity);
       await loadVfsIndex();
 
-      let candidate = memoryIndex.get(exactKey) ?? (!integrity ? memoryIndex.get(looseKey) : null);
+      let candidate = memoryIndex.get(key) ?? null;
       if (!candidate) {
-        const stored = readBrowserStorage(storage);
-        const raw = stored[exactKey] ?? (!integrity ? stored[looseKey] : null);
-        candidate = normalizePkgStoreEntry(raw);
-        if (candidate) memoryIndex.set(exactKey, candidate);
+        candidate = normalizePkgStoreEntry(readBrowserStorage(storage)[key]);
+        if (candidate) memoryIndex.set(key, candidate);
       }
-      if (!candidate) return null;
-      if (integrity && candidate.integrity && candidate.integrity !== integrity) return null;
+      candidate ??= pageIndex.get(key) ?? null;
+      if (!candidate || (integrity && candidate.integrity !== integrity)) return null;
 
       // Fail-closed: verify the CAS file-list root is actually held locally before claiming a hit.
       const treeHash = candidate.treeRef.slice('cas:sha256-'.length);
@@ -208,23 +214,20 @@ export function createSharedPkgStore({
     async record(rawEntry: PkgStoreMeta, { persistVfs = false }: { persistVfs?: boolean } = {}): Promise<PkgStoreEntry | null> {
       const entry = normalizePkgStoreEntry(rawEntry);
       if (!entry) return null;
-      const exactKey = pkgStoreKey(entry.ecosystem, entry.name, entry.version, entry.integrity);
-      const looseKey = pkgStoreKey(entry.ecosystem, entry.name, entry.version, '');
-      memoryIndex.set(exactKey, entry);
-      memoryIndex.set(looseKey, entry);
-
       const stored = readBrowserStorage(storage);
-      stored[exactKey] = entry;
-      stored[looseKey] = entry;
+      for (const key of keysOf(entry)) {
+        memoryIndex.set(key, entry);
+        stored[key] = entry;
+      }
       writeBrowserStorage(stored, storage);
 
       if (persistVfs && os?.writeFiles) {
         try {
-          const all: Record<string, PkgStoreEntry> = {};
-          for (const [k, v] of memoryIndex.entries()) all[k] = v;
+          await loadVfsIndex();
+          for (const key of keysOf(entry)) pageIndex.set(key, entry);
           await os.writeFiles([{
             path: PKG_STORE_INDEX_PATH,
-            text: JSON.stringify({ format: PKG_STORE_FORMAT, entries: all }, null, 2) + '\n',
+            text: JSON.stringify({ format: PKG_STORE_FORMAT, entries: Object.fromEntries(pageIndex) }, null, 2) + '\n',
           }]);
         } catch { /* ignore */ }
       }
@@ -297,7 +300,7 @@ export function createSharedPkgStore({
     },
 
     list(): PkgStoreEntry[] {
-      return [...memoryIndex.values()];
+      return [...new Set([...memoryIndex.values(), ...pageIndex.values()])];
     },
 
     clearMemory(): void {

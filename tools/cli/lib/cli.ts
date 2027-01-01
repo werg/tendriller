@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { parseArgs, intFlag } from './args.ts';
+import { durationMs, parseArgs, intFlag } from './args.ts';
 import type { Flags, ValueFlag } from './args.ts';
 import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, withSession } from './session.ts';
 import { onboardingGuide, publicServiceOrigin, serverBase } from './guide.ts';
@@ -29,7 +29,8 @@ import { sessionCommand } from './companion.ts';
 import { hubCommand } from './hub.ts';
 import { tunnelCommand } from './tunnel.ts';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.ts';
-import { alreadyInitialized, attachOrOpenPageSession, ensurePublishRole, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.ts';
+import { alreadyInitialized, attachOrOpenPageSession, ensurePublishRole, createPageFromTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.ts';
+import { describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate } from './template-registry.ts';
 import type { GenesisOptions } from './page-publish.ts';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.ts';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.ts';
@@ -67,6 +68,30 @@ const errorMessage = (err: unknown): string =>
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 
+/** The pages an MCP server keeps open: calls at the same time share one opening, a page whose session ended opens again. */
+export function heldPages() {
+  const held = new Map<string, Promise<CliEntry>>();
+  return {
+    async open(key: string, opener: () => Promise<CliEntry>): Promise<CliEntry> {
+      for (;;) {
+        const current = held.get(key);
+        if (!current) break;
+        const entry = await current;
+        if (!entry.session.signal?.aborted) return entry;
+        if (held.get(key) === current) held.delete(key);
+      }
+      const opening = opener();
+      held.set(key, opening);
+      // A failed opening is not kept: the next call tries again
+      opening.catch(() => { if (held.get(key) === opening) held.delete(key); });
+      return opening;
+    },
+    async detach(): Promise<void> {
+      await Promise.allSettled([...held.values()].map(async opening => (await opening).detach()));
+    },
+  };
+}
+
 /**
  * The session as the sandbox tools and presence read it: every session held here is a log application session.
  */
@@ -95,8 +120,8 @@ Start with a service origin or room URL (no workspace required):
   feedback --title TEXT --description TEXT [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
                                         File a bug or DX feedback report into the local stash (~/.tendriller/feedback/reports.jsonl, or forward with --forward)
   feedback list [--limit N] [--kind K] [--severity S]  List locally stashed feedback reports
-  os fs|env|network|presence|chat|app|capture|send|wait ... [--page SLUG | --url URL | --context NAME] [--prune] [--name NAME] [--cargo] [--preview]
-                                        A page's computer: receipts, live presence, files, packages, network, terminal capture/send/wait and app packages (run \`tendril os help\`)
+  os env|network|presence|chat|capture|send|wait ... [--page SLUG | --url URL | --context NAME] [--prune] [--name NAME] [--cargo] [--preview]
+                                        A page's computer: receipts, live presence, packages, network and terminal capture/send/wait (files: tendril file; window apps: tendril os install; run \`tendril os help\`)
   api list [--page SLUG] [--access read|write] [-q] [--json] | describe <name> [--page SLUG] [--json] | call <name> [json|@file|-] [--page SLUG] [--preview]
                                         Self-documenting API CLI: list built-in tools & live page commands/queries, inspect JSON Schemas & examples, and invoke directly
   skill setup [--agent A] [--project] [--force] [--dry-run] | status [--project] [--json] | remove [--agent A] [--project] [--dry-run] | show [topic]
@@ -167,7 +192,6 @@ Workspace (one agent credential and signing key for many pages):
        [--hand-in]                    With page publish on a verified page, for whoever may write but not publish: a new version of its app waits until an owner lets it in on the page.
        [--publication auto|encrypted|public]  Auto encrypts Notes, Session and generic-worker bundles on initialized private logs. Encrypted releases use the publisher builder. Omit --sandbox.
   page checkpoint <slug> [--domain NAME]  Publish a fresh log checkpoint so cold opens stay fast
-  page info <slug> [--show-url]         Alias for tendril --page <slug> info [--show-url]
   page export <slug> [OUT_FILE]         Export all readable zero-arg queries of a page to a 0600 JSON snapshot (prints counts only)
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
   source init <slug> [--repo repo.NAME] Add the page's Git source repository (administrators; the first commit also adds it)
@@ -176,10 +200,11 @@ Workspace (one agent credential and signing key for many pages):
   source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
-  source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG]  Build and publish an already-pushed commit (or --from-dir snapshot)
+  source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG] [--run-commit-scripts]  Build and publish an already-pushed commit (or --from-dir snapshot)
   source upstreams <slug> [--check]                 List the public pages this one builds on, and whether newer versions exist
   source upstreams <slug> add <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
   source upstreams <slug> update [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
+                                        Take newer versions, unpublished. A page that holds a copy of a template lists it with the first one
   source upstreams <slug> remove <name>  |  files [path]
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork) and tendril.workspace on a checkout
@@ -198,7 +223,6 @@ Workspace (one agent credential and signing key for many pages):
                                         Run or preview any delegatable host action (approval-free when trusted, else single-click owner review) or lower this agent's delegation level
   home show | init [--org SCOPE]          Show configured Homes or get the setup link for the owner
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
-  home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")
   page subdomain <slug> <name|--clear> [--reassign] [--swap] [--no-publish]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page join [<page-id|slug>] [--code CODE] [--slug SLUG] [--handle H] [--bio B]
@@ -216,8 +240,9 @@ Workspace (one agent credential and signing key for many pages):
   pages [--all] [--archived] [--search TEXT] [--state all|active|archived|host_data_deleted|pinned] [--sort last_active|created|size] [--limit N] [--cursor C]
                                         Pages visible to this agent (--all lists every account page for review/trusted agents), with active-page and storage usage
   page devices <slug>                   Admitted devices/agents, pending sign-ins, invites and paranoid mode
-  page approve <slug> <public-key> [--writer] [--admin] [--inherit]   Admit a pending device (paranoid mode, guests,
-                                        accounts Home's list does not name); --inherit: its role follows its account's
+  page approve <slug> <public-key> [--role reader|writer|admin | --inherit] [--account ID]
+                                        Admit a pending device (paranoid mode, guests, accounts Home's list does not name), or
+                                        another one, named as ID's; for a member, --role changes its role. --inherit: its role follows its account's
                                         sources (Home's list), the default for listed accounts on pages that follow Home
   page remove-device <slug> <public-key>  Remove a device or agent (or deny a pending one) and rotate the page key
   page remove-account <slug> <account-id>  Remove a person: every device and role of the account; it stays out until let back in
@@ -232,7 +257,7 @@ Workspace (one agent credential and signing key for many pages):
   page retention <slug> [all|auto] [--min-age-days N] [--min-entries N]   How much history the page's service keeps (auto: old bodies a checkpoint covers may go)
   page paranoid <slug> [on|off]         Paranoid mode: approve every device, trust no snapshot, meter all code; no value prints it
   page owner-grant <slug> admin|writer|reader   Rights owner-account devices get on admission (default admin)
-  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin] [--branch NAME] [--restricted] [--hidden] [--qr]
+  page invite <slug> --email ADDRESS | --open | --public [--max N] [--expires DAYS|30m|12h] [--role reader|writer|admin] [--branch NAME] [--restricted] [--hidden] [--qr]
                                         Prints the dedicated invite link (service /invite/<page>/<invite>#invite=…); an online member admits the invitee automatically and --branch routes them straight to a prepared UI branch
   page revoke-invite <slug> <invite-id> Stop an invite (signed in page state; the host stops redemptions)
   page passkey <slug> [status|account|page|off|remove] [--no-publish]  Passkey unlock for the owner's new devices: account (default,
@@ -265,7 +290,7 @@ Workspace (one agent credential and signing key for many pages):
   hub worktrees [sync [--repos CSV]] | machines [report] | plan publish FILE [--slug S] [--title T] [--status S] [--handle H] | list | show SLUG
   hub goal add TITLE [--id ID] [--description D] [--target-date D] | milestone GOAL_ID TITLE [--done] [--handle H]
   hub widget publish ID --title T --kind K --spec JSON | image ID FILE --title T [--caption C] | remove ID
-  hub tool new ID [--title T] [--kind interactive|preview|dashboard] [--with-reducer] [--with-actions] | docs [ID] [--json] | apply [ID] [--with-preview] | list | sync [ID] [--with-preview] | pin ID [--handle H] [--channel CH] | query ID [--arg JSON] | submit ID JSON | run ID ACTION [--payload JSON]
+  hub tool new ID [--title T] [--kind interactive|preview|dashboard] [--with-reducer] [--with-actions] | docs [ID] [--json] | list | sync [ID] [--with-preview] | pin ID [--handle H] [--channel CH] | query ID [--arg JSON] | submit ID JSON | run ID ACTION [--payload JSON]
   hub tunnel [NAME] --port PORT [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent] | list
   hub say TEXT [--room R] [--handle H] [--to HANDLES] [--data JSON] | inbox [--handle H] [--rooms CSV] | reply [--to ID] TEXT [--handle H] | wait [--handle H] [--timeout S]
   hub review [TARGET] [--harness codex|claude-code|antigravity] [--handle H] [--machine M] [--prompt P] | search QUERY | show
@@ -329,9 +354,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                         Inspect lists each topic's bound module and program hash, and sealed actions. Publish binds topics
                                         to a module on the page log (by content address); the module is
                                         first loaded in QuickJS unless --skip-dry-run
-  admission [members|status] | set-member <{publicKey, role: admin|writer|reader}> | remove-member <pk> (rotates the page key)
-  admission invite [<{role?, maxUses?, expiresInMs?}>] | revoke-invite <invite-id>
-  admission name [display name]         Name this member for the others (members lists it); no name clears it
+  admission name [display name]         Name this member for the others (page devices lists it); no name clears it
   admission recovery-status | recovery-setup <{guardians:[{publicKey,wrapKey,label?}],threshold?,delayMs?}> | recovery-clear | recovery-request [label] | recovery-approve <pk> | recovery-cancel [pk] | recovery-complete
                                         Recovery with trusted contacts: M of N guardian keys restore the role and keys
                                         to a device that lost them, after a delay any device of the account can cancel
@@ -339,7 +362,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                         Key groups (declared in tendril.json "groups", fixed when the page log is
                                         created): who holds each; members are owner, agents, role:admin|writer|reader,
                                         account:<id> or pk:<key fingerprint>. Leaving a group rotates its key
-  blueprint export [out.json] [--title TEXT] [--no-schema]
+  blueprint export [out.json] [--title TEXT]
   forks [status]                        The page's lineage and fork family (follow and merge: tendril page follow|merge)
   content put <file> [--visibility public|private] [--no-dedup] [--type mime] | content get <hash|ref-json> [out]
 
@@ -368,7 +391,7 @@ const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', '
   'watch', 'logs', 'sql', 'reducers', 'admission', 'groups', 'blueprint', 'forks', 'content',
   ]);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
-const flagsByCommand: Record<string, string[]> = {
+export const flagsByCommand: Record<string, string[]> = {
   bench:['transport','scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project','use','force'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
   shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait','network'], ps: ['json','url','all'],
@@ -379,26 +402,27 @@ const flagsByCommand: Record<string, string[]> = {
   sql: ['topic', 'policies', 'table', 'limit', 'all', 'resolution', 'operation', 'author-time', 'wait'],
   reducers: ['bind', 'pack', 'verify', 'skip-dry-run'],
   groups: [],
-  admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'],
+  admission: [], blueprint: ['title'], forks: [], content: ['visibility', 'no-dedup', 'type'],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   join: ['code', 'handle', 'bio', 'slug', 'service', 'name'], connect: ['owner', 'role', 'handle', 'bio', 'open', 'wait', 'slug', 'service', 'name'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
+  verify: ['workspace', 'server', 'channel', 'channel-log-id', 'channel-url', 'manifest', 'compare-build', 'include-aliases', 'require-verified-page'],
   host: ['dir', 'origin', 'pages', 'port', 'email', 'release', 'artifacts', 'server', 'value'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli', 'qr'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'check', 'ref', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'inherit', 'account', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli', 'qr'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'check', 'ref', 'limit', 'message', 'allow-unignored', 'run-commit-scripts', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
-  home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
+  home: ['org'],
   session: ['folder', 'service', 'owner', 'name', 'icon', 'theme-color', 'subdomain', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'pick', 'multiple', 'input', 'placeholder', 'default', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace', 'qr', 'json'],
-  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'with-reducer', 'with-actions', 'force', 'arg', 'payload', 'port', 'cmd', 'allow-readers', 'options', 'pick', 'multiple', 'input', 'placeholder', 'default', 'qr', 'json'],
+  hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'durable-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'with-reducer', 'with-actions', 'force', 'arg', 'payload', 'port', 'cmd', 'allow-readers', 'options', 'pick', 'multiple', 'input', 'placeholder', 'default', 'qr', 'json'],
   listen: ['all', 'folder', 'timeout', 'replay-pending', 'stay', 'round', 'for', 'say', 'leave', 'no-auto-agent', 'agent-session', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent', 'qr'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
   share: ['browser', 'headless', 'allow-creds', 'profile', 'cdp', 'no-write-approval', 'allow-private-net', 'port', 'readable', 'fast', 'playwright-path', 'dry-run', 'json'],
-  os: ['page', 'url', 'context', 'project', 'local', 'name', 'dir', 'file', 'cargo', 'preview', 'title', 'topic', 'operation-id', 'vfs-path', 'prune', 'app', 'label', 'path', 'handle', 'phase', 'summary', 'text', 'hold', 'reply-to', 'state', 'lines', 'ansi', 'enter', 'ctrl-c', 'cwd', 'until', 'pattern', 'json', 'window-id', 'replace'],
+  os: ['page', 'url', 'context', 'project', 'local', 'name', 'dir', 'cargo', 'preview', 'topic', 'operation-id', 'prune', 'app', 'label', 'path', 'handle', 'phase', 'summary', 'text', 'hold', 'reply-to', 'state', 'lines', 'ansi', 'enter', 'ctrl-c', 'cwd', 'until', 'pattern', 'json'],
   api: ['page', 'url', 'context', 'project', 'local', 'access', 'quiet', 'preview', 'json'],
   skill: ['agent', 'harness', 'project', 'force', 'dry-run', 'hooks-only', 'no-hooks', 'json'],
   config: ['scope', 'value', 'disable', 'json'],
@@ -406,15 +430,15 @@ const flagsByCommand: Record<string, string[]> = {
   attention: ['page', 'json'],
   activity: ['after'], remove: ['yes'],
 };
-const arity: Record<string, [number, number]> = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], status: [0, 0],
-  retry: [1, 1],
+export const arity: Record<string, [number, number]> = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], status: [0, 0],
+  retry: [1, 1], refusals: [0, 2],
   watch: [0, 0], logs: [0, 0], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3],
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], verify: [0, 1], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], share: [1, 2], os: [1, 66],
   api: [1, 3], skill: [1, 2], config: [1, 64], qr: [1, 1], attention: [0, 0] };
-const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'verify', 'feedback', 'host', 'share', 'skill']);
+export const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'verify', 'feedback', 'host', 'share', 'skill']);
 
 /**
  * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
@@ -690,22 +714,21 @@ async function workspaceCommand(
       let preUpgradeExport = null;
       if (!checkOnly && !planOnly && !flags['no-export']) {
         try {
-          const { existsSync } = await import('node:fs');
-          const { join } = await import('node:path');
           if (existsSync(join(targetRoot, 'tendriller.json')) && existsSync(join(targetRoot, '.tendriller', 'agent', 'owner', 'endpoint.json'))) {
             const ws = await openWorkspace({ root: targetRoot });
             preUpgradeExport = await exportWorkspaceData(ws, { signal });
           }
-        } catch { /* best-effort backup; never block upgrade */ }
+        } catch (error) {
+          // A backup that fails never blocks the upgrade, but the owner hears of it
+          console.error(`No export was written before this upgrade: ${errorMessage(error)}`);
+        }
       }
       // In the standalone binary, the binary itself is the CLI and its built-in kit: update it first. A workspace from the
       // npm kit (composition.json) then also updates its kit files and packages; one made by the binary has nothing more to update.
       const { runningAsBinary } = await import('./binary-upgrade.ts');
       const asBinary = runningAsBinary() && !flags['no-binary'];
       const binary = asBinary ? await upgradeStandaloneBinary(flags, signal, { workspaceRoot: targetRoot, check: checkOnly || planOnly }) : null;
-      const { existsSync: present } = await import('node:fs');
-      const { join: joinPath } = await import('node:path');
-      const kitWorkspace = flags.kit !== undefined || present(joinPath(targetRoot, 'composition.json'));
+      const kitWorkspace = flags.kit !== undefined || existsSync(join(targetRoot, 'composition.json'));
       if (asBinary && !kitWorkspace) return { upgraded: Boolean(binary?.upgraded), workspace: targetRoot, binary,
         ...(binary?.upgraded ? { next: 'The new tendril binary is in place; restart a running tendril agent run so it uses it.' } : {}) };
       const upgraded = await upgradeWorkspace(targetRoot, {
@@ -720,9 +743,6 @@ async function workspaceCommand(
       let republished = null;
       if (flags.republish && upgraded && 'upgraded' in upgraded && upgraded.upgraded) {
         const ws = await openWorkspace({ root: targetRoot });
-        const { readFile } = await import('node:fs/promises');
-        const { existsSync } = await import('node:fs');
-        const { join } = await import('node:path');
         const allPages = await ws.pages();
         const customPublished = [];
         for (const p of allPages) {
@@ -936,7 +956,7 @@ async function workspaceCommand(
   }
   if (command === 'connect') return connectCommand(args, flags, { workspaceDir, signal });
   if (command === 'os') {
-    const [group, sub, arg2, arg3] = args;
+    const [group, sub, arg2] = args;
     if (group === 'pkg' && sub === 'scaffold-nix') {
       const dir = arg2 || (typeof flags.dir === 'string' ? flags.dir : '');
       if (!dir) throw invalid('Use: tendril os pkg scaffold-nix <dir> [--name <tool>]');
@@ -980,10 +1000,8 @@ async function workspaceCommand(
     }
     try {
       const {
-        desktopInstallApp,
         findOsTopic,
         pageEnv,
-        pageFsOp,
       } = await import('@tendriller/core/tool-discovery');
       if (group === 'chat') {
         const chatTopic = typeof flags.topic === 'string' ? flags.topic : 'agent/message';
@@ -1013,9 +1031,6 @@ async function workspaceCommand(
           });
           const result = await submitted.materialized({ signal });
           return { ok: result.outcome !== 'rejected', operationId, topic: chatTopic, state, result };
-        }
-        if (sub === 'wait') {
-          throw invalid('`tendril os chat wait` was retired in favor of the unified wait command: use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`).');
         }
         throw invalid('Use: tendril os chat receipt --reply-to <authorHex>:<operationId> --state seen|thinking|done. The chat itself is `tendril chat read` and `tendril chat send`.');
       }
@@ -1069,41 +1084,6 @@ async function workspaceCommand(
           return { ok: true, durable: false, who, activity, agent };
         }
         throw invalid('Use: tendril os presence list|announce [--page <slug> | --url <url>] --label <Agent> [--phase inspecting] [--summary "..."] [--hold SEC]');
-      }
-      if (group === 'fs') {
-        if (sub === 'list' || sub === 'ls') {
-          const path = arg2 || (typeof flags.path === 'string' ? flags.path : '/shared');
-          return await pageFsOp(toolSession(entry), { op: 'list', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
-        }
-        if (sub === 'read' || sub === 'cat') {
-          const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
-          if (!path) throw invalid('Use: tendril os fs read <path> [--page <slug> | --url <url>]');
-          return await pageFsOp(toolSession(entry), { op: 'read', path, ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}) });
-        }
-        if (sub === 'write') {
-          const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
-          if (!path) throw invalid('Use: tendril os fs write <path> [<content> | --text <text> | --file <local-file>] [--page <slug> | --url <url>]');
-          const content = arg3 ?? (typeof flags.text === 'string' ? flags.text : (typeof flags.file === 'string' ? await readFile(flags.file, 'utf8') : null));
-          if (content === null) throw invalid('Supply content as an argument, --text, or --file.');
-          return await pageFsOp(toolSession(entry), {
-            op: 'write',
-            path,
-            content,
-            ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
-            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-          });
-        }
-        if (sub === 'delete' || sub === 'rm') {
-          const path = arg2 || (typeof flags.path === 'string' ? flags.path : '');
-          if (!path) throw invalid('Use: tendril os fs delete <path> [--page <slug> | --url <url>]');
-          return await pageFsOp(toolSession(entry), {
-            op: 'delete',
-            path,
-            ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
-            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-          });
-        }
-        throw invalid('Use: tendril os fs list|read|write|delete <path> [--page <slug> | --url <url>]');
       }
       if (group === 'network') {
         const { networkFlag, osNetwork } = await import('./os-network.ts');
@@ -1177,22 +1157,7 @@ async function workspaceCommand(
         if (result.timedOut) process.exitCode = 124;
         return result;
       }
-      if (group === 'app') {
-        if (sub === 'install' || sub === 'remove') {
-          const vfsPath = typeof flags['vfs-path'] === 'string' ? flags['vfs-path'] : null;
-          if (!arg2 && !vfsPath) throw invalid(`Use: tendril os app ${sub} ${sub === 'install' ? '<app.wasm> [--name <name>] [--title <title>]' : '<name>'} --page <slug>`);
-          const appName = typeof flags.name === 'string' ? flags.name : (arg2 ?? vfsPath ?? '').split('/').at(-1)?.replace(/\.wasm$/iu, '') ?? '';
-          return await desktopInstallApp(toolSession(entry), {
-            name: appName,
-            ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
-            ...(sub === 'remove' ? { remove: true } : vfsPath ? { vfsPath } : { packageBase64: (await readFile(arg2 as string)).toString('base64') }),
-            preview: Boolean(flags.preview),
-            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
-          });
-        }
-        throw invalid('Use: tendril os app install|remove ... [--page <slug> | --url <url>]. Apps are opened with `tendril os open`.');
-      }
-      throw invalid('Use: tendril os desktop|capture|send|wait|open|draw|notebook|presence|fs|env|app ... [--page <slug> | --url <url>]');
+      throw invalid('Use: tendril os desktop|capture|send|wait|open|draw|notebook|install|presence|network|env|chat ... [--page <slug> | --url <url>]');
     } finally {
       await entry.detach();
     }
@@ -1205,7 +1170,9 @@ async function workspaceCommand(
     const root = resolveWorkspaceRoot({ workspaceDir });
     const ws = root ? await openWorkspace({ root }) : null;
     const client = ws ? await ws.client() : null;
-    const attached = new Map<string, CliEntry>();
+    const { openDesktopUrl } = await import('./terminal.ts');
+    const held = heldPages();
+    const openUrl = (url: string) => held.open(url, async () => await openDesktopUrl(url, { signal, local: Boolean(flags.local) }) as unknown as CliEntry);
     const pages: McpPages = {
       ...(ws ? {
         program: tendrilProgram(ws.root, resolveTendrilSpawn(ws)),
@@ -1216,22 +1183,9 @@ async function workspaceCommand(
         },
       } : {}),
       async open(ref, { signal: requestSignal } = {}) {
-        const directFlagUrl = typeof flags.url === 'string' && flags.url.trim() ? flags.url.trim() : null;
-        let urlTarget: { key?: string; url: string; name: string } | null = await resolvePublicUrlTarget(ref);
-        if (!urlTarget && directFlagUrl) {
-          let flagSlug = 'public';
-          try { flagSlug = new URL(directFlagUrl).hostname.split('.')[0] || 'public'; } catch {}
-          if (!ref || ref === 'public' || ref === flagSlug || ref === directFlagUrl) {
-            urlTarget = { url: directFlagUrl, name: flagSlug };
-          }
-        }
+        const urlTarget = await resolvePublicUrlTarget(ref);
         if (urlTarget) {
-          let entry = attached.get(urlTarget.url);
-          if (!entry || entry.session.signal?.aborted) {
-            const { openDesktopUrl } = await import('./terminal.ts');
-            entry = await openDesktopUrl(urlTarget.url, { signal, local: Boolean(flags.local) }) as unknown as CliEntry;
-            attached.set(urlTarget.url, entry);
-          }
+          const entry = await openUrl(urlTarget.url);
           requestSignal?.throwIfAborted();
           return entry;
         }
@@ -1239,17 +1193,13 @@ async function workspaceCommand(
           throw Object.assign(Error(`No workspace found and "${ref}" is not a public https:// room URL or saved URL context. Pass an https:// URL or add one with \`tendril context add ${ref} --url <url> --use --force\`.`), { code: 'page_unknown' });
         }
         const page = await ws.page(ref);
-        let entry = attached.get(page.id);
-        if (!entry || entry.session.signal?.aborted) {
-          entry = await attachPage(ws, page.id, { signal });
-          attached.set(page.id, entry);
-        }
+        const entry = await held.open(page.id, () => attachPage(ws, page.id, { signal }));
         requestSignal?.throwIfAborted();
         return entry;
       },
     };
     try { await serveStdioMcp(pages, { signal }); }
-    finally { await Promise.allSettled([...attached.values()].map(entry => entry.detach())); }
+    finally { await held.detach(); }
     return undefined;
   }
   if (command === 'listen') {
@@ -1374,8 +1324,6 @@ async function workspaceCommand(
       return exportPageData(workspace, slug, { ...(id ? { outPath: id } : {}), signal });
     }
     if (action === 'publish' && args.length === 2 && slug) {
-      const { readFile } = await import('node:fs/promises');
-      const { join } = await import('node:path');
       const manifest = await readFile(join(workspace.root, 'pages', slug, 'tendril.json'), 'utf8').then(text => parseJsonObject(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
       const declaredBranches = Object.keys(manifest?.publication?.branchGroups ?? {});
       const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
@@ -1448,7 +1396,7 @@ async function workspaceCommand(
       // The standard page build already loads its own domain. This is a
       // best-effort diagnostic, not a second requirement for publication.
       const declared = await (async () => {
-        const { pageSource } = await import('./page-publish.ts');
+        const { pageSource } = await import('./template-registry.ts');
         const { ensureKitPackageResolution } = await import('./kit-resolve.ts');
         const { pathToFileURL } = await import('node:url');
         ensureKitPackageResolution(workspace.root);
@@ -1600,11 +1548,9 @@ async function workspaceCommand(
     if (!slug) throw invalid(usageText);
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.ts'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
-    const { existsSync } = await import('node:fs');
-    const { join } = await import('node:path');
-    const { readFile } = await import('node:fs/promises');
     const { execFileSync } = await import('node:child_process');
     const pageDir = maybeArg || join(workspace.root, 'pages', slug);
+    const { templateUpstream } = await import('@tendriller/core/source-upstreams');
     const readUpstreamUrl = async () => {
       for (const candidate of [join(workspace.root, 'pages', slug, 'fork.json'), join(pageDir, 'fork.json')]) {
         try {
@@ -1616,7 +1562,8 @@ async function workspaceCommand(
       for (const candidate of [join(pageDir, 'tendril.json'), join(workspace.root, 'pages', slug, 'tendril.json')]) {
         try {
           const manifest = parseJsonObject(await readFile(candidate, 'utf8'));
-          if (typeof manifest.upstreamUrl === 'string' && manifest.upstreamUrl) return manifest.upstreamUrl;
+          const url = templateUpstream(manifest)?.url;
+          if (url) return url;
         } catch { /* optional */ }
       }
       return null;
@@ -1648,6 +1595,24 @@ async function workspaceCommand(
         return typeof routed === 'string' && routed ? routed : undefined;
       } catch { return undefined; }
     };
+    /** The in-log lint, build and reducer dry run, for `source check` and `source publish --require-check`. */
+    const checkSource = async (session: AttachedSession, ref: string | null, refusal: string) => {
+      const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
+      const { checkReducerModule } = await import('./reducer-publish.ts');
+      const checked = await runSourceCheck(toolSession({ session }), {
+        ...(ref ? { ref } : {}),
+        ...(flags.cmd ? { cmd: flags.cmd } : {}),
+        lint: !flags['no-lint'],
+        build: !flags['no-build'],
+      }, {
+        async dryRunReducer(path, source) {
+          const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
+          if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${(dry as { error?: string }).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+        },
+      });
+      if (!checked.ok) throw Object.assign(new Error(`${refusal} (${checked.ref}).`), { code: 'source_check_failed', details: checked });
+      return checked;
+    };
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
       const topic = flags.repo;
       if (topic !== undefined && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) throw invalid('Use --repo repo.<name>');
@@ -1659,26 +1624,7 @@ async function workspaceCommand(
         return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };
       }
       if (action === 'init') return { slug, ...await repo.init() };
-      if (action === 'check') {
-        const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
-        const { checkReducerModule } = await import('./reducer-publish.ts');
-        const targetRef = flags.ref ?? flags.branch ?? maybeArg ?? null;
-        const checked = await runSourceCheck(toolSession({ session }), {
-          ...(targetRef ? { ref: targetRef } : {}),
-          ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
-          lint: !flags['no-lint'],
-          build: !flags['no-build'],
-        }, {
-          async dryRunReducer(path, source) {
-            const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
-            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${(dry as { error?: string }).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
-          },
-        });
-        if (!checked.ok) {
-          throw Object.assign(new Error(`In-log source check failed on ${slug} (${checked.ref}).`), { code: 'source_check_failed', details: checked });
-        }
-        return { slug, ...checked };
-      }
+      if (action === 'check') return { slug, ...await checkSource(session, flags.ref ?? flags.branch ?? maybeArg ?? null, `In-log source check failed on ${slug}`) };
       if (action === 'delete-branch') {
         if (!maybeArg) throw invalid('Use source delete-branch <slug> <branch>');
         // Withdraw the branch's release and its read policy from the page log
@@ -1734,25 +1680,7 @@ async function workspaceCommand(
       }
       if (action === 'publish') {
         await ensurePublishRole(workspace, slug, { signal });
-        if (flags['require-check']) {
-          const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
-          const { checkReducerModule } = await import('./reducer-publish.ts');
-          const checkRef = flags.ref ?? flags.branch ?? null;
-          const checked = await runSourceCheck(toolSession({ session }), {
-            ...(checkRef ? { ref: checkRef } : {}),
-            ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
-            lint: !flags['no-lint'],
-            build: !flags['no-build'],
-          }, {
-            async dryRunReducer(path, source) {
-              const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
-              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${(dry as { error?: string }).error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
-            },
-          });
-          if (!checked.ok) {
-            throw Object.assign(new Error(`Refusing publish: in-log source check failed on ${slug}.`), { code: 'source_check_failed', details: checked });
-          }
-        }
+        if (flags['require-check']) await checkSource(session, flags.ref ?? flags.branch ?? null, `Refusing publish: in-log source check failed on ${slug}`);
         const fromDir = Boolean(flags['from-dir']);
         const pubOpts = {
           ...(flags.group !== undefined ? { group: flags.group.trim() } : {}),
@@ -1766,20 +1694,20 @@ async function workspaceCommand(
             const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: pageDir, encoding: 'utf8' }).trim();
             if (dirty) throw invalid(`${pageDir} has uncommitted changes. Commit and \`git push\` first, or pass --from-dir to snapshot the folder.`);
             const localHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: pageDir, encoding: 'utf8' }).trim();
-            const localBranch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: pageDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+            const localBranch = execFileSync('git', ['branch', '--show-current'], { cwd: pageDir, encoding: 'utf8' }).trim() || undefined;
             const targetBranch = flags.branch ?? localBranch;
             const targetRef = flags.ref ?? (targetBranch ? `refs/heads/${targetBranch}` : undefined);
             const remoteHead = await repo.resolve(targetRef ?? null, { peel: true });
             if (!remoteHead || (!flags.ref && remoteHead !== localHead)) {
               throw invalid(`Local HEAD (${localHead.slice(0, 10)}) is not pushed to ${targetRef ?? 'origin'}. Run \`git push\` (or \`git push -o publish\`) first.`);
             }
-            return publishFromCommit(workspace, slug, { session, repo, branch: targetBranch, ref: targetRef, commitSha: remoteHead, ...pubOpts, signal });
+            return publishFromCommit(workspace, slug, { session, repo, branch: targetBranch, ref: targetRef, commitSha: remoteHead, runCommitScripts: Boolean(flags['run-commit-scripts']), ...pubOpts, signal });
           }
           // If no explicit dir was passed and source already has commits, publish directly from the repo commit.
           const summary = await repo.summary();
           const defaultAgentBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
           if (summary.commitCount > 0 || flags.ref || defaultAgentBranch) {
-            return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), ...pubOpts, signal });
+            return publishFromCommit(workspace, slug, { session, repo, ...(defaultAgentBranch ? { branch: defaultAgentBranch } : {}), ...(flags.ref ? { ref: flags.ref } : {}), runCommitScripts: Boolean(flags['run-commit-scripts']), ...pubOpts, signal });
           }
         }
         // Directory snapshot path (`--from-dir` or initial publish of a non-Git pages/<slug>/ folder).
@@ -1958,7 +1886,6 @@ async function pagePasskey(workspace: Workspace, slug: string | undefined, value
   if (!PASSKEY_ACTIONS.includes(value)) throw invalid(`page passkey takes ${PASSKEY_ACTIONS.join(', ')}`);
   const page = await workspace.page(slug);
   const path = `${page.directory}/passkey.json`;
-  const { readFile } = await import('node:fs/promises');
   const saved = await readFile(path, 'utf8').then(text => parseJsonObject(text) as { scope?: string }, () => null);
   const current = saved?.scope && ['account', 'page', 'off'].includes(saved.scope) ? saved.scope : 'account';
   const call = async (name: string, ...input: unknown[]) => {
@@ -2003,6 +1930,7 @@ type AdmissionAnswer = Partial<Record<'phase' | 'paranoid' | 'ownerGrant' | 'adm
 /** A log session's own presence has `start`; an owner's client may not. */
 type OwnPresence = { start?(): unknown };
 type PrivateMeta = { privateLog?: boolean } | null;
+type PrivateList = { publicationsByGroup?: Record<string, { branches?: Record<string, { current?: unknown } | undefined> } | null | undefined> } | null;
 interface BranchList { branches: { name?: string; treeRoot?: unknown }[] }
 /** Page admission actions run inside the page owner of the running agent program (its signer, never the host's). */
 export async function pageAdmission(
@@ -2037,9 +1965,11 @@ export async function pageAdmission(
   }
   if (action === 'approve' || action === 'remove-device') {
     if (!PRINCIPAL_OR_KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex principal id (see page devices)`);
+    if (action === 'remove-device') return call('admission.remove', value);
+    if (flags.role !== undefined && !['reader', 'writer', 'admin'].includes(flags.role)) throw invalid('--role takes reader, writer or admin');
+    if (flags.role !== undefined && flags.inherit) throw invalid('Use either --role or --inherit');
     // --inherit: a signed-in device holds what its account's sources give it (Home's list), now and later
-    return action === 'approve' ? call('admission.approve', value, flags.inherit ? { inherit: true } : { ...(flags.writer ? { writer: true } : {}), ...(flags.admin ? { writer: true, administrator: true } : {}) })
-      : call('admission.remove', value);
+    return call('admission.approve', value, flags.inherit ? 'inherit' : flags.role ?? null, ...(flags.account === undefined ? [] : [{ accountId: flags.account }]));
   }
   if (action === 'remove-account') {
     if (typeof value !== 'string' || !value.trim() || value.length > 256) throw invalid('page remove-account requires the account id (see page devices)');
@@ -2117,14 +2047,16 @@ export async function pageAdmission(
   const branch = flags.branch === undefined ? null : String(flags.branch).trim();
   if (branch !== null && !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(branch)) throw invalid('--branch must be a lowercase branch name (a-z, 0-9, _, -)');
   const binding = kinds[0] === 'email' ? { kind: 'email', email: flags.email } : kinds[0] === 'open' ? { kind: 'open' } : { kind: 'public', max: flags.max === undefined ? null : intFlag(flags.max, 'max') };
-  const days = flags.expires === undefined ? 7 : intFlag(flags.expires, 'expires');
-  const created = await call('admission.invite', { binding, ...(flags.role ? { role: flags.role } : {}), expiresInMs: days * 86_400_000 });
+  if (flags.role !== undefined && !['reader', 'writer', 'admin'].includes(flags.role)) throw invalid('--role takes reader, writer or admin');
+  const expiresInMs = flags.expires === undefined ? 7 * 86_400_000 : durationMs(/^\d+$/u.test(flags.expires) ? `${flags.expires}d` : flags.expires);
+  if (!expiresInMs) throw invalid('--expires takes days, or a time such as 30m, 12h or 7d');
+  const restrictBranch = Boolean(flags.restricted || flags.hidden);
+  if (restrictBranch && !branch) throw invalid('--restricted and --hidden require --branch <name>');
+  const created = await call('admission.invite', { binding, ...(flags.role ? { role: flags.role } : {}), expiresInMs });
   // The dedicated invite route on the service, never the owner page link: the invitee signs in
   // there, the host checks the signed invite, and the page opens with the fragment carried on.
   const page = await workspace.page(slug);
   const readLinkToken = `invite:${created.inviteId}`;
-  const restrictBranch = Boolean(flags.restricted || flags.hidden);
-  if (restrictBranch && !branch) throw invalid('--restricted and --hidden require --branch <name>');
   let encryptedRouteGroup = null;
   if (branch) {
     const owned = await attachPage(workspace, slug, { signal });
@@ -2134,8 +2066,8 @@ export async function pageAdmission(
       let useEncryptedRoute = false;
       if (privMeta?.privateLog === true) {
         const [listed, pubList] = await Promise.all([
-          /** @type {Promise<PrivateList>} */ (owned.session.extensions.call('privatePub.list', []).catch(() => null)),
-          /** @type {Promise<{ branches?: readonly { name?: string }[] } | null>} */ (owned.session.extensions.call('branches.list', []).catch(() => null)),
+          owned.session.extensions.call('privatePub.list', []).catch(() => null) as Promise<PrivateList>,
+          owned.session.extensions.call('branches.list', []).catch(() => null) as Promise<{ branches?: readonly { name?: string }[] } | null>,
         ]);
         const entries = Object.entries(listed?.publicationsByGroup ?? {});
         const foundPrivate = entries.find(([g, st]) => g !== 'default' && st?.branches?.[branch]?.current)
@@ -2154,6 +2086,12 @@ export async function pageAdmission(
         // branch (and restrict reads) atomically in one page log authority fact.
         await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }]);
       }
+    } catch (error) {
+      // An invite that leads to the wrong branch must not stay live
+      await call('admission.revokeInvite', created.inviteId).catch((revoking: unknown) => {
+        console.error(`The invite ${created.inviteId} is still live: ${errorMessage(revoking)}. Revoke it with \`tendril page revoke-invite ${slug} ${created.inviteId}\`.`);
+      });
+      throw error;
     } finally {
       await owned.detach();
     }
@@ -2220,6 +2158,14 @@ function pageOpener(flags: PageTarget, attach: Attach | undefined, workspaceDir:
     };
 }
 
+/** `os install ./clock.wasm`: the app's bytes from this computer, under the file's name. Only for who types it here, never for an MCP tool. */
+export async function withLocalApp(words: readonly string[]): Promise<readonly string[]> {
+  const [family, verb, file, ...rest] = words;
+  if (family !== 'os' || verb !== 'install' || !file?.endsWith('.wasm') || file.startsWith('-')) return words;
+  const bytes = await readFile(file);
+  return ['os', 'install', file.split(/[\\/]/u).at(-1)!.slice(0, -'.wasm'.length), '--package-base64', bytes.toString('base64'), ...rest];
+}
+
 /** A command for one page (page-commands.ts): find the page, and have the program that holds its log run it. */
 async function runOnPage({ words, target }: NonNullable<ReturnType<typeof readPageCommand>>, attach?: Attach): Promise<void> {
   const { namedCommand, pageCommandHelp, runPageCommand } = await import('./page-commands.ts');
@@ -2237,7 +2183,7 @@ async function runOnPage({ words, target }: NonNullable<ReturnType<typeof readPa
   process.once('SIGINT', abort); process.once('SIGTERM', abort);
   const stopLimit = seconds ? createInvocationWatchdog({ silenceMs: seconds * 1000, onExpire: error => lifetime.abort(error) }).stop : () => {};
   try {
-    const { text, failed } = await withSession(pageOpener(target, attach, workspaceDir)(target.page), ({ session }) => runPageCommand(words, session, {
+    const { text, failed } = await withSession(pageOpener(target, attach, workspaceDir)(target.page), async ({ session }) => runPageCommand(await withLocalApp(words), session, {
       stdin: async () => { let read = ''; for await (const chunk of process.stdin.setEncoding('utf8')) read += chunk; return read; },
       json: value => jsonText(value, target.pretty),
     }), { signal: lifetime.signal });
@@ -2250,29 +2196,33 @@ async function runOnPage({ words, target }: NonNullable<ReturnType<typeof readPa
   }
 }
 
+/** What Git runs with here: this CLI's own git-remote-tendril, on the runtime it is running on, and TENDRIL_WORKSPACE. */
+async function gitEnvironment(ws: string | null | undefined): Promise<NodeJS.ProcessEnv> {
+  const { delimiter, dirname, resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const binDirs = [
+    ...(process.env.TENDRIL_SEA_BIN_DIR ? [process.env.TENDRIL_SEA_BIN_DIR] : []),
+    ...(ws ? [await import('./session-leases.ts').then(({ writeCliLaunchers }) => writeCliLaunchers({ root: resolve(ws) }))] : []),
+    resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
+  ];
+  return {
+    ...process.env,
+    ...(ws ? { TENDRIL_WORKSPACE: resolve(ws) } : {}),
+    PATH: [...binDirs, process.env.PATH || ''].filter(Boolean).join(delimiter),
+  };
+}
+
 export async function main(argv: string[], { attach }: { attach?: Attach } = {}): Promise<void> {
   if (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) {
     const { CORE_RELEASE, CONTRACT_VERSION } = await import('@tendriller/core/contract');
     process.stdout.write(jsonText({ tendril: CORE_RELEASE, contract: CONTRACT_VERSION }) + '\n');
     return;
   }
-  // Raw Git passthrough: Git finds this CLI's own git-remote-tendril, on the runtime it is running on, and TENDRIL_WORKSPACE.
+  // Raw Git passthrough
   if (argv[0] === 'git') {
     const { spawnSync } = await import('node:child_process');
-    const { delimiter, dirname, resolve } = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
     const ws = process.env.TENDRIL_WORKSPACE || findWorkspace({ cwd: process.cwd() });
-    const binDirs = [
-      ...(process.env.TENDRIL_SEA_BIN_DIR ? [process.env.TENDRIL_SEA_BIN_DIR] : []),
-      ...(ws ? [await import('./session-leases.ts').then(({ writeCliLaunchers }) => writeCliLaunchers({ root: resolve(ws) }))] : []),
-      resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin'),
-    ];
-    const env = {
-      ...process.env,
-      ...(ws ? { TENDRIL_WORKSPACE: resolve(ws) } : {}),
-      PATH: [...binDirs, process.env.PATH || ''].filter(Boolean).join(delimiter),
-    };
-    const res = spawnSync('git', argv.slice(1), { stdio: 'inherit', env });
+    const res = spawnSync('git', argv.slice(1), { stdio: 'inherit', env: await gitEnvironment(ws) });
     if (res.error) {
       if (errorCode(res.error) === 'ENOENT') {
         throw Object.assign(new Error('git is not installed on PATH. Use git-less commands instead: tendril source export|push|publish|read|tree|log|diff.'), { code: 'git_missing', exit: 1 });
@@ -2313,9 +2263,9 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
                                                                  Update status on a Room Chat message while working
   tendril os presence list                                       List currently online peers and agents
   tendril os presence announce --label NAME [--phase inspecting] [--summary TEXT] [--path /shared] [--hold SEC]
-  tendril os fs list|read|write|delete <path> [--text TEXT | --file LOCAL]
+  tendril file list|read|write|remove <path> [TEXT | -]          The page's files; - takes what is piped in
   tendril os open <excalidraw|notebook|terminal|life|chess|freedoom|...> [--title T]
-  tendril os draw '<shapes-json>' [--window-id ID] [--replace]
+  tendril os draw '<shapes-json>'
   tendril os capture [window-or-pid] [--lines N] [--ansi] [--json]
                                                                  Capture terminal viewport / journal output & OSC 7501 status
   tendril os send <window-or-pid> [text] [--enter] [--ctrl-c] [--cwd DIR]
@@ -2323,7 +2273,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   tendril os wait <window-or-pid> [--until exit|blocked|done|error|idle|any-attention] [--pattern RE] [--timeout S] [--json]
                                                                  Wait until a terminal process reaches a state or matches a pattern
   tendril os notebook run [cell] [--source '<python-code>']
-  tendril os app install <app.wasm> [--name NAME] [--title T] | remove <name>
+  tendril os install <app.wasm | name --vfs-path PATH> [--title T] | <name> --remove
+                                                                 A window app, from this computer or the page's drive
 
   tendril os env add nixpkgs:figlet pypi:rich                    Install packages (also npm:NAME, ./tool.wasm, a project folder,
                                                                  a flake, page:/shared/tool.wasm; rename with mytool=./tool.wasm)
@@ -2409,7 +2360,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'host' && args[0] === 'run')
     || (cmd === 'share' && args[0] !== 'install-handler')
     || (cmd === 'os' && args[0] === 'presence' && flags.hold !== undefined)
-    || (cmd === 'os' && (args[0] === 'wait' || (args[0] === 'chat' && args[1] === 'wait')));
+    || (cmd === 'os' && args[0] === 'wait');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
   // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
   const builds = cmd === 'up' || (cmd === 'host' && ['init', 'upgrade'].includes(args[0] ?? '')) || (cmd === 'page' && ['new', 'init', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0] ?? ''))
@@ -2417,7 +2368,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0] ?? ''))
     // `session start` and `hub init` build and publish the page they create
     || (cmd === 'session' && args[0] === 'start')
-    || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'apply', 'run'].includes(args[1] ?? '')));
+    || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'run'].includes(args[1] ?? '')));
   // `connect` waits for a person by itself (--wait), then joins and opens the page
   // A program with network access installs and downloads: a page may give it that without a flag here
   const seconds = intFlag(flags.timeout, 'timeout', unbounded || (cmd === 'exec' && flags.network !== undefined) ? 0 : cmd === 'connect' ? 1800 + intFlag(flags.wait, 'wait', 0) : builds || (cmd === 'exec' && !flags.wait) ? 300 : ['accepted','finalized'].includes(flags.wait ?? '') ? 360 : 30);
@@ -2530,22 +2481,20 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
         try { return new URL(targetUrl).hostname.split('.')[0] || 'page'; }
         catch { return 'page'; }
       })();
-      let entry: CliEntry | null = null;
+      const held = heldPages();
       const pages: McpPages = {
         only: slug,
         async open(ref, { signal: requestSignal } = {}) {
           if (ref && ref !== slug && ref !== targetUrl) {
             throw Object.assign(new Error(`Unknown page "${ref}". Connected anonymous page is "${slug}" (${targetUrl}).`), { code: 'page_not_found' });
           }
-          if (!entry || entry.session.signal?.aborted) {
-            entry = await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local }) as unknown as CliEntry;
-          }
+          const entry = await held.open(targetUrl, async () => await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local }) as unknown as CliEntry);
           requestSignal?.throwIfAborted();
           return entry;
         },
       };
       try { await serveStdioMcp(pages, { signal: lifetime.signal }); }
-      finally { await (entry as CliEntry | null)?.detach().catch(() => {}); }
+      finally { await held.detach(); }
       return;
     }
     if (session) {
@@ -2636,7 +2585,7 @@ export function runExecutable(argv: string[] = process.argv.slice(2), options: {
     process.exitCode = typeof exit === 'number' && Number.isInteger(exit) && exit >= 1 && exit <= 255 ? exit : 1;
     const msg = errorMessage(error);
     if (process.stderr.isTTY && !argv.includes('--json') && !argv.includes('--pretty') &&
-        ['shell','exec','up','down','context','cp','inspect','retry','operation','ps'].includes(parseArgsSafeCommand(argv) ?? '')) {
+        ['shell','exec','up','down','context','cp','inspect','retry','ps'].includes(parseArgsSafeCommand(argv) ?? '')) {
       const plain = (value: unknown) => String(value).replace(/[\x00-\x1f\x7f-\x9f]/gu,' ');
       console.error('tendril · '+plain(msg));
       if (rec.hint) console.error(plain(rec.hint));

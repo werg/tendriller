@@ -1,7 +1,7 @@
 import { brandImgSrc } from "../brand";
 import { servicePage } from './ui';
+import { escapeHtml } from "../escape";
 
-export const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
 
 export function authorizationPage(title: string, body: string, callbackOrigin?: string): Response {
   const response = servicePage(title, body);

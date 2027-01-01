@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { localSandboxExtensions, type SandboxBytesStore } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
+import { localSandboxExtensions, localVfsAdapter, type SandboxBytesStore } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
 
 const REF_A = `cas:sha256-${'a'.repeat(64)}`;
 const REF_B = `cas:sha256-${'b'.repeat(64)}`;
@@ -35,6 +35,27 @@ function fakeApp(heldHashes: Set<string>, logId = 'log-test-1') {
     async branch() { return makeBranch(); },
   } as unknown as Parameters<typeof localSandboxExtensions>[0]['app'];
 }
+
+it('everyone who asks for the saved /tmp while it is being read gets it', async () => {
+  const store = memoryStore();
+  store.map.set('sandbox-tmp:log-page-1:private-os', new TextEncoder().encode(REF_A));
+  const ext = localSandboxExtensions({ app: fakeApp(new Set(['a'.repeat(64)]), 'log-page-1'), store });
+  const get = ext.methods['sandbox.tmpGet'];
+  assert.deepEqual(await Promise.all([get(), get()]), [{ tmpRoot: REF_A }, { tmpRoot: REF_A }]);
+});
+
+it('a private file stored by reference reads from its blob, and a part is never taken for the whole', async () => {
+  const bytes = new TextEncoder().encode('a large file a command wrote');
+  const drive = (part: object, held: Uint8Array | null) => localVfsAdapter({
+    async query(_topic: string, input: unknown) {
+      return (input as { query: string }).query === 'stat' ? { kind: 'file', size: bytes.length } : { size: bytes.length, ...part };
+    },
+    content: { get: async (hash: string) => hash === 'a'.repeat(64) ? held : null },
+  } as unknown as Parameters<typeof localVfsAdapter>[0]).file('/mnt/big');
+  assert.equal(await drive({ pageRoot: null, ref: REF_A }, bytes).readText(), 'a large file a command wrote');
+  await assert.rejects(drive({ pageRoot: null, ref: REF_A }, null).readBytes(), /not on this device/u);
+  await assert.rejects(drive({ pageRoot: REF_B }, null).readBytes(), /could not be read/u);
+});
 
 describe('Worker-owned localSandboxExtensions /tmp persistence', () => {
   it('persists per-logId /tmp in BytesStore, verifies CAS presence, enforces baseTmpRoot CAS, and wipes on reset/forkClose', async () => {

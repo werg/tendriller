@@ -3,6 +3,8 @@
 //  - Cactus Whistle v4 (selectable lightweight 18.2 MB option): 7 EU languages
 // Both backends verify SHA-256 digests before execution/loading and cache verified bytes in Cache Storage.
 import { RUNTIME_FEATURES } from "../../resources.ts";
+import type { ResolvedTinyAsrPack } from "./resources";
+import { progressText, verifiedAsset } from "./verified-asset";
 import { matchWakePhrase } from "./wakeword";
 
 /** The members of the Emscripten Cactus Whistle engine this worker calls. */
@@ -66,7 +68,6 @@ interface ContextBiasPayload {
   score?: number;
 }
 
-const MODEL_CACHE_NAME = "tendril-models-v1";
 const WHISTLE_LANGUAGES = new Set<string>(RUNTIME_FEATURES.speech.languages);
 const TINYASR_BEAM = 1; // Greedy full-context second pass: fast single-threaded WASM with punctuation/capitalization.
 
@@ -80,8 +81,6 @@ let tinyasrDefaultPackId: string | null = null;
 let busy = false;
 
 interface SpeechWorkerScope {
-  location?: { href: string };
-  caches?: CacheStorage;
   postMessage(message: unknown): void;
   importScripts(...urls: string[]): void;
   onmessage: ((event: MessageEvent) => unknown) | null;
@@ -105,153 +104,9 @@ interface ActiveStream {
 }
 let activeStream: ActiveStream | null = null;
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-    .map(b => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function modelCacheKey(expectedSha256: string): string {
-  try {
-    return new URL(`/_tendril/model-cache/${expectedSha256}`, scope.location?.href || "https://tendril.local/").href;
-  } catch {
-    return `https://tendril.local/_tendril/model-cache/${expectedSha256}`;
-  }
-}
-
-async function openModelCache(): Promise<Cache | null> {
-  try {
-    if (typeof scope.caches?.open !== "function") return null;
-    return await scope.caches.open(MODEL_CACHE_NAME);
-  } catch {
-    return null;
-  }
-}
-
-async function readCachedAsset(expected: string, declared: number | null, id: number, label: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const cache = await openModelCache();
-  if (!cache) return null;
-  const key = modelCacheKey(expected);
-  try {
-    const hit = await cache.match(key);
-    if (!hit) return null;
-    scope.postMessage({ id, progress: `Loading cached ${label}…` });
-    const buf = await hit.arrayBuffer();
-    if (declared !== null && buf.byteLength !== declared) {
-      await cache.delete(key).catch(() => {});
-      return null;
-    }
-    const bytes = new Uint8Array(buf);
-    if (await sha256Hex(bytes) !== expected) {
-      await cache.delete(key).catch(() => {});
-      return null;
-    }
-    return bytes;
-  } catch {
-    await cache.delete(key).catch(() => {});
-    return null;
-  }
-}
-
-async function writeCachedAsset(expected: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-  const cache = await openModelCache();
-  if (!cache) return;
-  try {
-    const response = new Response(bytes.slice().buffer, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Tendril-Sha256": expected,
-      },
-    });
-    await cache.put(modelCacheKey(expected), response);
-  } catch {
-    // Non-fatal in private browsing or tight storage quota.
-  }
-}
-
-async function verified(
-  url: string,
-  expected: string,
-  size: unknown,
-  maximum: number,
-  id: number,
-  label: string,
-  options: { fallbackUrl?: string | null } = {},
-): Promise<Uint8Array<ArrayBuffer>> {
-  if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected)) throw new Error("Speech asset requires a pinned SHA-256 digest");
-  if (typeof url !== "string" || !/^https?:/.test(new URL(url, scope.location?.href).href)) throw new Error("Invalid speech asset URL");
-  const declared = size === undefined ? null : size;
-  if (declared !== null && (typeof declared !== "number" || !Number.isSafeInteger(declared) || declared <= 0 || declared > maximum)) throw new Error("Invalid speech asset size");
-
-  const cached = await readCachedAsset(expected, declared, id, label);
-  if (cached) return cached;
-
-  const downloadFrom = async (targetUrl: string, allowRedirects: boolean): Promise<Response> => {
-    return fetch(targetUrl, {
-      credentials: allowRedirects ? "omit" : "same-origin",
-      redirect: allowRedirects ? "follow" : "error",
-    });
-  };
-
-  let response: Response;
-  try {
-    response = await downloadFrom(url, false);
-    if (!response.ok && options.fallbackUrl && /^https:\/\//.test(options.fallbackUrl)) {
-      response = await downloadFrom(options.fallbackUrl, true);
-    }
-  } catch (err) {
-    if (options.fallbackUrl && /^https:\/\//.test(options.fallbackUrl)) {
-      response = await downloadFrom(options.fallbackUrl, true);
-    } else {
-      throw err;
-    }
-  }
-
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const body = await response.clone().json() as { error?: { message?: string } };
-      if (typeof body?.error?.message === "string" && body.error.message.trim()) detail = `: ${body.error.message.trim()}`;
-    } catch { /* non-JSON error body */ }
-    throw new Error(`Speech ${label} download failed (${response.status}${detail})`);
-  }
-  const total = Number(response.headers.get("Content-Length")) || declared || 0;
-  if (total > maximum) throw new Error("Speech asset exceeds its download limit");
-  if (!response.body) throw new Error("Speech download unavailable");
-  const reader = response.body.getReader();
-  const limit = declared ?? maximum;
-  // Single pre-allocated buffer when size is pinned avoids double-buffering large weights in RAM.
-  let bytes: Uint8Array<ArrayBuffer> | null = declared !== null ? new Uint8Array(declared) : null;
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (received + value.length > limit) throw new Error("Speech asset exceeds its declared size");
-      if (bytes) {
-        bytes.set(value, received);
-      } else {
-        chunks.push(value);
-      }
-      received += value.length;
-      scope.postMessage({ id, progress: `Downloading ${label}… ${total ? `${Math.min(100, Math.round(received / total * 100))}%` : `${(received / 1048576).toFixed(1)} MB`}` });
-    }
-  } catch (error) { await reader.cancel().catch(() => {}); throw error; }
-  finally { reader.releaseLock(); }
-  if (declared !== null && received !== declared) throw new Error("Speech asset size mismatch");
-  if (!bytes) {
-    bytes = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  }
-  scope.postMessage({ id, progress: `Verifying ${label}…` });
-  if (await sha256Hex(bytes) !== expected) throw new Error("Speech asset hash mismatch");
-  await writeCachedAsset(expected, bytes);
-  return bytes;
-}
+const verified = (url: string, sha256: string, size: number | undefined, maximum: number, id: number, label: string, fallbackUrl?: string | null) =>
+  verifiedAsset({ url, fallbackUrl, sha256, size: size ?? null, maximum, subject: "Speech", label },
+    progress => scope.postMessage({ id, progress: progressText(label, progress) }));
 
 async function maybeGunzip(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
@@ -407,6 +262,17 @@ function loadTinyAsrPackBytes(packId: string, asrBytes: Uint8Array<ArrayBuffer>)
   tinyasrModels.set(packId, { ptr, langs });
   if (!tinyasrDefaultPackId) tinyasrDefaultPackId = packId;
   return langs;
+}
+
+/** Download, verify and load one language pack, unless it is already loaded. */
+async function loadTinyAsrPack(pack: ResolvedTinyAsrPack, id: number): Promise<void> {
+  if (tinyasrModels.has(pack.id)) return;
+  const name = pack.name || pack.id;
+  const packGz = await verified(pack.url, pack.sha256, pack.size, 67_108_864, id, `TinyASR ${name} pack`, pack.fallbackUrl);
+  scope.postMessage({ id, progress: `Preparing ${name} language pack…` });
+  const packBytes = await maybeGunzip(packGz);
+  packGz.fill(0);
+  loadTinyAsrPackBytes(pack.id, packBytes);
 }
 
 function runTinyBatchTranscribe(samples: Float32Array, language: string, context?: ContextBiasPayload | null): string {
@@ -566,7 +432,7 @@ scope.onmessage = async (event: MessageEvent) => {
   busy = true;
   try {
     // ── Init: Telegram TinyASR v10 ────────────────────────────────────────
-    if (action === "init-tinyasr" || (action === "init" && event.data.backend === "tinyasr")) {
+    if (action === "init-tinyasr") {
       const res = event.data.tinyasr;
       if (!res) throw new Error("TinyASR resource metadata is missing");
       if (!tinyasr) {
@@ -595,24 +461,7 @@ scope.onmessage = async (event: MessageEvent) => {
         tinyasr = instance.exports as unknown as TinyAsrWasmExports;
         backend = "tinyasr";
       }
-      if (res.pack) {
-        const pack = res.pack;
-        if (!tinyasrModels.has(pack.id)) {
-          const packGz = await verified(
-            pack.url,
-            pack.sha256,
-            pack.size,
-            67_108_864,
-            id,
-            `TinyASR ${pack.name || pack.id} pack`,
-            { fallbackUrl: pack.fallbackUrl },
-          );
-          scope.postMessage({ id, progress: `Preparing ${pack.name || pack.id} language pack…` });
-          const packBytes = await maybeGunzip(packGz);
-          packGz.fill(0);
-          loadTinyAsrPackBytes(pack.id, packBytes);
-        }
-      }
+      if (res.pack) await loadTinyAsrPack(res.pack, id);
       scope.postMessage({ id, ready: true, streaming: true, engine: "tinyasr" });
       return;
     }
@@ -621,21 +470,7 @@ scope.onmessage = async (event: MessageEvent) => {
       if (backend !== "tinyasr" || !tinyasr) throw new Error("TinyASR engine is not initialized");
       const pack = event.data.pack;
       if (!pack || typeof pack.id !== "string") throw new Error("TinyASR pack metadata is missing");
-      if (!tinyasrModels.has(pack.id)) {
-        const packGz = await verified(
-          pack.url,
-          pack.sha256,
-          pack.size,
-          67_108_864,
-          id,
-          `TinyASR ${pack.name || pack.id} pack`,
-          { fallbackUrl: pack.fallbackUrl },
-        );
-        scope.postMessage({ id, progress: `Preparing ${pack.name || pack.id} language pack…` });
-        const packBytes = await maybeGunzip(packGz);
-        packGz.fill(0);
-        loadTinyAsrPackBytes(pack.id, packBytes);
-      }
+      await loadTinyAsrPack(pack, id);
       scope.postMessage({ id, ready: true, packId: pack.id, engine: "tinyasr" });
       return;
     }

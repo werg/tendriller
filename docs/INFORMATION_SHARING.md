@@ -46,7 +46,7 @@ A page whose own code is proved is a [verified page](VERIFIED_PAGES.md).
 
 A Personal Home opens the owner's pages on a new device with no other device online. It does so
 with keyrings: members admitted under `keyring:<scope>` whose keys derive from a 32-byte secret
-(`contract/keyring.mjs`), sealed every key of the page like any member and holding the page's
+(`contract/keyring.ts`), sealed every key of the page like any member and holding the page's
 owner-only declared groups.
 
 - **Linking a page, automatically** (`keyring:home`): Home keeps an inbox key in its `access`
@@ -55,7 +55,7 @@ owner-only declared groups.
   agents (`homeInbox` in `_tendril/log/page`). Whoever administers the page and holds its keys (the
   agent that created it, or the owner's browser) makes the page's keyring secret, seals it to the
   inbox key for the host to keep (`_tendril/log/home-seal`, public ciphertext), and admits the
-  keyring it derives (`session/log-home-keyring.mjs`). Home need not be open, and nobody clicks.
+  keyring it derives (`session/log-home-keyring.ts`). Home need not be open, and nobody clicks.
 - **Who signs Home's list**: the log of a Home names its owner's keys (`signers.list` in its genesis),
   starting with the device that makes it; one of them is enough for a page that follows the list. A
   team's roster log names the host's keyring there. An agent makes no Home (`HOME_BY_AGENT`), and the
@@ -77,7 +77,7 @@ owner-only declared groups.
 Consequences: the secret opens only its page; anyone holding Home's access keys (the owner's
 devices, the recovery code, and the host if recovery is kept with the account) can open every
 linked page. Agents never hold Home's access group: they link the pages they create through the
-inbox key, and `tendril home link` sends them to the browser otherwise. The host could hand a
+inbox key, and a person links any other page from its own tab (**Connect to Home**). The host could hand a
 creator a key of its own instead of Home's inbox key; in the default mode the host already vouches
 for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
 Home's bookmark does not. Paranoid pages have no keyring for Home, so Home cannot open their keys; they still follow Home's list of people for roles.
@@ -104,6 +104,3 @@ its [cross-domain guide](https://github.com/werg/chronolog/blob/HEAD/docs/CROSS_
   a message is there.
 
 [Verified pages](VERIFIED_PAGES.md) have their own rules.
-
-See the [design record](design/VERIFIABLE_INFORMATION_SHARING.md) for the decisions behind this and
-what remains.

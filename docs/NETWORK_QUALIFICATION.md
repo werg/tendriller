@@ -6,8 +6,8 @@ CI worker if local Docker policy prohibits that capability.
 
 ```sh
 docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
-node test/e2e/network-qualification/run.mjs --output /absolute/new-evidence-directory
-node test/e2e/network-qualification/run.mjs --browser-controls --output /absolute/new-browser-evidence-directory
+node test/e2e/network-qualification/run.ts --output /absolute/new-evidence-directory
+node test/e2e/network-qualification/run.ts --browser-controls --output /absolute/new-browser-evidence-directory
 ```
 
 The lab mounts a Node into its Linux container. It uses the Node running the command when that is
@@ -50,7 +50,7 @@ With a clean restored graph, run the complete suite once against the same
 retained test application:
 
 ```sh
-node test/e2e/network-qualification/run.mjs --artifact-root /absolute/qualified-root --profile suite --output /absolute/new-application-evidence-directory
+node test/e2e/network-qualification/run.ts --artifact-root /absolute/qualified-root --profile suite --output /absolute/new-application-evidence-directory
 ```
 
 Available individual profiles are `offline`, `impaired`, `freeze`, `background`,

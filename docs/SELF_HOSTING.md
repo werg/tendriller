@@ -43,7 +43,7 @@ tendril host set LOCAL_PASSWORD < new-password.txt      # the owner's password
 tendril host status
 ```
 
-A running host restarts with the new setting. The names are those the [Cloudflare setup](#3-configure-secrets-and-deploy) uses. OAuth apps use the callback `https://app.example.org/auth/callback/github` (or `/google`).
+A running host restarts with the new setting. If you edit `host.json` or `secrets.json` by hand and it cannot be used (broken JSON, a release that is not installed), the running host keeps its last good settings, and its log and `tendril host status` (`configError`) say what is wrong. The names are those the [Cloudflare setup](#3-publish-the-runtime-configure-secrets-and-deploy) uses. OAuth apps use the callback `https://app.example.org/auth/callback/github` (or `/google`).
 
 ### Upgrades
 
@@ -64,6 +64,7 @@ Back up the whole host directory while the host is stopped. `data/` holds every 
 - It is tested on Linux (x64). The pinned workerd also has builds for Linux on ARM, macOS and Windows; those are not tested yet.
 - One machine runs the service. There is no failover; a page's devices keep working offline and sync when it returns.
 - Every write waits for the disk. On a slow or busy disk, creating a page takes noticeably longer.
+- Cloud Agents and Page AI run here with your own provider keys. The included Workers AI models need Cloudflare: choosing one answers `workers_ai_unavailable`.
 - Relayed calls (TURN, SFU) use Cloudflare's services and need those credentials. Without them, devices that cannot reach each other directly sync through the service.
 - The service can call only public internet addresses, not other machines on your network.
 
@@ -83,13 +84,13 @@ Requires Node 24+ and a Cloudflare account with your service and page domains ac
 ```sh
 git clone https://github.com/werg/tendriller.git
 cd tendriller
-node scripts/fetch-artifacts.mjs   # large files `npm ci` installs from
+node scripts/fetch-artifacts.ts   # large files `npm ci` installs from
 npm ci
 npm run build
 
 PRODUCTION_PUBLIC_BASE=https://app.yourdomain.com \
 PRODUCTION_PAGE_BASE_DOMAIN=pages.yourdomain.com \
-node scripts/provision.mjs production --name my-tendriller --fresh
+node scripts/provision.ts production --name my-tendriller --fresh
 ```
 
 The page domain's Cloudflare zone is taken to be its last two labels; set `PRODUCTION_PAGE_ZONE` when it is not (`example.co.uk`). `BRAND_*` variables set for this command go into the config ([branding](#branding)).
@@ -109,7 +110,7 @@ When `service_state` caps are `NULL`, every account on your host automatically g
 Copy the built runtime, and the speech model that voice input needs, into your R2 bucket. Run it again after every upgrade: pages keep the runtime they were published with.
 
 ```sh
-node scripts/publish-runtime.mjs --config server/wrangler.my-tendriller.jsonc
+node scripts/publish-runtime.ts --config server/wrangler.my-tendriller.jsonc
 ```
 
 At minimum, configure your host attestation signing identity and one sign-in method (GitHub/Google OAuth, or single-owner passphrase `LOCAL_PASSWORD_HASH` + `LOCAL_OWNER_EMAIL`):
@@ -143,12 +144,12 @@ Polar.sh billing secrets (`POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_P
 Every self-hosted instance automatically unlocks both Tier A (`agent-held`), Tier B (`host-brokered`, personal & shared team `page` custody), BYO custom OAuth 2.1 providers (`custom:<slug>`), and GitHub/Google org group admission:
 
 - **Dedicated config encryption key (recommended):** Set `OAUTH_CONFIG_KEY` (32 random bytes) so BYO `client_secret`s and inbound HMAC webhook secrets are AES-256-GCM encrypted in D1 independently of `HOST_ATTESTATION_KEY`. Without `OAUTH_CONFIG_KEY` or `HOST_ATTESTATION_KEY` the host refuses to store these secrets.
-- **Built-in third-party providers:** GitHub and Google automatically reuse your existing login OAuth apps and `/auth/callback/{github,google}` callback URLs out of the box (with Google incremental authorization `include_granted_scopes=true`), or you can override either with a dedicated client in `OUTBOUND_OAUTH_CLIENTS_JSON`. For other providers, register OAuth apps with redirect URI `https://app.yourdomain.com/auth/outbound/callback/<provider>` and upload them via `OUTBOUND_OAUTH_CLIENTS_JSON` (or run `node scripts/setup-oauth.mjs --config server/wrangler.my-tendriller.jsonc`).
+- **Built-in third-party providers:** GitHub and Google automatically reuse your existing login OAuth apps and `/auth/callback/{github,google}` callback URLs out of the box (with Google incremental authorization `include_granted_scopes=true`), or you can override either with a dedicated client in `OUTBOUND_OAUTH_CLIENTS_JSON`. For other providers, register OAuth apps with redirect URI `https://app.yourdomain.com/auth/outbound/callback/<provider>` and upload them via `OUTBOUND_OAUTH_CLIENTS_JSON` (or run `node scripts/setup-oauth.ts --config server/wrangler.my-tendriller.jsonc`).
 - **Instant GitHub org offboarding (optional):** Set `GITHUB_ORG_WEBHOOK_SECRET` and point org/GitHub App webhooks (`organization`, `membership`) to `https://app.yourdomain.com/api/webhooks/github-org`.
 
 ## Branding
 
-The service's own pages, and the text the kit and Home write inside pages, can carry your name (the defaults are Tendriller's). On Cloudflare, set these in the environment of `scripts/provision.mjs` and they go into the deployment's config; on your own machine, use `tendril host set NAME --value …`.
+The service's own pages, and the text the kit and Home write inside pages, can carry your name (the defaults are Tendriller's). On Cloudflare, set these in the environment of `scripts/provision.ts` and they go into the deployment's config; on your own machine, use `tendril host set NAME --value …`.
 
 | Variable | Meaning |
 |---|---|

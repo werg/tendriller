@@ -413,7 +413,7 @@ export class LiveKitWakeCapture {
           signal: ac.signal,
           context: this.settings.context,
         });
-        if (!this.active || generation !== this.generation || this.phase !== "command") {
+        if (!this.active || generation !== this.generation || this.phase !== "command" || this.commandFinishing) {
           void handle.cancel();
           return;
         }
@@ -511,12 +511,13 @@ export class LiveKitWakeCapture {
     this.handlers.onState("transcribing", "Transcribing your command on this device…");
     try {
       const handle = this.commandHandle;
-      this.commandHandle = null;
       let text = "";
       if (handle?.native) {
         this.flushCommandStream(generation);
+        // The queued pushes check `commandHandle`, so it stays set until the last chunk is in.
         await this.commandPushTail;
         if (!this.active || generation !== this.generation) { void handle.cancel(); return; }
+        this.commandHandle = null;
         text = (await handle.stop()).trim();
       } else if (this.commandFallbackChunks.length > 0 && this.sharedAsr) {
         const total = this.commandFallbackChunks.reduce((s, c) => s + c.length, 0);

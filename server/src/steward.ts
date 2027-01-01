@@ -1,5 +1,6 @@
 import { releaseChannelSource } from './descriptor';
 import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.ts';
+import { escapeTemplateText } from '../../contract/page-template.ts';
 /**
  * Home provisioning: reserve Personal or Organization Home setup shells with zero local CLI
  * (`provisionHomeWithSteward`). Only the owner's browser opens Home's page log; the host never
@@ -49,10 +50,6 @@ const blob = (bytes: Uint8Array): ArrayBuffer => {
   out.set(bytes);
   return out.buffer;
 };
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 
 /**
@@ -200,8 +197,8 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   ]);
   if (rawHintsBytes) bootHintsJson = decoder.decode(rawHintsBytes);
   const entryHtml = decoder.decode(rawIndexBytes)
-    .replaceAll('{{title}}', escapeHtml(name))
-    .replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin));
+    .replaceAll('{{title}}', escapeTemplateText(name))
+    .replaceAll('{{serviceOrigin}}', escapeTemplateText(baseOrigin));
   const indexBytes = encoder.encode(entryHtml);
   const configBytes = encoder.encode(JSON.stringify(configObj, null, 2) + '\n');
   // Store personalized index.html + configuration.json in one batched D1/R2 call.

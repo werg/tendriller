@@ -623,7 +623,9 @@ export async function publishSandboxBuild({ verification, ...options }: PublishS
  * Independently verify a published page release (public OR encrypted private) by reading its
  * `buildAttestation` (`sourceCommit` + attested output file SHA-256s / `treeRoot`), re-running
  * `buildPageOnSandbox` on a clean ephemeral `preview: true` branch from that exact `sourceCommit`,
- * and asserting bit-identical compiled output parity.
+ * and asserting bit-identical compiled output parity. Both the files the release serves and those the
+ * publisher attested must match: an attestation alone is the publisher's word. `unchecked` names the
+ * released files a rebuild cannot give (a private page's `app.html` holds its name and parameters).
  */
 export async function verifyReleaseBuild(
   session: PageBuildSession,
@@ -703,17 +705,25 @@ export async function verifyReleaseBuild(
     };
   }
 
-  const actualFiles = Object.fromEntries((rebuilt.files ?? []).map((f) => [f.path, f.hash]));
-  const expectedFiles = attestation?.files ?? releaseFileHashes ?? {};
+  const actualFiles: Record<string, string> = Object.fromEntries((rebuilt.files ?? []).map((f) => [f.path, f.hash]));
+  if (isPrivate) {
+    // The wrapper that mounts the app is made from the build, so it is checked like the rest
+    const wrapper = (await packageEncryptedSandboxBuild(rebuilt, { branch })).encryptedFiles.find((f) => f.path === 'app.mjs');
+    if (wrapper) actualFiles['app.mjs'] ??= (await preparePublication([{ path: wrapper.path, bytes: wrapper.bytes }])).files[0]?.hash ?? '';
+  }
+  const receipts = new Set(['tendriller-build.json', ...(isPrivate ? ['app.html'] : [])]);
+  const unchecked = Object.keys(releaseFileHashes ?? {}).filter((path) => receipts.has(path));
+  const expectedFiles = [...new Map(
+    [...Object.entries(releaseFileHashes ?? {}), ...Object.entries(attestation?.files ?? {})]
+      .filter(([path]) => !receipts.has(path))
+      .map((entry) => [entry.join('\0'), entry] as const),
+  ).values()];
   const mismatches: { path: string; expectedHash: string; actualHash: string | null }[] = [];
   let filesChecked = 0;
-  for (const [path, expectedHash] of Object.entries(expectedFiles)) {
-    if (path === 'tendriller-build.json' || path === 'app.html' || path === 'app.mjs') continue;
+  for (const [path, expectedHash] of expectedFiles) {
     filesChecked += 1;
     const actualHash = actualFiles[path] ?? null;
-    if (actualHash !== expectedHash) {
-      mismatches.push({ path, expectedHash, actualHash });
-    }
+    if (actualHash !== expectedHash) mismatches.push({ path, expectedHash, actualHash });
   }
   const stripTreePrefix = (v: unknown): string => String(v ?? '').replace(/^(?:cas|build|tree):sha256-/u, '');
   const treeMatch = !attestation?.treeRoot || stripTreePrefix(attestation.treeRoot) === stripTreePrefix(rebuilt.treeRoot);
@@ -736,6 +746,7 @@ export async function verifyReleaseBuild(
     actualTreeRoot: rebuilt.treeRoot,
     filesChecked,
     mismatches,
+    unchecked,
     ...(slsaCheck ? { slsaVerified: slsaCheck.ok, slsaMismatches: slsaCheck.mismatches } : {}),
     attestation,
   };

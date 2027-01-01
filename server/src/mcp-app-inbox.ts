@@ -7,7 +7,7 @@
  * `ui/message`, `ui/notifications/size-changed`) with zero external fetches
  * or `connectDomains`.
  */
-import { escapeHtml } from './inject';
+import { escapeHtml } from './escape';
 
 export const MCP_APP_INBOX_URI = 'ui://tendriller/inbox.html';
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';

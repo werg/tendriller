@@ -455,7 +455,7 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
   const settingUp = keyringsSettingUp(app);
   const labelOf = (key: string): string => members.find(m => m.principalHex === key)?.displayName ?? anonymousLabel(key);
   const allKeyrings: KeyringEntry[] = members.filter(m => keyringScopeOf(m) !== null)
-    .map(m => ({ principalId: m.principalHex, publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: true as const } : {}) }));
+    .map(m => ({ principalId: m.principalHex, publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'admin', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: true as const } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const late = member ? untilLate(app, now) : null, waitingForKeys = late !== null;
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
@@ -871,12 +871,14 @@ export function admissionExtensions(
     // Home's list names inherits on a page that follows Home (its role keeps following the list),
     // and any other request joins with the role it names (its invite's or account's), else writer.
     // A device that did not ask joins with `role` (writer by default).
-    'admission.approve': async (publicKey: string, role: RoleInput | null | undefined = undefined) => {
+    // `accountId`: whose device it is, for one that did not ask to join (a request names its own)
+    'admission.approve': async (publicKey: string, role: RoleInput | null | undefined = undefined, { accountId }: { accountId?: string } = {}) => {
       const id = principalOfSubject(deviceSubjectOf(publicKey));
       const flagless = role === undefined || role === null || (role && typeof role === 'object' && Object.keys(role).length === 0);
       const inherit = role === 'inherit' || (role && typeof role === 'object' && role.inherit === true);
-      await letDeviceBackIn(app, id);
       const request = (app.joinRequests?.() ?? []).find(r => r.principalHex === id);
+      if (request && accountId !== undefined) throw refused('ADMISSION_ACCOUNT_REQUEST', 'This device asked to join by itself, and its request says whose it is. Approve it without an account.');
+      await letDeviceBackIn(app, id);
       if (request && (flagless || inherit)) {
         const together = () => app.approvalByProposal(id) !== null;
         if (!together()) {
@@ -888,7 +890,7 @@ export function admissionExtensions(
       }
       if (request) await app.approveJoin(id, roleOf(role as RoleInput));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
-      else await app.admitMember({ principalHex: id, role: flagless ? 'writer' : roleOf(role) });
+      else await app.admitMember({ principalHex: id, role: flagless ? 'writer' : roleOf(role), ...(accountId === undefined ? {} : { accountId }) });
       return state();
     },
     // Removing a device that only asked to join declines its request; somebody's last device removes the person
@@ -1202,12 +1204,13 @@ export function admissionExtensions(
           const rk = releaseKey();
           if (rk !== lastReleases) { lastReleases = rk; if (rk) emit({ topic: 'releaseNotices' }); }
           void state().then(next => {
+            if (ended) return;
             const key = JSON.stringify(next);
             if (key !== last) { last = key; emit({ topic: 'admission', state: next }); }
             // A key that is on its way and does not come is news later, without a change
             const wait = untilLate(app, Date.now());
             clearTimeout(waits);
-            if (wait && !ended) waits = setTimeout(push, wait);
+            if (wait) waits = setTimeout(push, wait);
           }).catch(() => {});
         });
       };
@@ -1257,7 +1260,8 @@ export function pageOwnerExtensions(
     load: () => Promise<T>,
   ): { readonly methods: T['methods']; readonly access: OwnerAccess } => {
     let loaded: Promise<T> | null = null;
-    const ensure = () => (loaded ??= load());
+    // A module that did not load (offline) is asked for again the next time
+    const ensure = () => (loaded ??= load().catch(error => { loaded = null; throw error; }));
     const methods = Object.fromEntries(Object.keys(access).map(name => [
       name,
       async (...args: unknown[]) => {

@@ -17,7 +17,9 @@ import { connectPageOwner, type PageOwnerSession } from '@tendriller/core/native
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.ts';
 import type { AttachedSession } from '../lib/agent.ts';
 import { pageCommand, runPageCommand } from '../lib/page-commands.ts';
+import { pageAdmission } from '../lib/cli.ts';
 import { runSessionCommand, watchSession } from '../lib/session.ts';
+import { fake } from '../../../scripts/test/helpers/fake.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { carrying } from '../../../scripts/test/helpers/present.ts';
 
@@ -61,8 +63,6 @@ interface Answer {
   topics: Record<string, { programHash: string }>;
   casUri: string;
   sealed: unknown;
-  members: { principalHex: string; displayName?: string }[];
-  fragment: string;
   format: string;
   guardians: { threshold: number; contacts: { label: string }[] } | null;
   self: { matchCode?: string; publicKey?: string };
@@ -164,7 +164,7 @@ test('event watches follow the history from a cursor and deliver a write before 
 });
 
 test('reducers inspect and publish bind topics on the log; members read the authority', async t => {
-  const { owned, owner } = await page(t);
+  const { owned } = await page(t);
   const run = (command: string, args: string[] = [], options: Record<string, string | boolean> = {}) => runSessionCommand(owned, command, args, options) as Promise<Answer>;
   const before = await run('reducers', ['inspect']);
   assert.deepEqual(Object.keys(before.topics), ['notes']);
@@ -184,16 +184,39 @@ test('reducers inspect and publish bind topics on the log; members read the auth
   assert.deepEqual(Object.keys(inspected.topics).sort(), ['counter', 'elsewhere', 'notes']);
   assert.ok(Array.isArray(inspected.sealed));
 
-  const members = await run('admission', ['members']);
-  assert.deepEqual(members.members.map(m => m.principalHex), [owner.id]);
   // A member names itself for the others
   assert.deepEqual(await run('admission', ['name', 'Ada', 'Lovelace']), { displayName: 'Ada Lovelace' });
-  assert.equal((await run('admission', ['members'])).members[0].displayName, 'Ada Lovelace');
-  const invite = await run('admission', ['invite', '{"role":"reader","maxUses":1}']);
-  assert.match(invite.fragment, /^invite=/u);
+  await assert.rejects(run('admission', ['members']), /tendril page devices/u);
   const blueprint = await run('blueprint', ['export']);
   assert.equal(blueprint.format, 'tendriller-log-blueprint/v1');
   assert.deepEqual(Object.keys(blueprint.topics).sort(), ['counter', 'elsewhere', 'notes']);
+});
+
+test('tendril page admits a device with a role and an account, changes its role, and invites for a time', async t => {
+  const { owned, owner } = await page(t);
+  interface Devices { members: { principalId: string; self: boolean; role: string; accountId: string | null; displayName: string | null }[]; inviteId: string; expiresAtMs: number; invites: { inviteId: string; role: string; maxUses: number | null; expiresAtMs: number }[] }
+  const workspace = fake<Parameters<typeof pageAdmission>[0]>({ config: { service: 'https://service.example' }, page: async () => ({ id: 'notesnotes12', page_url: 'https://notes.example/#k=secret' }) });
+  const run = (action: string, value?: string, flags: Parameters<typeof pageAdmission>[4] = {}) =>
+    pageAdmission(workspace, action, 'notes', value, flags, undefined, async () => ({ ...owned, detach: async () => {} }) as never) as unknown as Promise<Devices>;
+  await runSessionCommand(owned, 'admission', ['name', 'Ada'], {});
+  const before = await run('devices');
+  assert.deepEqual(before.members.map(m => [m.principalId, m.self, m.displayName]), [[owner.id, true, 'Ada']]);
+
+  const guest = createLogIdentity();
+  const held = (state: Devices) => { const m = state.members.find(at => at.principalId === guest.id); return m && [m.role, m.accountId]; };
+  assert.deepEqual(held(await run('approve', guest.publicKeyHex, { role: 'reader', account: 'guest-1' })), ['reader', 'guest-1']);
+  assert.equal(held(await run('approve', guest.id, { role: 'writer' }))?.[0], 'writer');
+  assert.equal(held((await run('remove-device', guest.id) as unknown as { state: Devices }).state), undefined);
+  // A mistyped role lets nobody in with another one
+  await assert.rejects(run('approve', guest.publicKeyHex, { role: 'raeder' }), /reader, writer or admin/u);
+  await assert.rejects(run('approve', guest.publicKeyHex, { role: 'reader', inherit: true }), /either --role or --inherit/u);
+
+  const start = Date.now();
+  await run('invite', undefined, { public: true, max: '1', role: 'reader', expires: '30m' });
+  const [invite] = (await run('devices')).invites;
+  assert.deepEqual([invite?.role, invite?.maxUses], ['reader', 1]);
+  assert.ok(invite && Math.abs(invite.expiresAtMs - start - 30 * 60_000) < 60_000);
+  for (const expires of ['0', 'soon', '1.5']) await assert.rejects(run('invite', undefined, { public: true, expires }), /--expires takes days/u);
 });
 
 test('admission recovery-* names trusted contacts on the log, lists requests, and clears them', async t => {

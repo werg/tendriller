@@ -14,9 +14,6 @@
 import type { RuntimeChatMessage, RuntimeChatStream } from "../../../contract/index.ts";
 import type { SpeechOutputStream } from "../voice/types";
 
-export const AGENT_STREAM_TOPIC = "agent/stream";
-export const AGENT_INTERRUPT_TOPIC = "agent/interrupt";
-
 const DEFAULT_STALE_MS = 22_000;
 const INTERRUPTED_LINGER_MS = 3_500;
 const MAX_STREAM_CHARS = 8_000;
@@ -49,7 +46,10 @@ interface InternalStreamEntry {
   interruptible: boolean;
   abort?: AbortController;
   speechStream: SpeechOutputStream | null;
-  speechOwned: boolean;
+  /** "silent": the voice could not open, or an earlier part of this reply was already spoken and closed. */
+  speech: "none" | "opening" | "open" | "silent";
+  /** Set when the reply finishes while its voice is still opening. */
+  spokenRecord?: SpokenStreamRecord;
   lingerTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -57,7 +57,6 @@ interface SpokenStreamRecord {
   replyTo?: string;
   senderHandle: string;
   rawText: string;
-  spokenText: string;
   interrupted: boolean;
   at: number;
 }
@@ -96,7 +95,7 @@ export interface LocalRelayStreamHandle {
   readonly signal: AbortSignal;
   pushDelta(delta: string): void;
   setText(fullText: string): void;
-  setStatus(status: "streaming" | "thinking", labelText?: string): void;
+  setStatus(status: "streaming" | "thinking"): void;
   finish(finalText?: string): void;
   interrupt(reason?: "user_speech" | "wake" | "user_stop"): void;
   fail(): void;
@@ -105,14 +104,14 @@ export interface LocalRelayStreamHandle {
 export class ChatStreamController {
   private readonly entries = new Map<string, InternalStreamEntry>();
   private readonly recentSpoken: SpokenStreamRecord[] = [];
-  private readonly interruptedReplies = new Set<string>();
+  /** Reply (or author, when a stream names no message) -> the last frame number before the interruption. */
+  private readonly interruptedReplies = new Map<string, number>();
   private readonly pendingSpeechQueue: string[] = [];
   private pumpingSpeech = false;
   private readonly opts: ChatStreamControllerOptions;
   private readonly staleMs: number;
   private readonly now: () => number;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
-  private speechOpenInflight = new Map<string, Promise<void>>();
   private disposed = false;
 
   constructor(opts: ChatStreamControllerOptions) {
@@ -142,10 +141,13 @@ export class ChatStreamController {
   }
 
   get hasActiveStreams(): boolean {
-    for (const entry of this.entries.values()) {
-      if (entry.status !== "interrupted") return true;
-    }
+    for (const entry of this.entries.values()) if (this.interruptible(entry)) return true;
     return false;
+  }
+
+  /** What the person can hear or see here: replies in the open room, or still being spoken from another one. */
+  private interruptible(entry: InternalStreamEntry): boolean {
+    return entry.status !== "interrupted" && (entry.room === this.opts.getRoom() || entry.speechStream !== null);
   }
 
   /** Handle an incoming `agent/stream` ephemeral signal frame. */
@@ -162,12 +164,17 @@ export class ChatStreamController {
     const id = replyTo ? `sig:${authorId}:${replyTo}` : `sig:${authorId}`;
     const seq = typeof payload.seq === "number" && Number.isFinite(payload.seq) ? payload.seq : -1;
 
-    // If this reply was already interrupted by the user, ignore trailing signal chunks until done.
-    if (replyTo && this.interruptedReplies.has(replyTo)) {
-      if (payload.done || payload.interrupted) {
-        this.removeEntry(id, false);
-      }
-      return;
+    // An interrupted reply stays interrupted: ignore its trailing frames (its bubble lingers, then goes).
+    const replyKey = replyTo ?? id;
+    const interruptedAt = this.interruptedReplies.get(replyKey);
+    if (interruptedAt !== undefined) {
+      const finished = Boolean(payload.done || payload.interrupted);
+      const restarted = !replyTo && !finished && (seq >= 0 ? seq < interruptedAt : !this.entries.has(id));
+      if (!replyTo && finished) this.interruptedReplies.delete(replyKey);
+      if (!restarted) return;
+      // The same author began another reply that names no message.
+      this.interruptedReplies.delete(replyKey);
+      this.removeEntry(id, false);
     }
 
     const existing = this.entries.get(id);
@@ -194,13 +201,12 @@ export class ChatStreamController {
       if (existing) {
         if (nextText && nextText !== existing.text) {
           existing.text = nextText;
-          this.feedSpeech(existing, incomingDelta || undefined);
+          if (existing.room === this.opts.getRoom()) this.feedSpeech(existing);
         }
         this.finalizeEntrySpeech(existing, false);
         this.removeEntry(id, true);
-      } else if (nextText.trim() && this.opts.isAutoSpeak()) {
-        // One-shot done:true stream frame with text (never preceded by partials): let durable message speak it unless none exists.
       }
+      // A lone finished frame shows nothing: the saved message follows and is spoken from there.
       return;
     }
 
@@ -231,7 +237,8 @@ export class ChatStreamController {
       updatedAt: this.now(),
       interruptible: true,
       speechStream: null,
-      speechOwned: false,
+      // A reply that went quiet and resumed: its saved message speaks the part not yet heard.
+      speech: replyTo && this.recentSpoken.some(record => record.replyTo === replyTo) ? "silent" : "none",
     };
 
     entry.senderHandle = resolvedHandle || entry.senderHandle;
@@ -245,7 +252,7 @@ export class ChatStreamController {
     this.ensureSweep();
 
     if (nextText.trim() && room === this.opts.getRoom()) {
-      this.feedSpeech(entry, incomingDelta || undefined);
+      this.feedSpeech(entry);
     }
     this.emit();
   }
@@ -276,7 +283,7 @@ export class ChatStreamController {
       interruptible: true,
       abort,
       speechStream: null,
-      speechOwned: false,
+      speech: "none",
     };
     this.entries.set(id, entry);
     this.ensureSweep();
@@ -293,7 +300,7 @@ export class ChatStreamController {
         cur.status = "streaming";
         cur.seq++;
         cur.updatedAt = this.now();
-        if (cur.room === this.opts.getRoom()) this.feedSpeech(cur, delta);
+        if (cur.room === this.opts.getRoom()) this.feedSpeech(cur);
         this.emit();
       },
       setText: (fullText: string) => {
@@ -307,12 +314,11 @@ export class ChatStreamController {
         if (cur.text.trim() && cur.room === this.opts.getRoom()) this.feedSpeech(cur);
         this.emit();
       },
-      setStatus: (status, labelText) => {
+      setStatus: status => {
         if (this.disposed || abort.signal.aborted) return;
         const cur = this.entries.get(id);
         if (!cur || cur.status === "interrupted") return;
         cur.status = status;
-        if (labelText !== undefined && !cur.text) cur.text = labelText;
         cur.updatedAt = this.now();
         this.emit();
       },
@@ -334,6 +340,7 @@ export class ChatStreamController {
         if (!cur) return;
         cur.speechStream?.abort();
         cur.speechStream = null;
+        cur.speech = "silent";
         this.removeEntry(id, true);
       },
     };
@@ -342,17 +349,17 @@ export class ChatStreamController {
   /** Interrupt one stream by ID. Aborts relay requests, stops speech, and emits `agent/interrupt`. */
   interrupt(streamId: string, reason: "user_speech" | "wake" | "user_stop" = "user_stop"): boolean {
     const entry = this.entries.get(streamId);
-    if (!entry) return false;
+    if (!entry || entry.status === "interrupted") return false;
     this.markInterrupted(entry, true, reason);
     return true;
   }
 
-  /** Interrupt all active streams (e.g. when the user starts speaking over the assistant) and clear queued speech. */
+  /** Interrupt every stream the person can see or hear (e.g. when the user starts speaking over the assistant) and clear queued speech. */
   interruptAll(reason: "user_speech" | "wake" | "user_stop" = "user_speech"): number {
     this.pendingSpeechQueue.length = 0;
     let count = 0;
     for (const entry of [...this.entries.values()]) {
-      if (entry.status === "interrupted") continue;
+      if (!this.interruptible(entry)) continue;
       this.markInterrupted(entry, true, reason);
       count++;
     }
@@ -393,13 +400,7 @@ export class ChatStreamController {
   ): void {
     const reconciled = this.reconcileDurableMessage(msg);
     if (!shouldSpeakIfUnseen || !this.opts.isAutoSpeak() || !msg.text.trim()) return;
-    if (!reconciled.alreadyHandledForSpeech) {
-      this.pendingSpeechQueue.push(msg.text.trim());
-      this.pumpSpeechQueue();
-    } else if (reconciled.unspokenTail) {
-      this.pendingSpeechQueue.push(reconciled.unspokenTail);
-      this.pumpSpeechQueue();
-    }
+    this.queueSpeech(reconciled.alreadyHandledForSpeech ? reconciled.unspokenTail : msg.text.trim());
   }
 
   private pumpSpeechQueue(): void {
@@ -443,14 +444,17 @@ export class ChatStreamController {
           return { alreadyHandledForSpeech: true, unspokenTail: "" };
         }
         const finalText = msg.text.trim();
-        if (entry.speechStream && finalText.length > entry.text.length) {
+        if (finalText.length > entry.text.length) {
           entry.text = finalText;
-          entry.speechStream.update(finalText);
+          entry.speechStream?.update(finalText);
         }
-        const hadSpeech = Boolean(entry.speechStream || entry.speechOwned);
-        this.finalizeEntrySpeech(entry, false);
+        const record = this.finalizeEntrySpeech(entry, false);
         this.removeEntry(entry.id, true);
-        if (hadSpeech) return { alreadyHandledForSpeech: true, unspokenTail: "" };
+        if (record) {
+          // This message settles the record; another reply to the same request is spoken on its own.
+          this.recentSpoken.splice(this.recentSpoken.indexOf(record), 1);
+          return { alreadyHandledForSpeech: true, unspokenTail: "" };
+        }
       }
     }
 
@@ -499,58 +503,65 @@ export class ChatStreamController {
       entry.speechStream?.abort();
     }
     this.entries.clear();
-    this.speechOpenInflight.clear();
     this.recentSpoken.length = 0;
     this.interruptedReplies.clear();
     this.pendingSpeechQueue.length = 0;
   }
 
-  private feedSpeech(entry: InternalStreamEntry, delta?: string): void {
+  private feedSpeech(entry: InternalStreamEntry): void {
     if (this.disposed || !this.opts.isAutoSpeak()) return;
-    if (entry.speechStream) {
-      if (delta) entry.speechStream.push(delta);
-      else entry.speechStream.update(entry.text);
-      return;
-    }
-    if (entry.speechOwned || this.speechOpenInflight.has(entry.id)) return;
-    entry.speechOwned = true;
-    const task = Promise.resolve(this.opts.openSpeechStream()).then(stream => {
-      this.speechOpenInflight.delete(entry.id);
-      if (this.disposed || !stream) return;
-      const live = this.entries.get(entry.id);
-      if (!live || live.status === "interrupted" || !this.opts.isAutoSpeak()) {
-        stream.abort();
+    if (entry.speechStream) { entry.speechStream.update(entry.text); return; }
+    if (entry.speech !== "none") return;
+    entry.speech = "opening";
+    void (async () => {
+      let stream: SpeechOutputStream | null = null;
+      try { stream = await this.opts.openSpeechStream(); } catch { /* No voice: the saved message is spoken instead. */ }
+      // An interrupted or failed reply changed `speech` meanwhile.
+      if (this.disposed || entry.speech !== "opening" || (stream && !this.opts.isAutoSpeak())) {
+        stream?.abort();
+        entry.speech = "silent";
         return;
       }
-      live.speechStream = stream;
-      if (live.text.trim()) stream.update(live.text);
-    }).catch(() => {
-      this.speechOpenInflight.delete(entry.id);
-      entry.speechOwned = false;
-    });
-    this.speechOpenInflight.set(entry.id, task);
+      const record = entry.spokenRecord;
+      if (!stream) {
+        entry.speech = "silent";
+        if (!record) return;
+        const waiting = this.recentSpoken.indexOf(record);
+        if (waiting >= 0) this.recentSpoken.splice(waiting, 1);
+        // Its saved message already arrived and was left to this stream.
+        else this.queueSpeech(record.rawText);
+        return;
+      }
+      entry.speech = "open";
+      if (entry.text.trim()) stream.update(entry.text);
+      if (record) stream.end();
+      else entry.speechStream = stream;
+    })();
   }
 
-  private finalizeEntrySpeech(entry: InternalStreamEntry, interrupted: boolean): void {
-    const spokenText = entry.speechStream?.spokenText ?? "";
-    const rawText = entry.text.trim();
+  private queueSpeech(text: string): void {
+    if (!text || !this.opts.isAutoSpeak()) return;
+    this.pendingSpeechQueue.push(text);
+    this.pumpSpeechQueue();
+  }
+
+  /** Close an entry's speech. Returns the record that keeps its saved message from being spoken again, if any. */
+  private finalizeEntrySpeech(entry: InternalStreamEntry, interrupted: boolean): SpokenStreamRecord | null {
+    const engaged = entry.speech === "open" || entry.speech === "opening";
     if (interrupted) {
       entry.speechStream?.abort();
+      entry.speech = "silent";
     } else {
       entry.speechStream?.end();
     }
     entry.speechStream = null;
-    if (rawText || spokenText || interrupted) {
-      this.recentSpoken.push({
-        replyTo: entry.replyTo,
-        senderHandle: entry.senderHandle,
-        rawText,
-        spokenText,
-        interrupted,
-        at: this.now(),
-      });
-      if (this.recentSpoken.length > 24) this.recentSpoken.shift();
-    }
+    const rawText = entry.text.trim();
+    if (!interrupted && !(engaged && rawText)) return null;
+    const record: SpokenStreamRecord = { replyTo: entry.replyTo, senderHandle: entry.senderHandle, rawText, interrupted, at: this.now() };
+    entry.spokenRecord = record;
+    this.recentSpoken.push(record);
+    if (this.recentSpoken.length > 24) this.recentSpoken.shift();
+    return record;
   }
 
   private markInterrupted(
@@ -558,12 +569,10 @@ export class ChatStreamController {
     emitRemoteSignal: boolean,
     reason: "user_speech" | "wake" | "user_stop" = "user_stop",
   ): void {
-    if (entry.replyTo) {
-      this.interruptedReplies.add(entry.replyTo);
-      if (this.interruptedReplies.size > 64) {
-        const first = this.interruptedReplies.values().next().value;
-        if (first) this.interruptedReplies.delete(first);
-      }
+    this.interruptedReplies.set(entry.replyTo ?? entry.id, entry.seq);
+    if (this.interruptedReplies.size > 64) {
+      const first = this.interruptedReplies.keys().next().value;
+      if (first !== undefined) this.interruptedReplies.delete(first);
     }
     const spokenChars = entry.speechStream?.spokenText.length ?? 0;
     this.finalizeEntrySpeech(entry, true);
@@ -617,8 +626,9 @@ export class ChatStreamController {
       const cutoff = this.now() - this.staleMs;
       let removed = false;
       for (const entry of [...this.entries.values()]) {
-        if (entry.updatedAt < cutoff) {
-          this.finalizeEntrySpeech(entry, entry.status === "interrupted");
+        // A relay's own request ends it, however long its agent thinks; an interrupted bubble has its own timer.
+        if (entry.source === "signal" && entry.status !== "interrupted" && entry.updatedAt < cutoff) {
+          this.finalizeEntrySpeech(entry, false);
           this.removeEntry(entry.id, false);
           removed = true;
         }

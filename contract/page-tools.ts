@@ -257,4 +257,13 @@ export const PAGE_TOOLS: readonly PageTool[] = [
 ];
 
 const byName = new Map(PAGE_TOOLS.map(at => [at.name, at]));
+
+const SANDBOX_TOOLS = new Set([
+  'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run',
+  // What only an administrator may do is not offered to every agent
+  ...DEVBOX_MCP_TOOL_SPECS.filter(spec => !spec.administers).map(({ name }) => name),
+]);
+/** The page's files, notebooks, programs and Desktop, for an agent that comes through a server. */
+export const PUBLIC_SANDBOX_TOOLS: readonly PageTool[] = Object.freeze(PAGE_TOOLS.filter(({ name }) => SANDBOX_TOOLS.has(name)));
+
 export const pageTool = (name: string): PageTool | null => byName.get(name) ?? null;

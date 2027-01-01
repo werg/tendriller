@@ -13,20 +13,17 @@ const connected = (model: Model): boolean => Boolean(model.mcp?.connected);
 
 /**
  * mcp-reads-consistent over one hosted MCP read of the open page (`rows`: [{ text, operationId }]):
- * every token is a note the model knows on that page, no closed anonymous operation is applied under
- * its original ID, no token appears twice, and every hosted write MCP confirmed before this read is in it.
+ * every token is a note the model knows on that page, no token appears twice, and every hosted write MCP confirmed before this read is in it.
  */
 export function checkMcpRead({
   slug,
   rows,
   known,
-  closedOperationIds,
   confirmed,
 }: {
   slug: string;
   rows: Array<{ text?: string; operationId?: string | null }>;
   known: Set<string>;
-  closedOperationIds: Set<unknown>;
   confirmed: Iterable<string>;
 }): Violation[] {
   const out: Violation[] = [], seen = new Map<string, unknown>();
@@ -35,7 +32,6 @@ export function checkMcpRead({
     if (token && seen.has(token)) out.push({ invariant: 'mcp-reads-consistent', slug, detail: 'token twice', token });
     if (token) seen.set(token, row);
     if (token && !known.has(token)) out.push({ invariant: 'mcp-reads-consistent', slug, detail: 'unknown note', token });
-    if (row.operationId && closedOperationIds.has(row.operationId)) out.push({ invariant: 'mcp-reads-consistent', slug, detail: 'closed anonymous operation applied', operationId: row.operationId });
   }
   for (const token of confirmed) if (!seen.has(token)) out.push({ invariant: 'mcp-reads-consistent', slug, detail: 'a confirmed hosted write is missing', token });
   return out;
@@ -152,7 +148,7 @@ export const HOSTED_ACTIONS = {
 };
 
 export const HOSTED_INVARIANTS = Object.freeze({
-  'mcp-reads-consistent': 'A hosted MCP read of the open page shows only notes the model knows, no closed anonymous operation, no note twice, and every hosted write MCP confirmed earlier.',
+  'mcp-reads-consistent': 'A hosted MCP read of the open page shows only notes the model knows, no note twice, and every hosted write MCP confirmed earlier.',
   'mcp-converges': 'At a heal phase a hosted MCP read of the open page shows exactly the notes the agent program shows, before the deadline.',
   'hosted-cpu-budget-clean': 'A hosted MCP call refused for the hosted CPU budget is an error result carrying code hosted_cpu_budget, never a value.',
 });

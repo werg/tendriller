@@ -98,3 +98,17 @@ test('a page the host lists without its details is refused, and registers once t
   await workspace.registerPage('bare', pageRecord(id, 'bare'));
   assert.deepEqual(await registered(root), ['bare']);
 });
+
+test('a page registration keeps what another process changed in tendriller.json, and is refused after a re-enrollment', async t => {
+  const root = await emptyWorkspace(t);
+  const workspace = await openWorkspace({ root });
+  const file = join(root, 'tendriller.json');
+  const saved = async () => JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...await saved(), releaseChannel: 'next' }));
+  await workspace.registerPage('one', pageRecord(pageId(1), 'one'));
+  assert.equal((await saved()).releaseChannel, 'next');
+  await writeFile(file, JSON.stringify({ ...await saved(), agent: { id: 'ag_other', handle: 'other' }, pages: {} }));
+  await assert.rejects(workspace.registerPage('two', pageRecord(pageId(2), 'two')), { code: 'workspace_agent_replaced' });
+  await assert.rejects(workspace.unregisterPage('one'), { code: 'workspace_agent_replaced' });
+  assert.deepEqual([(await saved()).agent.id, (await saved()).pages], ['ag_other', {}]);
+});

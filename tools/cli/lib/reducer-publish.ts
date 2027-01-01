@@ -51,16 +51,16 @@ export function logTopics(bindings: LogBindings | null | undefined): Set<string>
 
 /**
  * The log's bindings by specifier: the union of the imports every binding pins, and each topic's
- * `{ module, export }`. A binding names its module by content address; the specifier is the one
+ * `{ module, export, config }`. A binding names its module by content address; the specifier is the one
  * its own import map gives that address.
  */
 export function liveReducerState(bindings: LogBindings | null | undefined) {
   const imports: Record<string, string> = {};
-  const topics: Record<string, { module: string; export?: string }> = {};
+  const topics: Record<string, { module: string; export?: string; config?: unknown }> = {};
   for (const [topic, binding] of Object.entries(bindings?.topics ?? {})) {
     Object.assign(imports, binding.imports ?? {});
     const specifier = Object.entries(binding.imports ?? {}).find(([, ref]) => ref === binding.module)?.[0] ?? binding.module;
-    topics[topic] = { module: specifier, ...(binding.export && binding.export !== 'default' ? { export: binding.export } : {}) };
+    topics[topic] = { module: specifier, ...(binding.export && binding.export !== 'default' ? { export: binding.export } : {}), ...(binding.config == null ? {} : { config: binding.config }) };
   }
   return { imports, topics };
 }

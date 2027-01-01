@@ -8,13 +8,16 @@
 //   - Pi           (~/.agents/skills/tendriller/SKILL.md)
 //   - Cursor       (~/.cursor/rules/tendriller.mdc or .cursor/rules/tendriller.mdc in --project mode)
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { agentHost } from './agent-host.ts';
 import type { Flags } from './args.ts';
-import { detectRepoRoot } from './page-publish.ts';
+import { hooksConfig, inspectHooks, installHooks, removeHooks } from './harness-hooks.ts';
+import type { HookHarness } from './harness-hooks.ts';
+import { detectRepoRoot } from './template-registry.ts';
+import { replaceFile } from './repo-files.ts';
 
 export type HarnessId = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'pi' | 'cursor';
 export type SkillStatusCode = 'current' | 'outdated' | 'missing' | 'foreign' | 'unsupported';
@@ -41,19 +44,13 @@ interface HarnessSpec {
   readonly id: HarnessId;
   readonly label: string;
   readonly kind: 'skill-md' | 'cursor-mdc';
-  readonly supportsHooks: boolean;
+  /** The harness whose hooks it runs; without one it takes the skill only. */
+  readonly hooks?: HookHarness;
   readonly binaryNames: readonly string[];
   readonly detectDirs: (home: string) => readonly string[];
   readonly skillPath: (base: string, project: boolean) => string;
   readonly hooksPath: (base: string, project: boolean) => string | null;
 }
-
-interface HookEntry {
-  matcher?: string;
-  hooks?: { type?: string; command?: unknown; timeout?: number }[];
-  command?: unknown;
-}
-type HookMap = Record<string, HookEntry[]>;
 
 export const MANAGED_SKILL_MARKER = '<!-- tendriller-managed-skill:v1 -->';
 const ANY_MANAGED_MARKER_RE = /<!--\s*tendriller-managed-skill:v\d+\s*-->/u;
@@ -66,7 +63,7 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'claude',
     label: 'Claude Code',
     kind: 'skill-md',
-    supportsHooks: true,
+    hooks: 'claude-code',
     binaryNames: ['claude'],
     detectDirs: home => [join(home, '.claude')],
     skillPath: base => join(base, '.claude', 'skills', 'tendriller', 'SKILL.md'),
@@ -76,7 +73,7 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'codex',
     label: 'Codex',
     kind: 'skill-md',
-    supportsHooks: true,
+    hooks: 'codex',
     binaryNames: ['codex'],
     detectDirs: home => [join(home, '.codex')],
     skillPath: base => join(base, '.agents', 'skills', 'tendriller', 'SKILL.md'),
@@ -86,7 +83,7 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'antigravity',
     label: 'Antigravity',
     kind: 'skill-md',
-    supportsHooks: true,
+    hooks: 'antigravity',
     binaryNames: ['agy', 'antigravity'],
     detectDirs: home => [join(home, '.agents'), join(home, '.gemini', 'antigravity-cli')],
     skillPath: base => join(base, '.agents', 'skills', 'tendriller', 'SKILL.md'),
@@ -96,7 +93,6 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'opencode',
     label: 'OpenCode',
     kind: 'skill-md',
-    supportsHooks: false,
     binaryNames: ['opencode'],
     detectDirs: home => [join(home, '.config', 'opencode'), join(home, '.opencode')],
     skillPath: base => join(base, '.agents', 'skills', 'tendriller', 'SKILL.md'),
@@ -106,7 +102,6 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'pi',
     label: 'Pi',
     kind: 'skill-md',
-    supportsHooks: false,
     binaryNames: ['pi'],
     detectDirs: home => [join(home, '.pi'), join(home, '.config', 'pi')],
     skillPath: base => join(base, '.agents', 'skills', 'tendriller', 'SKILL.md'),
@@ -116,7 +111,6 @@ const HARNESS_SPECS: readonly HarnessSpec[] = [
     id: 'cursor',
     label: 'Cursor',
     kind: 'cursor-mdc',
-    supportsHooks: false,
     binaryNames: ['cursor'],
     detectDirs: home => [join(home, '.cursor')],
     skillPath: base => join(base, '.cursor', 'rules', 'tendriller.mdc'),
@@ -148,9 +142,7 @@ function commandExists(name: string): boolean {
 }
 
 function detectHarness(spec: HarnessSpec, homeDir: string, env: NodeJS.ProcessEnv): boolean {
-  if (spec.id === 'claude' && (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE)) return true;
-  if (spec.id === 'codex' && (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX)) return true;
-  if (spec.id === 'antigravity' && (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS)) return true;
+  if (spec.hooks && spec.hooks === agentHost(env)) return true;
   if (spec.detectDirs(homeDir).some(dir => existsSync(dir))) return true;
   return spec.binaryNames.some(commandExists);
 }
@@ -174,7 +166,7 @@ export function renderManagedSkill(kind: 'skill-md' | 'cursor-mdc'): string {
       'tendril skill show api         # Self-documenting API CLI (list | describe | call)',
       'tendril skill show os          # Programmatic Desktop terminal capture | send | wait',
       'tendril skill show hub         # Project Hub sessions, tools, worktrees, plans & asks',
-      'tendril skill show tools       # Self-building repo tools (new | docs | apply)',
+      'tendril skill show tools       # Self-building repo tools (new | docs | sync)',
       '```',
       '',
       'Core habits:',
@@ -210,45 +202,6 @@ export function renderManagedSkill(kind: 'skill-md' | 'cursor-mdc'): string {
   ].join('\n');
 }
 
-function portableHookCmd(harness: 'claude' | 'codex' | 'antigravity', event: string): string {
-  const flag = harness === 'claude' ? '' : ` --harness ${harness}`;
-  return `command -v tendril >/dev/null 2>&1 || exit 0; tendril session hook${flag} ${event} || exit 0`;
-}
-
-function expectedHooksConfig(harness: 'claude' | 'codex' | 'antigravity'): { hooks?: HookMap; 'tendriller-session'?: Record<string, unknown> } {
-  if (harness === 'antigravity') {
-    return {
-      'tendriller-session': {
-        SessionStart: [{ type: 'command', command: portableHookCmd('antigravity', 'session-start'), timeout: 30 }],
-        PreInvocation: [{ type: 'command', command: portableHookCmd('antigravity', 'pre-invocation'), timeout: 10 }],
-        Stop: [{ type: 'command', command: portableHookCmd('antigravity', 'stop'), timeout: 10 }],
-      },
-    };
-  }
-  const entry = (event: string, timeout: number, matcher?: string): HookEntry[] => [{
-    ...(matcher ? { matcher } : {}),
-    hooks: [{ type: 'command', command: portableHookCmd(harness, event), timeout }],
-  }];
-  return {
-    hooks: {
-      SessionStart: entry('session-start', 30, 'startup|resume|clear|compact'),
-      UserPromptSubmit: entry('prompt', 10),
-      PostToolUse: entry('post-tool', 10, '*'),
-      Stop: entry('stop', 10),
-      SessionEnd: entry('session-end', 20),
-    },
-  };
-}
-
-const isTendrilHookEntry = (entry: HookEntry | null | undefined): boolean => {
-  const items = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
-  return items.some(h => typeof h?.command === 'string' && /\btendril(?:\.mjs)?["']?\s+.*session\s+hook\b/u.test(h.command));
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 async function inspectSkillFile(path: string, kind: 'skill-md' | 'cursor-mdc'): Promise<SkillStatusCode> {
   if (!existsSync(path)) return 'missing';
   try {
@@ -261,33 +214,7 @@ async function inspectSkillFile(path: string, kind: 'skill-md' | 'cursor-mdc'): 
 }
 
 async function inspectHooksFile(harness: HarnessSpec, path: string | null): Promise<HookStatusCode> {
-  if (!harness.supportsHooks || !path) return 'unsupported';
-  if (!existsSync(path)) return 'missing';
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
-    if (!isRecord(parsed)) return 'missing';
-    if (harness.id === 'antigravity') {
-      const current = parsed['tendriller-session'];
-      if (!current) return 'missing';
-      const expected = expectedHooksConfig('antigravity')['tendriller-session'];
-      return JSON.stringify(current) === JSON.stringify(expected) ? 'current' : 'outdated';
-    }
-    const hooksObj = isRecord(parsed.hooks) ? (parsed.hooks as HookMap) : null;
-    if (!hooksObj) return 'missing';
-    const expected = expectedHooksConfig(harness.id as 'claude' | 'codex').hooks!;
-    let foundAny = false;
-    let allCurrent = true;
-    for (const [ev, expEntries] of Object.entries(expected)) {
-      const existing = Array.isArray(hooksObj[ev]) ? hooksObj[ev] : [];
-      const mine = existing.filter(isTendrilHookEntry);
-      if (mine.length > 0) foundAny = true;
-      if (JSON.stringify(mine) !== JSON.stringify(expEntries)) allCurrent = false;
-    }
-    if (!foundAny) return 'missing';
-    return allCurrent ? 'current' : 'outdated';
-  } catch {
-    return 'outdated';
-  }
+  return harness.hooks && path ? inspectHooks(path, hooksConfig(harness.hooks)) : 'unsupported';
 }
 
 function combineStatus(skillStatus: SkillStatusCode, hooksStatus: HookStatusCode): SkillStatusCode {
@@ -322,91 +249,6 @@ function selectHarnesses(agentFlag: string | undefined, homeDir: string, env: No
   const detected = HARNESS_SPECS.filter(s => detectHarness(s, homeDir, env));
   if (detected.length > 0) return detected;
   return project ? [SPEC_BY_ID.get('claude')!, SPEC_BY_ID.get('codex')!, SPEC_BY_ID.get('antigravity')!] : [SPEC_BY_ID.get('claude')!];
-}
-
-async function atomicWrite(filePath: string, content: string): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, content, 'utf8');
-  await rename(tmp, filePath);
-}
-
-async function installHooksForHarness(harness: HarnessSpec, path: string): Promise<'created' | 'updated' | 'unchanged'> {
-  let existing: Record<string, unknown> = {};
-  const existed = existsSync(path);
-  if (existed) {
-    try {
-      const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
-      if (!isRecord(parsed)) throw new Error('Expected JSON object');
-      existing = parsed;
-    } catch {
-      throw fail('hook_config_invalid', `${path} is not valid JSON; fix it before installing hooks.`, 1);
-    }
-  }
-  let next: Record<string, unknown>;
-  if (harness.id === 'antigravity') {
-    const incoming = expectedHooksConfig('antigravity');
-    if (JSON.stringify(existing['tendriller-session']) === JSON.stringify(incoming['tendriller-session'])) {
-      return 'unchanged';
-    }
-    next = { ...existing, ...incoming };
-  } else {
-    const incoming = expectedHooksConfig(harness.id as 'claude' | 'codex').hooks!;
-    const prevHooks: HookMap = isRecord(existing.hooks) ? { ...(existing.hooks as HookMap) } : {};
-    const merged: HookMap = { ...prevHooks };
-    for (const [ev, entries] of Object.entries(incoming)) {
-      const preserved = Array.isArray(merged[ev]) ? merged[ev]!.filter(e => !isTendrilHookEntry(e)) : [];
-      merged[ev] = [...preserved, ...entries];
-    }
-    if (existed && JSON.stringify(prevHooks) === JSON.stringify(merged)) return 'unchanged';
-    next = { ...existing, hooks: merged };
-  }
-  await atomicWrite(path, JSON.stringify(next, null, 2) + '\n');
-  return existed ? 'updated' : 'created';
-}
-
-async function removeHooksForHarness(harness: HarnessSpec, path: string, dryRun: boolean): Promise<'removed' | 'absent'> {
-  if (!existsSync(path)) return 'absent';
-  let existing: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
-    if (!isRecord(parsed)) return 'absent';
-    existing = parsed;
-  } catch {
-    return 'absent';
-  }
-  if (harness.id === 'antigravity') {
-    if (!Object.hasOwn(existing, 'tendriller-session')) return 'absent';
-    if (!dryRun) {
-      const next: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(existing)) {
-        if (k !== 'tendriller-session') next[k] = v;
-      }
-      await atomicWrite(path, JSON.stringify(next, null, 2) + '\n');
-    }
-    return 'removed';
-  }
-  if (!isRecord(existing.hooks)) return 'absent';
-  const prevHooks = existing.hooks as HookMap;
-  const nextHooks: HookMap = {};
-  let changed = false;
-  for (const [ev, entries] of Object.entries(prevHooks)) {
-    if (!Array.isArray(entries)) {
-      nextHooks[ev] = entries;
-      continue;
-    }
-    const kept = entries.filter(e => !isTendrilHookEntry(e));
-    if (kept.length !== entries.length) changed = true;
-    if (kept.length > 0) nextHooks[ev] = kept;
-  }
-  if (!changed) return 'absent';
-  if (!dryRun) {
-    const next: Record<string, unknown> = { ...existing };
-    if (Object.keys(nextHooks).length > 0) next.hooks = nextHooks;
-    else delete next.hooks;
-    await atomicWrite(path, JSON.stringify(next, null, 2) + '\n');
-  }
-  return 'removed';
 }
 
 export async function getSkillStatuses(flags: Flags, options: SkillManagerOptions = {}): Promise<{ scope: 'project' | 'user'; base: string; harnesses: HarnessStatus[] }> {
@@ -485,7 +327,7 @@ export function renderSkillGuide(topic?: string): string {
       '```sh',
       'tendril hub tool new <id> --title "Title" [--kind interactive|preview|dashboard] [--with-reducer] [--with-actions]',
       'tendril hub tool docs [id] [--json]                # List repo tools or print README + manifest + actions',
-      'tendril hub tool apply [id] [--with-preview]       # Pre-flight validate manifest & ESM syntax, then sync',
+      'tendril hub tool sync [id] [--with-preview]        # Pre-flight validate manifest & ESM syntax, then sync',
       '```',
     ].join('\n'),
     session: [
@@ -573,7 +415,7 @@ export async function skillCommand(
   const homeDir = options.homeDir ?? homedir();
   const env = options.env ?? process.env;
 
-  if (sub === 'show' || sub === 'guide' || sub === 'docs') {
+  if (sub === 'show') {
     const guide = renderSkillGuide(topicArg);
     return { data: { topic: topicArg ?? 'all', guide }, text: guide };
   }
@@ -583,7 +425,7 @@ export async function skillCommand(
     return { data: info, text: formatStatusTable(info) };
   }
 
-  if (sub === 'setup' || sub === 'install') {
+  if (sub === 'setup') {
     const { base, project } = resolveBaseDir(flags.project, cwd, homeDir);
     const targets = selectHarnesses(flags.agent ?? flags.harness, homeDir, env, project);
     const force = Boolean(flags.force);
@@ -616,7 +458,7 @@ export async function skillCommand(
             skillAction = 'unchanged';
             writtenSkillPaths.add(skillPath);
           } else {
-            if (!dryRun) await atomicWrite(skillPath, renderManagedSkill(spec.kind));
+            if (!dryRun) await replaceFile(skillPath, renderManagedSkill(spec.kind));
             skillAction = currentStatus === 'missing' ? 'created' : 'updated';
             writtenSkillPaths.add(skillPath);
           }
@@ -625,13 +467,13 @@ export async function skillCommand(
 
       let hooksAction: 'created' | 'updated' | 'unchanged' | 'unsupported' | 'skipped' = 'skipped';
       if (!skipHooks) {
-        if (!spec.supportsHooks || !hooksPath) {
+        if (!spec.hooks || !hooksPath) {
           hooksAction = 'unsupported';
         } else if (dryRun) {
           const cur = await inspectHooksFile(spec, hooksPath);
           hooksAction = cur === 'current' ? 'unchanged' : (cur === 'missing' ? 'created' : 'updated');
         } else {
-          hooksAction = await installHooksForHarness(spec, hooksPath);
+          hooksAction = await installHooks(hooksPath, hooksConfig(spec.hooks));
         }
       }
 
@@ -648,7 +490,7 @@ export async function skillCommand(
     return { data: { scope: project ? 'project' : 'user', base, dryRun, results }, text: lines.join('\n') };
   }
 
-  if (sub === 'remove' || sub === 'uninstall') {
+  if (sub === 'remove') {
     const { base, project } = resolveBaseDir(flags.project, cwd, homeDir);
     const allTargeting = !flags.agent && !flags.harness;
     const targets = allTargeting ? [...HARNESS_SPECS] : selectHarnesses(flags.agent ?? flags.harness, homeDir, env, project);
@@ -691,8 +533,8 @@ export async function skillCommand(
       }
 
       let hooksAction: 'removed' | 'absent' | 'unsupported' = 'unsupported';
-      if (spec.supportsHooks && hooksPath) {
-        hooksAction = await removeHooksForHarness(spec, hooksPath, dryRun);
+      if (spec.hooks && hooksPath) {
+        hooksAction = await removeHooks(hooksPath, { dryRun });
       }
       results.push({ harness: spec.id, label: spec.label, skillPath, skillAction, hooksPath, hooksAction });
     }

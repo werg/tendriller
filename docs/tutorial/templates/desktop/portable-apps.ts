@@ -104,11 +104,18 @@ export function cardText(card: ReportCard) {
 export async function loadPackage(os: PackageFiles, pkg: InstalledPackage & { bytes: number }) {
   const bytes = new Uint8Array(pkg.bytes);
   const prefix = pkg.prefix === '/shared/packages' ? '/shared/packages' : '/system';
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    const block = await os.file(file(pkg.build, offset / chunk, prefix)).readBytes();
-    if (block?.length !== Math.min(chunk, bytes.length - offset)) throw Error('Package incomplete.');
-    bytes.set(block, offset);
-  }
+  const offsets: number[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunk) offsets.push(offset);
+  let next = 0;
+  const workers = Math.min(6, offsets.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < offsets.length) {
+      const offset = offsets[next++]!;
+      const block = await os.file(file(pkg.build, offset / chunk, prefix)).readBytes();
+      if (block?.length !== Math.min(chunk, bytes.length - offset)) throw Error('Package incomplete.');
+      bytes.set(block, offset);
+    }
+  }));
   if ((await fingerprint(bytes)) !== pkg.build) throw Error('Package digest mismatch.');
   const app = await inspectPackage(bytes);
   if (app.id !== pkg.name || app.title !== pkg.title) throw Error('Package identity mismatch.');

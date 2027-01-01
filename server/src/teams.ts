@@ -26,6 +26,7 @@ import { announceTeamRemoval, announceTeamRoster, bumpTeamRoster, retryTeamRoste
 import { acknowledgeRevocations } from './page-session-revocation';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
+import { escapeHtml } from './escape';
 
 const PAGE_ACCESS_HEADER_NAME = 'x-tendril-page-access';
 const clientIp = (req: Request): string => req.headers.get('CF-Connecting-IP') ?? 'unknown';
@@ -33,7 +34,6 @@ async function checkRate(limiter: RateLimit | undefined, key: string): Promise<b
   if (!limiter) return true;
   return (await limiter.limit({ key })).success;
 }
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const randomInviteToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 

@@ -77,6 +77,7 @@ interface OpenedStreamRecord {
 }
 
 interface MockSfuOptions {
+  e2ee?: unknown;
   onAnnounce?: () => void;
   onUsageLimit?: (info: { continueSfu: boolean }) => void;
 }
@@ -955,7 +956,11 @@ interface IceStatus {
 
 // A call room over fakes: a direct mesh whose `connect` resolves (or rejects, as a link that
 // could not be made even with TURN), and an SFU factory that records what the room asked for.
-function sfuCall({ sfuAvailable, failDirect = false, video = true }: { sfuAvailable: boolean; failDirect?: boolean; video?: boolean }) {
+// The browser can seal what it sends through the SFU, unless `encrypts` is false.
+function sfuCall({ sfuAvailable, failDirect = false, video = true, encrypts = true }: { sfuAvailable: boolean; failDirect?: boolean; video?: boolean; encrypts?: boolean }) {
+  const origSender = Object.getOwnPropertyDescriptor(globalThis, 'RTCRtpSender');
+  class EncodingSender { createEncodedStreams(): void {} }
+  Object.defineProperty(globalThis, 'RTCRtpSender', { configurable: true, value: encrypts ? EncodingSender : class {} });
   const net = presenceNetwork(), bus = makeSignalBus(), stop = new AbortController();
   const me = 'a'.repeat(3904);
   const connects: string[] = [], sfus: MockSfu[] = [];
@@ -1020,8 +1025,18 @@ function sfuCall({ sfuAvailable, failDirect = false, video = true }: { sfuAvaila
     net, room, me, connects, sfus, camera, requested, people,
     setIce(next: Partial<IceStatus>) { ice = { ...ice, ...next }; for (const fn of iceListeners) fn(ice); },
     join: () => room.join({ isTrusted: true }, { video }),
-    async close() { await room.dispose(); stop.abort(); },
+    async close() {
+      await room.dispose(); stop.abort();
+      if (origSender) Object.defineProperty(globalThis, 'RTCRtpSender', origSender);
+      else Reflect.deleteProperty(globalThis, 'RTCRtpSender');
+    },
   };
+}
+
+/** The call makes its keys before it moves to the SFU. */
+async function movedToSfu(call: ReturnType<typeof sfuCall>): Promise<void> {
+  for (let left = 500; left > 0 && call.room.snapshot().transportKind !== 'sfu'; left--) await new Promise(r => setTimeout(r, 10));
+  assert.equal(call.room.snapshot().transportKind, 'sfu');
 }
 
 const settle = (): Promise<void> => new Promise(r => setTimeout(r, 20));
@@ -1040,8 +1055,9 @@ test('call room: a mesh of 6 video senders stays direct, and a 7th moves the cal
     assert.equal(call.connects.length, 5, 'a direct link to each participant');
     // A sixth other person turns the call to seven senders: it moves to the SFU
     await joinCall(call.net, p6);
-    await settle();
+    await movedToSfu(call);
     assert.equal(call.sfus.length, 1);
+    assert.ok(call.sfus[0].options.e2ee, 'nothing goes through the SFU unsealed');
     assert.equal(call.sfus[0].started, true);
     assert.equal(call.room.snapshot().transportKind, 'sfu');
     assert.deepEqual(call.sfus[0].followed.sort(), [p1, p2, p3, p4, p5, p6].sort());
@@ -1074,6 +1090,7 @@ test('call room: a direct link that fails even with TURN moves the call to the S
       await joinCall(call.net, bob);
       await call.join();
       await settle();
+      if (sfuAvailable) await movedToSfu(call);
       assert.deepEqual(call.connects, [bob]);
       assert.equal(call.sfus.length, sfuAvailable ? 1 : 0);
       assert.equal(call.room.snapshot().transportKind, sfuAvailable ? 'sfu' : 'direct');
@@ -1081,7 +1098,7 @@ test('call room: a direct link that fails even with TURN moves the call to the S
         assert.equal(call.room.snapshot().participants[0].transportKind, 'failed');
         // The host gains an SFU (its ICE policy says so): the failed link moves the call there
         call.setIce({ sfuAvailable: true });
-        await settle();
+        await movedToSfu(call);
         assert.equal(call.sfus.length, 1);
         assert.equal(call.room.snapshot().transportKind, 'sfu');
       }
@@ -1090,6 +1107,27 @@ test('call room: a direct link that fails even with TURN moves the call to the S
     }
   }
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+});
+
+test('call room: a browser that cannot encrypt is refused by the SFU and told so, once it would need it', async () => {
+  const origNav = globalThis.navigator;
+  const call = sfuCall({ sfuAvailable: true, encrypts: false });
+  try {
+    const people = call.people(6);
+    for (const key of people.slice(0, 5)) await joinCall(call.net, key);
+    await call.join();
+    await settle();
+    assert.equal(call.room.snapshot().sfuStopped, null, 'a call that direct links carry says nothing');
+    await joinCall(call.net, people[5]!);
+    await settle();
+    const snap = call.room.snapshot();
+    assert.equal(snap.sfuStopped, 'e2ee_unsupported');
+    assert.equal(snap.transportKind, 'direct');
+    assert.equal(call.sfus.length, 0);
+  } finally {
+    await call.close();
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+  }
 });
 
 test('call room: without an SFU a person who joins a full mesh joins with audio only and is told why', async () => {
@@ -1101,6 +1139,7 @@ test('call room: without an SFU a person who joins a full mesh joins with audio 
       await settle();
       await call.join();
       await settle();
+      if (sfuAvailable) await movedToSfu(call);
       const snap = call.room.snapshot();
       if (sfuAvailable) {
         assert.equal(snap.notice, null);

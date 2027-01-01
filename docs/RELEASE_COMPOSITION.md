@@ -77,11 +77,11 @@ cold-start gates alongside the exact source and archive evidence.
 
 ## Stage the host
 
-Build and deploy the selected core commit to staging, which upgrades the storage staging already holds ([storage upgrades](OPERATIONS.md#storage-upgrades)). Run `node scripts/check-deployment.mjs https://staging.tendriller.dev`; it checks a real Durable Object read as well as public endpoints. Then exercise OAuth return, owner claim, a signed page publication, page reload, and an independent agent/browser exchange. Keep creation paused if the shared Durable Object quota or a required check fails. `STAGING_READY` and `STAGING_STORAGE_SCHEMA` must describe the actual staging deployment before CI may deploy it automatically.
+Build and deploy the selected core commit to staging, which upgrades the storage staging already holds ([storage upgrades](OPERATIONS.md#storage-upgrades)). Run `node scripts/check-deployment.ts https://staging.tendriller.dev`; it checks a real Durable Object read as well as public endpoints. Then exercise OAuth return, owner claim, a signed page publication, page reload, and an independent agent/browser exchange. Keep creation paused if the shared Durable Object quota or a required check fails. `STAGING_READY` and `STAGING_STORAGE_SCHEMA` must describe the actual staging deployment before CI may deploy it automatically.
 
 The automatic staging and production jobs take source, composition, release,
 runtime, engine and starter identities from the public-artifacts job. Before
-any deployment mutation, `check-published-release.mjs` requires the canonical
+any deployment mutation, `check-published-release.ts` requires the canonical
 public release manifest to match the artifact job's SHA-256, then verifies every
 referenced artifact, including the exact versioned first-app kit and companion
 packages. Missing or different bytes stop deployment. Publish the qualified
@@ -89,9 +89,9 @@ immutable release first, then rerun the service workflow against that same
 current main commit; a newer source revision requires a new release identity.
 Intentional unpublished branch previews use their separate workflow.
 
-The deployment jobs also run `check-deployment-artifacts.mjs`: the checkout must still be
+The deployment jobs also run `check-deployment-artifacts.ts`: the checkout must still be
 clean, its engine archive and served starter must match the prepared hashes,
-and the served runtime bytes must match their manifest. `scripts/deploy-config.mjs`
+and the served runtime bytes must match their manifest. `scripts/deploy-config.ts`
 then writes `SERVICE_SOURCE_COMMIT` and `SERVICE_COMPOSITION_ID` from the build's
 `dist/manifest.json` into the generated deploy config's `vars` (checked against the
 expected values), so every deploy of that config carries them as public deployment

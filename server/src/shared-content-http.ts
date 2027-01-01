@@ -23,6 +23,7 @@ import {
 
 export { encodeSharedFrames } from './shared-content';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
+import { bytesToHex as hex } from '../../contract/codec.ts';
 
 const NODE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 /** Bytes per upload call: the call holds its body and the pack it writes at once. */
@@ -34,7 +35,6 @@ const HEADERS: Record<string, string> = {
 };
 const NO_STORE = { ...HEADERS, 'Cache-Control': 'no-store' };
 
-const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 
 /** Requests per requester (address) and minute, from this host and from other hosts' pages alike. */
 async function limited(req: Request, env: Env): Promise<boolean> {

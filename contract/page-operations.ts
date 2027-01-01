@@ -6,6 +6,7 @@ import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import { Refusal, knownCode } from './error-codes.ts';
 import { readHistoryEvents } from './history-events.ts';
+import { isJsonRecord as isRecord } from './json.ts';
 import { computerRoute, hostedComputerTools, missingFileApproval, validProcessInput, writtenFiles } from './page-computer.ts';
 import { exportQueries } from './page-export.ts';
 import { parsePresenceArgs } from './page-mcp.ts';
@@ -70,7 +71,6 @@ const RESULT_WAIT_MS = 10_000;
 const REQUESTS_KEY = 'mcp/requests';
 const NO_LIMITS = { queries: null, commands: null };
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 function text(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string' || value === '' || value.length > max) throw new Refusal(400, 'invalid_arguments', `${name} is a text of at most ${max} characters.`);
   return value;

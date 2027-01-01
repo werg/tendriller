@@ -22,7 +22,7 @@ separate page for one task.
 
    Pointer lookup precedence is `.tendriller/hub.local.json` →
    `.tendriller/hub.json`, so maintainers of public repos can keep `.tendriller/templates/`,
-   `.tendriller/tools/`, and `.tendriller/hub-actions.mjs` in Git while keeping their Hub pointer
+   `.tendriller/tools/`, and `.tendriller/hub-actions.ts` in Git while keeping their Hub pointer
    strictly local. `tendril hub init` automatically seeds project metadata, configured repos,
    machine telemetry, worktrees, and `.tendriller/tools/*` tools; pass `--link-repos` to also
    write git-excluded `.tendriller/hub.local.json` links in configured sibling repositories.
@@ -80,7 +80,7 @@ runners and custom launch handlers.
   `pageId` committed to public Git. The **Machines** view
   inside the Hub also displays this exact copyable one-liner. Keep an admitted
   administrator online while the second agent joins the page. See
-  [Workspace pairing and grants](tools/CLI.md#create-or-join-a-workspace).
+  [Workspace pairing and grants](tools/CLI.md#join-a-room-or-page-zero-ceremony).
 
 New Hub configs store checkout paths relative to the project root. Update checkout
 paths locally when the second machine uses a different folder layout. In private team
@@ -154,7 +154,7 @@ pills, and clickable deep links). Always link directly to the artifact you are d
 
 Tendriller reserves `#~<branch>` for confidential encrypted UI branches and `#invite=…` for
 invitations. Never write raw `location.hash = '#my-tab'` in apps that support confidential
-branches (dropping `~<branch>` forces `private-app-loader.mjs` to reload back to `main`).
+branches (dropping `~<branch>` forces `private-app-loader.ts` to reload back to `main`).
 
 Instead, import `createPageRouter` from `@tendriller/kit/helpers/router`:
 
@@ -257,9 +257,8 @@ How a Repo Tool integrates end-to-end:
 ```sh
 tendril hub tool new my-tool --title "My tool" --with-reducer # scaffold .tendriller/tools/<id>/ + README.md
 tendril hub tool docs [id]                                    # inspect manifests, declared actions & READMEs
-tendril hub tool apply [id]                                   # pre-flight validate JS/TS & manifest, then sync
 tendril hub tool list                                         # discover .tendriller/tools/*
-tendril hub tool sync [id] [--with-preview]                   # bind reducer, bundle view to CAS, register tool
+tendril hub tool sync [id] [--with-preview]                   # validate JS/TS & manifest, bind reducer, bundle view to CAS, register tool
 tendril hub tool pin copy-editor --handle copy-pilot          # surface a launch button on the agent's Overview card
 tendril hub tool run copy-editor rebuild_preview              # compile live previews into encrypted CAS
 tendril hub tool query copy-editor                            # read tool/<id> state from CLI or agents
@@ -320,7 +319,7 @@ and missing check-ins appear in the same list. A runner records each launch atte
 If the runner is interrupted during a launch, check for an existing session before creating
 another request.
 
-Custom handlers in `.tendriller/hub-actions.mjs` can export
+Custom handlers in `.tendriller/hub-actions.ts` can export
 `actions = { spawn_session, start_review, custom, ... }`. Launch handlers call and await
 `context.launchHarness()` to start the selected harness in the validated checkout. The
 launcher passes the Hub page, handle, channel, and claim to the child for check-in.

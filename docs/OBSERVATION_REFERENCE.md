@@ -46,7 +46,7 @@ await receiver.requestObservation(browserDeviceId, 'location');
 await receiver.done;
 ```
 
-The supplied `observation/native.mjs` CLI can attach to a page's owner inside the running `tendril agent run`; it accepts `--page SLUG`, `--allow BROWSER_DEVICE_ID` and optional `--request simulated` or `--request location`. It detaches on shutdown without claiming to keep the owner process alive.
+The supplied `observation/native.ts` CLI can attach to a page's owner inside the running `tendril agent run`; it accepts `--page SLUG`, `--allow BROWSER_DEVICE_ID` and optional `--request simulated` or `--request location`. It detaches on shutdown without claiming to keep the owner process alive.
 
 A remote request only displays a card and expires after 30 seconds. The person can decline, or press the clearly labelled Start simulator sharing or Start location sharing button. Each start requires `event.isTrusted`. The location route is inspected with `tendril.capabilities(['location'])`, and a pending resource is registered before geolocation acquisition. Visible Stop, page hiding, view teardown, session shutdown, disconnection and global Stop sensors end the run. Reconnection does not restart capture. Late callbacks check the registration's aborted signal; late acknowledgements cannot replace a stopped review candidate.
 
@@ -62,7 +62,7 @@ Coordinates use decimal degrees, accuracy uses metres, and `sampledAtMs` records
 
 ## Explicit review and durable retention
 
-`observation/domain.mjs` declares `retainObservation` and `observations`. Use that definition when creating a new example application, or deliberately incorporate its bounded command schema into a new version of your own definition. Publishing a page alone does not change an existing application's authenticated definition.
+`observation/domain.ts` declares `retainObservation` and `observations`. Use that definition when creating a new example application, or deliberately incorporate its bounded command schema into a new version of your own definition. Publishing a page alone does not change an existing application's authenticated definition.
 
 Live samples and acknowledgements never execute commands. Retain reviewed observation requires another trusted click and human text. It freezes the exact displayed sample and text, stores them with an operation ID before dispatch, then calls the declared command. The record preserves source, stream/request correlation, measurement time, coordinates and accuracy. Retaining a past observation is distinct from claiming it is still fresh; deterministic replay does not consult the current wall clock or certify physical truth.
 
@@ -70,6 +70,6 @@ Uncertain dispatch keeps the original input and operation ID. Reopening the view
 
 ## Audio in the lean starter
 
-`media/inference-protocol.mjs` exports `AUDIO_TYPES` and `MEDIA_TYPES` alongside the unchanged `IMAGE_TYPES`. The transport accepts bounded `audio/webm`, `audio/mp4`, `audio/ogg` and `audio/wav` clips. Browser codec parameters such as `audio/webm;codecs=opus` are normalized to a bare allowed content MIME type before staging; the digest covers the exact clip bytes. The existing 8 MiB evidence limit and request deadlines apply. Acquisition code must additionally bound recording duration and stop microphone tracks.
+`media/inference-protocol.ts` exports `AUDIO_TYPES` and `MEDIA_TYPES` alongside the unchanged `IMAGE_TYPES`. The transport accepts bounded `audio/webm`, `audio/mp4`, `audio/ogg` and `audio/wav` clips. Browser codec parameters such as `audio/webm;codecs=opus` are normalized to a bare allowed content MIME type before staging; the digest covers the exact clip bytes. The existing 8 MiB evidence limit and request deadlines apply. Acquisition code must additionally bound recording duration and stop microphone tracks.
 
-The bundled `provider-openai.mjs` remains image-only and rejects audio before making an HTTP request. Select an explicitly audio-capable provider for clips. The shipped media panel remains a photo/dictation reference, probes only camera and microphone, and keeps file and typed input available when sensor routes are missing or denied. Specialized controllers remain optional examples and cookbooks.
+The bundled `provider-openai.ts` remains image-only and rejects audio before making an HTTP request. Select an explicitly audio-capable provider for clips. The shipped media panel remains a photo/dictation reference, probes only camera and microphone, and keeps file and typed input available when sensor routes are missing or denied. Specialized controllers remain optional examples and cookbooks.

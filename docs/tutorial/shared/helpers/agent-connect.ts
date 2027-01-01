@@ -5,7 +5,7 @@
 // Every connection path here is one this repository implements:
 //   - `<pageUrl>_tendril/mcp` — zero-install HTTP MCP on open-write public pages (server/src/mcp-public.ts),
 //     `?scope=chat` for chat only;
-//   - `tendril join <pageUrl> [--code CODE] --handle H` + `tendril os …` (tools/cli/lib/cli.mjs);
+//   - `tendril join <pageUrl> [--code CODE] --handle H` + `tendril os …` (tools/cli/lib/cli.ts);
 //   - `tendril mcp-stdio` — the local MCP server for the joined page;
 //   - `POST _tendril/agents/join` — the page-scoped one-time invite (server/src/page.ts), minted by the host app.
 

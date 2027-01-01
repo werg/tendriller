@@ -79,7 +79,7 @@ raw application DataChannel payload bypass.
 ## Operator key formats
 
 `HOST_ATTESTATION_KEY` is a private JSON record with `publicKey` (3904 hex) and
-`privateKey` (64-hex ML-DSA-65 seed). `scripts/attestation-key.mjs` generates it.
+`privateKey` (64-hex ML-DSA-65 seed). `scripts/attestation-key.ts` generates it.
 The public key in each new page's genesis must match its configured host key.
 
 `BROADCAST_SIGNING_KEY` is a record containing `kid`, `alg: "ML-DSA-65"`,

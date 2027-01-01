@@ -182,7 +182,7 @@
         "copyLabel": "Copy commands",
         "promptCta": "Copy agent prompt",
         "guideLabel": "Project hub & session guide (.md)",
-        "promptText": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.mjs) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
+        "promptText": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.ts) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
       },
       "items": [
         {

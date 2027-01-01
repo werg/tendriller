@@ -11,6 +11,7 @@ import { normalizeSelector } from '@tendriller/core/log-groups';
 import { refusalReport } from '@tendriller/core/refused-writes';
 import type { AttachedSession } from './agent.ts';
 import type { Flags as CommandOptions } from './args.ts';
+import { sqlStatements } from './sql-statements.ts';
 
 export interface KeyGroup {
   id?: string;
@@ -178,17 +179,7 @@ export async function withRefused(session: AttachedSession, result: object | nul
   return refusedWrites.length ? { ...result, refusedWrites } : result;
 }
 
-/** The log's roles, from the words the CLI takes. */
-const ROLE: Record<string, 'admin' | 'writer' | 'reader' | undefined> = {
-  administrator: 'admin',
-  admin: 'admin',
-  writer: 'writer',
-  reader: 'reader',
-};
-
-const roleOf = (member: { role?: string; administrator?: boolean; writer?: boolean }): 'admin' | 'writer' | 'reader' =>
-  ROLE[member.role ?? ''] ?? (member.administrator ? 'admin' : member.writer === false ? 'reader' : 'writer');
-
+/** A role of the log. A mistyped one is refused: it must not let somebody in with another. */
 /** A write's options on the log: its stable id and, optionally, its author time. */
 const writeOptions = identity;
 
@@ -299,7 +290,7 @@ export async function runSessionCommand(
     }
     if (sub === 'migrate-file') {
       const filePath = required(args[1], 'a .sql migration file path');
-      const statements = readFileSync(filePath, 'utf8').split(/;\s*(?:\r?\n|$)/).map(s => s.trim()).filter(Boolean);
+      const statements = sqlStatements(readFileSync(filePath, 'utf8'));
       if (!statements.length) throw Error(`Migration file ${filePath} contains no SQL statements`);
       const policies = options.policies ? jsonInput(readFileSync(options.policies, 'utf8'), 'RLS policies JSON file') : undefined;
       return observe(await topicCommand(session, topic, 'migrate', { statements, ...(policies ? { policies } : {}) }, options), options, signal);
@@ -369,47 +360,12 @@ export async function runSessionCommand(
     throw Error('Use reducers inspect, or reducers publish <specifier> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]');
   }
   if (command === 'admission') {
-    const sub = args[0] ?? 'members';
-    if (sub === 'members' || sub === 'status') {
-      const [members, invites] = await Promise.all([session.members(), session.can?.('admit') ? session.invites() : []]);
-      const { principalIdOf } = await import('@tendriller/core/principal');
-      const selfId = session.identity.principalId ?? session.identity.id ?? principalIdOf(session.identity.publicKey);
-      return { members, invites, self: session.identity.publicKey, ...(selfId ? { selfId } : {}) };
-    }
-    if (sub === 'set-member') {
-      const member = jsonInput(args[1], 'admission set-member JSON ({ publicKey, role: admin|writer|reader })');
-      await session.admitMember({
-        principalHex: required(member.publicKey ?? member.principalHex, 'publicKey inside the member JSON'),
-        role: roleOf(member),
-        ...(member.accountId ? { accountId: member.accountId } : {}),
-      });
-      return { admitted: member.publicKey ?? member.principalHex, role: roleOf(member) };
-    }
-    if (sub === 'remove-member') {
-      const publicKey = required(args[1], 'a member principal id (64-hex) or 3904-hex publicKey');
-      // Removing a member rotates the page key: it cannot read later writes
-      await session.removeDevice(publicKey);
-      return { removed: publicKey };
-    }
-    // This member's display name for the others (`members()` lists it); without a name, clears it
+    const sub = args[0];
+    // This member's display name for the others (`page devices` lists it); without a name, clears it
     if (sub === 'name') {
       const name = args.slice(1).join(' ').trim();
       await session.setDisplayName(name || null);
       return { displayName: name || null };
-    }
-    if (sub === 'invite') {
-      const payload = args[1] ? jsonInput(args[1], 'invite JSON ({ role?, maxUses?, expiresInMs? })') : {};
-      const invite = await session.createInvite({
-        role: ROLE[payload.role ?? 'writer'] ?? 'writer',
-        ...(payload.maxUses ? { maxUses: payload.maxUses } : {}),
-        expiresAtMs: Date.now() + (payload.expiresInMs ?? 7 * 86_400_000),
-      });
-      return { ...invite, fragment: `invite=${invite.token}` };
-    }
-    if (sub === 'revoke-invite') {
-      const inviteId = required(args[1], 'an invite id');
-      await session.revokeInvite(inviteId.trim().startsWith('{') ? jsonInput(inviteId).inviteId : inviteId);
-      return { revoked: true };
     }
     // Recovery with trusted contacts (session/log-recovery.mjs, the page owner's `recovery.*`)
     if (sub === 'recovery-status') return ownerCall(session, 'recovery.status');
@@ -421,7 +377,7 @@ export async function runSessionCommand(
     if (sub === 'recovery-approve') return ownerCall(session, 'recovery.approve', required(args[1], 'the requesting device\'s 64-hex principal id or 3904-hex publicKey (recovery-status lists it)'));
     if (sub === 'recovery-cancel') return ownerCall(session, 'recovery.cancel', args[1]);
     if (sub === 'recovery-complete') return ownerCall(session, 'recovery.complete');
-    throw Error('Use admission members|name|set-member|remove-member|invite|revoke-invite|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete');
+    throw Error('Use admission name|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete. Members and invites are tendril page devices|approve|remove-device|invite|revoke-invite.');
   }
   if (command === 'groups') {
     const sub = args[0] ?? 'list';
@@ -437,7 +393,7 @@ export async function runSessionCommand(
     if (sub === 'add-member' || sub === 'remove-member') {
       // One member selector (owner, agents, role:X, account:<id>, pk:<principal id>) more or less in the group's grants
       const g = await find(required(args[1], 'a group label or id'));
-      if (g.id === 'default') throw Error('The page\'s own group is every member\'s; change membership with admission set-member|remove-member.');
+      if (g.id === 'default') throw Error('The page\'s own group is every member\'s; change membership with tendril page approve|remove-device.');
       const selector = normalizeSelector(required(args[2], 'a member: owner, agents, role:admin|writer|reader, account:<id> or pk:<principal id>'));
       await ownerCall(session, 'groups.member', g.group, selector, { remove: sub === 'remove-member' });
       return find(g.group);
@@ -543,15 +499,23 @@ async function* initialAndChanges(session: AttachedSession, signal: AbortSignal 
 
 /**
  * What `read` finds first: it is asked once subscribed and again after each change, so a change that
- * arrives while it reads is not missed. Null when `signal` ends the waiting.
+ * arrives while it reads is not missed, and after `rescanMs` without one. Null when `signal` ends the waiting.
  */
-export async function firstFound<T>(session: AttachedSession, read: () => Promise<T | null>, signal: AbortSignal): Promise<T | null> {
-  for await (const _ of initialAndChanges(session, signal)) {
-    const found = await read();
-    if (found !== null) return found;
+export async function firstFound<T>(session: AttachedSession, read: () => Promise<T | null>, signal: AbortSignal, { rescanMs }: { rescanMs?: number } = {}): Promise<T | null> {
+  for (;;) {
+    const rescan = rescanMs === undefined ? null : AbortSignal.timeout(rescanMs);
+    try {
+      for await (const _ of initialAndChanges(session, rescan ? AbortSignal.any([signal, rescan]) : signal)) {
+        const found = await read();
+        if (found !== null) return found;
+      }
+    } catch (error) {
+      // Some sessions end an aborted subscription with its reason
+      if (signal.aborted || !rescan?.aborted) throw error;
+    }
+    session.signal?.throwIfAborted();
+    if (signal.aborted || !rescan?.aborted) return null;
   }
-  session.signal?.throwIfAborted();
-  return null;
 }
 
 /**

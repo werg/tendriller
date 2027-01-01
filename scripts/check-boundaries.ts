@@ -87,6 +87,7 @@ const hostedMcpImports = new Set([
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
   'server/src/mcp-stateless.ts',
+  'server/src/mcp-calls.ts',
   'server/src/hosted-page-log.ts',
   'server/src/shell/lane.ts', 'server/src/shell/page-publish.ts', 'server/src/shell/run.ts', 'server/src/shell/runner.ts', 'server/src/shell/shell-programs.d.ts',
   'server/src/log-definition.ts',

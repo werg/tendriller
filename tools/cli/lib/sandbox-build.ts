@@ -322,7 +322,6 @@ export async function buildPublicSnapshot({
   const configuration = (prepared ?? await pageConfiguration(context, {
     configuration: {
       ...(manifest.starter ? { starter: manifest.starter } : {}),
-      ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
       ...(effectiveWorker ? { worker: effectiveWorker } : {}),
     },
   })) as object;

@@ -1,7 +1,7 @@
 // @tendriller/kit: what every page needs before anything shows. Everything else is imported from its
 // own file ('@tendriller/kit/helpers/*', '/ui/*', '/media/*'), so a page loads only what it uses: a
 // browser loads all of this file's modules whichever names are imported. `KIT_MAIN_NAMES`
-// (contract/sdk-importmap.mjs) lists the names, `npm run bench:gate` limits its size.
+// (contract/sdk-importmap.ts) lists the names, `npm run bench:gate` limits its size.
 export { pageElement, untilLocalOpen } from './helpers/page-element.ts';
 export { openPageStorage } from './helpers/page-storage.ts';
 export { loadPublicConfiguration } from './helpers/boot-fetch.ts';

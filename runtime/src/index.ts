@@ -12,6 +12,7 @@ const PRESTART_ENABLED = true;
 function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
   let started = false;
   let engaged = false;
+  let closed = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let disposeUtility: (() => void) | null = null;
   const onInteract = (event: Event) => {
@@ -34,13 +35,13 @@ function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
     }
     void importRuntimeAsset<{ mountUtility?: (runtime: RuntimeApi, options?: { engaged?: boolean }) => () => void }>(config, "utility.mjs")
       .then(mod => {
-        if (typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api, { engaged });
+        if (!closed && typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api, { engaged });
       })
       // The page works without its menu, but nobody should have to guess why there is none
       .catch(error => console.warn("Tendriller: the page menu did not load", error));
   };
   api.local.onClose(() => {
-    started = true;
+    started = closed = true;
     detachInteract();
     if (fallbackTimer !== null) {
       clearTimeout(fallbackTimer);

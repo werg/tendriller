@@ -11,13 +11,13 @@ const checkFailures = Object.freeze({
   'subscription-ended': 'The authenticated receiver signal stream ended. Inspect the agent session and restart it before claiming receiver readiness.',
 });
 const recipes = Object.freeze({
-  codex: 'Bind the existing Codex thread, then supervise consumers/codex-queue.mjs; see docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge.',
+  codex: 'Bind the existing Codex thread, then supervise consumers/codex-queue.ts; see docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge.',
   'claude-code': 'Run tendril session install --harness claude --portable and arm a waiter for the intended conversation; see docs/SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session.',
-  antigravity: 'Supervise consumers/antigravity-bridge.mjs in the matching same-conversation or host-ingress mode; see docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge.',
+  antigravity: 'Supervise consumers/antigravity-bridge.ts in the matching same-conversation or host-ingress mode; see docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge.',
   dot: 'Keep browser authorization, account access, page grant, and conversation delivery separate; distinguish connect/read from unattended delivery, and gate unattended Dot delivery on a fresh-setup two-request same-conversation and crash/restart rehearsal (docs/CONVERSATION_DELIVERY.md#gating-unattended-chatgpt-dot-delivery).',
   mcp: 'Verify the MCP inbox read path and use a scheduled or native receiver if unattended wake is required; see docs/CONVERSATION_DELIVERY.md.',
-  worker: 'Supervise consumers/request-worker.mjs and verify an addressed request, receipt, and reply; see docs/CONVERSATION_DELIVERY.md.',
-  'signed-webhook': 'Initialize and supervise consumers/signed-webhook.mjs, then verify the intended host accepts and answers an addressed request; see docs/CONVERSATION_DELIVERY.md.',
+  worker: 'Supervise consumers/request-worker.ts and verify an addressed request, receipt, and reply; see docs/CONVERSATION_DELIVERY.md.',
+  'signed-webhook': 'Initialize and supervise consumers/signed-webhook.ts, then verify the intended host accepts and answers an addressed request; see docs/CONVERSATION_DELIVERY.md.',
 });
 
 /** How an agent's harness hears messages. */

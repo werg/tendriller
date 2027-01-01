@@ -127,7 +127,7 @@ export function ownDisplayName(app: NamedSession): string | null {
 
 /**
  * Put the page's chosen name on the log for a member device, best effort and once per change: a
- * target this device already put (or tried to) is not put again, so a name changed elsewhere (the
+ * target this device already put (or the log refused) is not put again, so a name changed elsewhere (the
  * CLI, another page setting) stands until the choice changes. Nothing is put before a choice or a
  * confirmed account name exists.
  */
@@ -142,13 +142,16 @@ export async function syncPageName(
   const last = await store?.get(key).then(b => (b ? (JSON.parse(textDecoder.decode(b)) as { name?: string | null }) : null)).catch(() => null);
   const current = ownDisplayName(app);
   if (current === name || (!force && last?.name === name)) return { changed: false };
-  await store?.put(key, textEncoder.encode(JSON.stringify({ name }))).catch(() => {});
+  const settled = (): Promise<unknown> | undefined => store?.put(key, textEncoder.encode(JSON.stringify({ name }))).catch(() => {});
   try {
     await app.setDisplayName(name);
+    await settled();
     return { changed: true };
   } catch (error) {
-    const caught = error as Caught;
-    return { changed: false, error: String(caught?.code ?? caught?.message ?? error).split(':')[0] };
+    const caught = error as Caught, code = String(caught?.code ?? caught?.message ?? error).split(':')[0];
+    // The log's own answer stands; what never reached it is tried again at the next opening
+    if (code?.startsWith('AUTHORITY_')) await settled();
+    return { changed: false, error: code };
   }
 }
 

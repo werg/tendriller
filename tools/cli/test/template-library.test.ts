@@ -24,7 +24,7 @@ import {
 } from '../lib/template-library.ts';
 import type { WorkspaceHomes } from '../lib/home.ts';
 import type { Workspace } from '../lib/workspace.ts';
-import { loadTemplate } from '../lib/page-publish.ts';
+import { loadTemplate } from '../lib/template-registry.ts';
 import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 

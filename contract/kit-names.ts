@@ -99,7 +99,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/media/inference-service': 'servePeerInference',
   '@tendriller/kit/media/native-audio': 'createRtpAudioPublisher createRtpAudioReceiver encodeWavPcm16 floatToInt16 loadWasmOpusDecoder resampleInt16',
   '@tendriller/kit/media/panel': 'mountReviewedMedia',
-  '@tendriller/kit/media/sfu-e2ee': 'ReplayWindow SFU_E2EE_ALGORITHM SFU_E2EE_KEY_DOMAIN createSfuKeyManager decryptSfuFrame deriveSfuEpochMaterial detectVideoCodec encryptSfuFrame escapeAnnexB supportsSfuE2ee unencryptedHeaderLength unescapeAnnexB',
+  '@tendriller/kit/media/sfu-e2ee': 'ReplayWindow SFU_E2EE_ALGORITHM SFU_E2EE_KEY_DOMAIN createSfuKeyManager decryptSfuFrame deriveSfuEpochMaterial detectVideoCodec encryptSfuFrame escapeAnnexB keepSenderEpoch sfuE2eeWorkerUrl supportsSfuE2ee unencryptedHeaderLength unescapeAnnexB',
   '@tendriller/kit/media/sfu-transport': 'SFU_HEARTBEAT_MS createSfuTransport pageSfuApi',
   '@tendriller/kit/media/voice': 'createVoiceController',
   '@tendriller/kit/observation/browser': 'createObservationSource',

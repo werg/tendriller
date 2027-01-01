@@ -589,37 +589,6 @@ export async function buildVfsCasWriteFacts(
 }
 
 /**
- * Back-compat wrapper returning `writeTree` batch descriptors for callers expecting
- * `{ path, treeRef, hashes, fileCount }[]` (prefer `buildVfsCasWriteFacts` for full hybrid planning).
- */
-export async function buildVfsWriteTreeBatches(
-  treeEntries: readonly (VfsWriteEntry | VfsPlacedEntry)[],
-  options: VfsCasWriteOptions = {},
-) {
-  const { facts } = await buildVfsCasWriteFacts(
-    treeEntries.map(t => ('entry' in t ? t.entry : t)),
-    { ...options, maxUpdatesPerFact: 1 },
-  );
-  return facts.map(f => {
-    const u = f.updates[0];
-    if (u?.command === 'writeTree') {
-      return {
-        path: u.input.arguments.path,
-        treeRef: u.input.arguments.tree,
-        hashes: f.hashes,
-        fileCount: f.fileCount,
-      };
-    }
-    return {
-      path: u?.input?.arguments?.path,
-      update: u,
-      hashes: f.hashes,
-      fileCount: f.fileCount,
-    };
-  });
-}
-
-/**
  * Build the `{ putBlob, putList }` adapter of a Chronolog session or ephemeral branch.
  *
  * - Prefers `putBlobDag(session.cas, bytes, visibility)` when `session.cas` is available (~275x

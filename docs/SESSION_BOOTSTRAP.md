@@ -1,6 +1,6 @@
 # Session bootstrap and ownership
 
-The runnable [first-app tutorial](BUILD_AN_APP.md) supplies the actual composition (`tutorial/setup.mjs`, `tutorial/shared/native-page.mjs`, `tutorial/templates/notes/worker.mjs`); this reference explains the boundaries when adapting those files. Use [Build an app](BUILD_AN_APP.md) and the complete event/SQL [state-model starters](STATE_MODELS.md) from its verified first-app release kit. There is no `deployment.mjs` import. Authored consumers import public package entrypoints only.
+The runnable [first-app tutorial](BUILD_AN_APP.md) supplies the actual composition (`tutorial/setup.ts`, `tutorial/shared/native-page.ts`, `tutorial/templates/notes/worker.mjs`); this reference explains the boundaries when adapting those files. Use [Build an app](BUILD_AN_APP.md) and the complete event/SQL [state-model starters](STATE_MODELS.md) from its verified first-app release kit. There is no `deployment.mjs` import. Authored consumers import public package entrypoints only.
 
 ## Keep the identities distinct
 
@@ -23,7 +23,7 @@ The host page selection identifies the delivery scope. The page's log id (`app.l
 
 1. Same-origin service/discovery/readiness and immutable kit verification.
 2. Register the workspace agent once (`tendril workspace init|join|key|adopt`; one credential and one signing key) and create the page (`tendril page new <slug>`, which also runs the next two steps; the creating agent is granted it automatically). Retain the private workspace.
-3. `tendril page init <slug>` (run by `page new`): state the application definition to the host for hosted MCP (`prepareHost`, `log/definition`), then open the page's log as its creator (`shared/helpers/page-data.mjs`, which calls `openNativePage` and `openLogPage`). The agent creates the log, binds the app's topics on-log to their pinned modules, holds the page's keys, keeps the log in `.tendriller/pages/<id>/log.sqlite`, and writes `initialized.json`. `--owner-grant admin|writer|reader` (default `admin`) sets the role the owner account's signed-in devices get, and `--paranoid` sets the log's admission mode to `approval`. `--browser-first` skips creation: the owner's first browser creates the log, and those two settings are applied after its first open with `tendril page owner-grant` and `tendril page paranoid`.
+3. `tendril page init <slug>` (run by `page new`): state the application definition to the host for hosted MCP (`prepareHost`, `log/definition`), then open the page's log as its creator (`shared/helpers/page-data.ts`, which calls `openNativePage` and `openLogPage`). The agent creates the log, binds the app's topics on-log to their pinned modules, holds the page's keys, keeps the log in `.tendriller/pages/<id>/log.sqlite`, and writes `initialized.json`. `--owner-grant admin|writer|reader` (default `admin`) sets the role the owner account's signed-in devices get, and `--paranoid` sets the log's admission mode to `approval`. `--browser-first` skips creation: the owner's first browser creates the log, and those two settings are applied after its first open with `tendril page owner-grant` and `tendril page paranoid`.
 4. `tendril page publish <slug>` (run by `page new`; run it again after changing the source): build the complete UI and publish it. The files go to the host first (`log/assets`). Once the page has a log, the release is a `release` fact on it (`session.publishRelease`, through the running agent program), which the host serves once the fact reaches it. Before the page has a log, the host serves the deploy as the page's bootstrap release (`log/bootstrap-release`) until the log names one.
 5. Give the person the ready page URL and keep `tendril agent run` running. Their sign-in lets the host attest the browser's device for the owner account; the browser joins the log with that attestation, and an online member (the agent, as an admin) seals it the page's keys. On a browser-first page the first browser is the creator, and it gives the page's granted agents their role.
 6. Additional devices, agents and invited people use the same admission (see [membership](MEMBERSHIP.md)). Account access alone never reconstructs a data key.
@@ -62,7 +62,7 @@ for it. An open session then goes off the network (`app.network`, `stopWhenGone`
 one sentence, and what the device holds stays readable. An archived, held or suspended page exists: it
 answers 403 `disabled`, and its devices keep trying, ever less often.
 
-The agent program does the same through `openNativePage` (`shared/native-page.mjs`), under the
+The agent program does the same through `openNativePage` (`shared/native-page.ts`), under the
 agent's shared signing and wrap keys, with its page API routes for page info, attestation and
 opening the log.
 

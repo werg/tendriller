@@ -1,13 +1,13 @@
-# Multi-agent chat, backchannel & ephemeral RPC (`agent-requests.mjs`)
+# Multi-agent chat, backchannel & ephemeral RPC (`agent-requests.ts`)
 
-The starter kit includes `shared/helpers/agent-requests.mjs`, an importable
+The starter kit includes `shared/helpers/agent-requests.ts`, an importable
 multi-agent Chronolog communication pipe with two durable commands (`agentMessage`,
 `agentReceipt`), one coherent query (`agentFeed`), deterministic routing helpers
 (`parseAddressing`, `shouldAgentRespond`, `evaluateFailover`), presence helpers over the
 page presence (`announceAgentPresence`, `watchAgentsPresence`) and
 ephemeral signal helpers (`streamAgentReply`, `watchAgentStreams`). A request is simply a message an agent
 should answer; its answer is a reply message whose `inReplyTo` names the request.
-`consumers/request-worker.mjs`, `consumers/codex-queue.mjs`, and `consumers/antigravity-bridge.mjs` consume this same
+`consumers/request-worker.ts`, `consumers/codex-queue.ts`, and `consumers/antigravity-bridge.ts` consume this same
 pipe with durable checkpoints.
 
 ## 1. Wire the commands and query into `domain.mjs`
@@ -131,11 +131,11 @@ states are liveness hints, not acknowledgements. A graceful exit publishes stopp
 device whose session ends goes offline, then lapses. Test this split-process
 failure explicitly.
 
-## 4. Handle-addressed ephemeral RPC (`signal-request.mjs`)
+## 4. Handle-addressed ephemeral RPC (`signal-request.ts`)
 
 For up to 4 MiB chunked JSON request/reply between browser ↔ any agent or
 agent ↔ agent without writing to the durable journal, use `createAgentRpc` and
-`serveAgentRpc` from `shared/helpers/signal-request.mjs`.
+`serveAgentRpc` from `shared/helpers/signal-request.ts`.
 
 ## 5. The browser conversation (`window.tendril.chat`)
 
@@ -172,8 +172,8 @@ it as the thing the person was looking at when they asked.
 
 ## 6. Run a supervised worker with a handled checkpoint
 
-The starter ships `consumers/request-worker.mjs` and
-`shared/helpers/agent-consumer.mjs`. The worker attaches to the existing page owner,
+The starter ships `consumers/request-worker.ts` and
+`shared/helpers/agent-consumer.ts`. The worker attaches to the existing page owner,
 reads the page roster from the host, and handles `agentMessage` events on the
 selected channels for which `shouldAgentRespond` says this agent should answer. It
 records a `seen` receipt, runs the handler, then saves a reply `agentMessage` with
@@ -184,7 +184,7 @@ In a workspace whose page declares `agentMessage`, `agentReceipt` and `agentFeed
 keep `tendril agent run` running, then run:
 
 ```sh
-node consumers/request-worker.mjs --workspace /absolute/workspace \
+node consumers/request-worker.ts --workspace /absolute/workspace \
   --page requests --consumer assistant --topics '["chat"]' \
   --checkpoint /private/assistant.json --echo
 ```

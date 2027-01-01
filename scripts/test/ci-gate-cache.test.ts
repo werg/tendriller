@@ -1,90 +1,85 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkVerdict, hashGateInputs, writeVerdict } from '../ci-gate-cache.ts';
+import { checkVerdict, GATES, hashGateInputs, writeVerdict } from '../ci-gate-cache.ts';
 import { ownedTempDir } from '../lib/owned-temp-dir.ts';
 
-function scaffold(dir: string): void {
-  for (const rel of [
-    'package.json',
-    'package-lock.json',
-    'tsconfig.json',
-    'contract/a.ts',
-    'sdk/a.ts',
-    'kit/a.ts',
-    'server/src/index.ts',
-    'tools/cli/index.ts',
-    'docs/tutorial/shared/a.ts',
-    'docs/tutorial/templates/desktop/page.ts',
-    'scripts/review/access.ts',
-    'scripts/bench/gate.ts',
-    'scripts/test-browser.ts',
-    'scripts/test-sea.ts',
-    'scripts/ci-gate-cache.ts',
-    '.github/workflows/service.yml',
-  ]) {
-    const full = join(dir, rel);
-    mkdirSync(join(full, '..'), { recursive: true });
-    writeFileSync(full, `// ${rel}\n`);
-  }
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+
+function write(dir: string, rel: string, text = `// ${rel}\n`): void {
+  const full = join(dir, rel);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, text);
 }
 
-test('ci-gate-cache: unrelated edits (scripts/review) keep browser/sea/self-host keys stable', () => {
-  const dir = ownedTempDir('tendriller-ci-gate-cache-');
-  try {
-    scaffold(dir);
-    const before = {
-      sea: hashGateInputs('sea', { base: dir, extra: { node: '24' } }).digest,
-      selfHost: hashGateInputs('self-host', { base: dir }).digest,
-      browser1: hashGateInputs('browser-1', { base: dir, extra: { playwright: 'v1.65.0' } }).digest,
-      perf: hashGateInputs('performance', { base: dir }).digest,
-    };
+function scaffold(dir: string): void {
+  git(dir, 'init', '--quiet');
+  for (const rel of [
+    'package.json',
+    'session/a.ts',
+    'runtime/src/a.ts',
+    'server/src/index.ts',
+    'tools/cli/index.ts',
+    'scripts/review/access.ts',
+    'scripts/bench/gate.ts',
+    '.github/workflows/service.yml',
+  ]) write(dir, rel);
+  git(dir, 'add', '--all');
+}
 
-    // Editing review qualification script must not invalidate pre-staging gates
-    writeFileSync(join(dir, 'scripts/review/access.ts'), '// updated review script\n');
-    assert.equal(hashGateInputs('sea', { base: dir, extra: { node: '24' } }).digest, before.sea);
-    assert.equal(hashGateInputs('self-host', { base: dir }).digest, before.selfHost);
-    assert.equal(hashGateInputs('browser-1', { base: dir, extra: { playwright: 'v1.65.0' } }).digest, before.browser1);
-    assert.equal(hashGateInputs('performance', { base: dir }).digest, before.perf);
+const digests = (dir: string) => Object.fromEntries(Object.keys(GATES).map(gate => [gate, hashGateInputs(gate, { base: dir }).digest]));
+const changed = (before: Record<string, string>, after: Record<string, string>) => Object.keys(before).filter(gate => before[gate] !== after[gate]).sort();
 
-    // Editing server code invalidates self-host and browser-1, but NOT sea
-    writeFileSync(join(dir, 'server/src/index.ts'), '// changed server\n');
-    assert.equal(hashGateInputs('sea', { base: dir, extra: { node: '24' } }).digest, before.sea);
-    assert.notEqual(hashGateInputs('self-host', { base: dir }).digest, before.selfHost);
-    assert.notEqual(hashGateInputs('browser-1', { base: dir, extra: { playwright: 'v1.65.0' } }).digest, before.browser1);
+function withScaffold(run: (dir: string) => void): void {
+  const dir = ownedTempDir('tendriller-ci-gate-');
+  try { scaffold(dir); run(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
-    // Editing extra pin (e.g. Playwright image) invalidates browser-1
-    const afterServer = hashGateInputs('browser-1', { base: dir, extra: { playwright: 'v1.65.0' } }).digest;
-    assert.notEqual(hashGateInputs('browser-1', { base: dir, extra: { playwright: 'v1.66.0' } }).digest, afterServer);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test('ci-gate-cache: every tracked file is an input unless a gate excludes it by name', () => withScaffold(dir => {
+  const every = Object.keys(GATES).sort();
+  const edit = (rel: string): string[] => {
+    const before = digests(dir);
+    write(dir, rel, `// edited ${Math.random()}\n`);
+    return changed(before, digests(dir));
+  };
+  for (const rel of ['session/a.ts', 'runtime/src/a.ts', 'tools/cli/index.ts', '.github/workflows/service.yml', 'package.json']) {
+    assert.deepEqual(edit(rel), every, rel);
   }
-});
+  assert.deepEqual(edit('scripts/review/access.ts'), []);
+  assert.deepEqual(edit('scripts/bench/gate.ts'), ['performance']);
+  assert.deepEqual(edit('server/src/index.ts'), every.filter(gate => gate !== 'sea'));
 
-test('ci-gate-cache: verdict round-trip honors digest, expiry, and full-run bypass', () => {
-  const dir = ownedTempDir('tendriller-ci-gate-verdict-');
-  try {
-    scaffold(dir);
-    const verdictPath = join(dir, 'verdict.json');
-    const t0 = new Date('2026-12-30T12:00:00Z');
-    assert.equal(checkVerdict('sea', verdictPath, { base: dir, full: false, nowMs: t0.getTime() }).hit, false);
+  // A directory nobody listed is an input as soon as it is tracked.
+  const before = digests(dir);
+  write(dir, 'newpackage/a.ts');
+  git(dir, 'add', '--all');
+  assert.deepEqual(changed(before, digests(dir)), every);
+}));
 
-    writeVerdict('sea', verdictPath, { base: dir, commit: 'abcdef1234567890', now: t0 });
-    const hit = checkVerdict('sea', verdictPath, { base: dir, full: false, nowMs: t0.getTime() + 60_000 });
-    assert.equal(hit.hit, true);
-    assert.match(hit.reason, /abcdef123456/);
+test('ci-gate-cache: what a job builds or fetches does not change the digest it checked', () => withScaffold(dir => {
+  const before = digests(dir);
+  for (const rel of ['server/src/runtime-release.json', 'test/artifacts/external/os.tgz', 'dist/manifest.json']) write(dir, rel);
+  assert.deepEqual(changed(before, digests(dir)), []);
+}));
 
-    // Full run always misses
-    assert.equal(checkVerdict('sea', verdictPath, { base: dir, full: true, nowMs: t0.getTime() + 60_000 }).hit, false);
+test('ci-gate-cache: verdict round-trip honors digest, Node version, expiry and full-run bypass', () => withScaffold(dir => {
+  const verdictPath = join(dir, '.cache/verdict.json');
+  const t0 = new Date('2026-12-30T12:00:00Z');
+  const at = { base: dir, full: false, nowMs: t0.getTime() + 60_000 };
+  assert.equal(checkVerdict('sea', verdictPath, at).hit, false);
 
-    // Older than maxAgeDays misses
-    assert.equal(checkVerdict('sea', verdictPath, { base: dir, full: false, maxAgeDays: 7, nowMs: t0.getTime() + 8 * 86_400_000 }).hit, false);
+  writeVerdict('sea', verdictPath, { base: dir, commit: 'abcdef1234567890', now: t0 });
+  const hit = checkVerdict('sea', verdictPath, at);
+  assert.equal(hit.hit, true);
+  assert.match(hit.reason, /abcdef123456/);
+  assert.equal(checkVerdict('self-host', verdictPath, at).hit, false, 'a verdict stands for its own gate only');
+  assert.notEqual(hashGateInputs('sea', { base: dir, nodeVersion: 'v24.0.0' }).digest, hashGateInputs('sea', { base: dir, nodeVersion: 'v24.0.1' }).digest);
 
-    // Mutating an input misses
-    writeFileSync(join(dir, 'tools/cli/index.ts'), '// changed cli\n');
-    assert.equal(checkVerdict('sea', verdictPath, { base: dir, full: false, nowMs: t0.getTime() + 60_000 }).hit, false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  assert.equal(checkVerdict('sea', verdictPath, { ...at, full: true }).hit, false);
+  assert.equal(checkVerdict('sea', verdictPath, { ...at, maxAgeDays: 7, nowMs: t0.getTime() + 8 * 86_400_000 }).hit, false);
+
+  write(dir, 'tools/cli/index.ts', '// changed cli\n');
+  assert.equal(checkVerdict('sea', verdictPath, at).hit, false);
+}));

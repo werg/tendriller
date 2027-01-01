@@ -10,7 +10,7 @@ Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.
 
 | Layer | Owned by | What travels here | Offline behavior |
 | --- | --- | --- | --- |
-| **Identity & admission** | The page log's membership (`session.members()`) | Who may join: everyone admitted to the page can join its call; the call template mounts the shared devices view (`helpers/devices-view.mjs`) for invites, approvals and removals. Links are made only with current members | A device removed from the page can no longer sign into the call |
+| **Identity & admission** | The page log's membership (`session.members()`) | Who may join: everyone admitted to the page can join its call; the call template mounts the shared devices view (`helpers/devices-view.ts`) for invites, approvals and removals. Links are made only with current members | A device removed from the page can no longer sign into the call |
 | **Durable state** | `session.command` / `session.query` (topic `call`) | Saved meeting notes (`callNoteAdd`), opt-in saved transcript utterances (`callTranscriptAppend`), the `callState` query | Full local read and write offline; syncs when the device reconnects |
 | **Who is in the call** | The page presence's `call` section (`session.presence`, read with `callParticipants`) | `{ id, mode: 'av' \| 'audio' \| 'transcript', muted, camera, screen?, speaking, saving, handle?, sfu? }` per participant; leaving removes the section at once, a closed tab goes offline | Gone while offline; Chronolog republishes it on reconnection |
 | **Live signals** | `session.signals` (signed, TTL-bounded, never stored) | Live captions (`call/transcript.interim` and `.final`), `call/media.resend` | Dropped while offline |
@@ -18,18 +18,22 @@ Start with [Build an app](BUILD_AN_APP.md), [Peer connections](PEER_CONNECTIONS.
 
 ## Mesh first, the SFU past it
 
-The call room (`createMediaRoom` in `shared/media/call-room.mjs`) starts every call as a direct mesh:
+The call room (`createMediaRoom` in `shared/media/call-room.ts`) starts every call as a direct mesh:
 
 - While joined it holds a link to each participant it exchanges media with (`attachment.rtc.connect`,
   dialled with the page's ICE policy: STUN, plus TURN within the owner's plan) and releases it when they
   leave. An agent in `audio` mode gets a link once this person approves its audio. A link that could not be
   made even through TURN is asked for again after `DIRECT_RETRY_MS` (15 s) and shows as `failed`.
 - Past `MESH_VIDEO_SENDERS` (6) people sending video, or once a direct link failed, the call moves to the
-  SFU (`shared/media/sfu-transport.mjs`, Cloudflare Realtime through `/_tendril/peers/sfu/*`) **only if**
+  SFU (`shared/media/sfu-transport.ts`, Cloudflare Realtime through `/_tendril/peers/sfu/*`) **only if**
   the page's ICE policy says `sfuAvailable` (the deployment has `CF_REALTIME_*` and the owner's plan allows
   it). Each participant then publishes its tracks to the SFU and announces its SFU session in its `call`
   section; the others pull them from there. When the owner's SFU allowance runs out, the call goes back
   to the mesh and the room says so (`sfuStopped: 'usage'`).
+- Media through the SFU is always end-to-end encrypted. A browser without encoded transforms is refused
+  there: it keeps its direct links and says so (`sfuStopped: 'e2ee_unsupported'`). Each sender's key goes
+  to the others in the call in `call/sfu.e2ee.key` signals, and changes when somebody leaves
+  (`shared/media/sfu-e2ee.ts`).
 - The host meters the SFU itself: every pulled track costs its bitrate ceiling (audio 128 kbps; video
   1.2, 2.5 or 4.5 Mbps for the plan's 480p, 720p or 1080p cap) while it is pulled, prepaid a minute
   ahead, and the SDP answers it returns cap the publisher's encoder at the same rates. The transport
@@ -51,13 +55,13 @@ participant `transportKind` (`direct`, `sfu`, `connecting` or `failed`).
 | Piece | Browser page | Native agent (`openNativePage`) |
 | --- | --- | --- |
 | Signed rendezvous and in-band renegotiation | The page's Worker, which holds the session and its key (Chronolog's mesh) | The owner process |
-| `RTCPeerConnection`, tracks, `app:*` channels | The tab that opened the Worker (`createWorkerRtcEndpoint` / `tabLogPeers` in `session/browser-rtc.mjs`), because a Worker has neither WebRTC nor the tab's camera ([Multi-tab](MULTI_TAB.md)) | The same process, with `werift` (`nativePeerHandles` in `@tendriller/core/log-peers`) |
+| `RTCPeerConnection`, tracks, `app:*` channels | The tab that opened the Worker (`createWorkerRtcEndpoint` / `tabLogPeers` in `session/browser-rtc.ts`), because a Worker has neither WebRTC nor the tab's camera ([Multi-tab](MULTI_TAB.md)) | The same process, with `werift` (`nativePeerHandles` in `@tendriller/core/log-peers`) |
 | What page code reads | `attachment.rtc`: `peers()`, `getPeer`, `onPeer`, `connect`, `release`, `ice`, `onIce`, `iceConfiguration` | `owner.rtc`: the same |
 
 The rendezvous runs over the log's live signals (topic `rtc`): every signalling message is signed with
 the sending device's ML-DSA-65 key and bound to the log, both devices and fresh nonces, and the signed SDP
 carries the DTLS fingerprints, so the log service can delay a connection but cannot splice itself into
-one. Each `LOG_RTC_*` code has a next action in `session/diagnostic-actions.mjs`. The transport inspector
+one. Each `LOG_RTC_*` code has a next action in `session/diagnostic-actions.ts`. The transport inspector
 and the `tendril agent run` health line report the links ([Transport diagnostics](TRANSPORT_DIAGNOSTICS.md)).
 
 The call agent (`followCall`, `mode: 'audio'`) holds a link to every person in the call the same way;
@@ -76,7 +80,7 @@ tendril agent run
 ### Browser page (`page.mjs`)
 
 The template's `page.mjs` opens the page's owner, installs the session's backend, signals and transport,
-and mounts `mountCallRoom` from `shared/ui/call-room.mjs` (which wraps `createMediaRoom`):
+and mounts `mountCallRoom` from `shared/ui/call-room.ts` (which wraps `createMediaRoom`):
 
 ```js
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
@@ -118,15 +122,15 @@ What `mountCallRoom` + `createMediaRoom` provide out of the box:
 - **Hair-check lobby** with local camera preview before joining; camera/mic acquisition always requires a trusted user gesture.
 - **Responsive desktop & 320px video grid**, mute/unmute, camera toggle, screen share, and active-speaker rings.
 - **Continuous on-device per-person captions** via `createStreamTranscriber` (`@tendriller/runtime/voice`): each participant transcribes their own microphone locally (never pausing the AudioWorklet during inference) and publishes signed `call/transcript.*` signals attributed to their exact signing key, so speaker attribution holds through the log service and no raw audio goes to a third party.
-- **Speakers named by page members**: captions, tiles, notes and the agent's utterances are labelled with the names people chose as members of the page (`session.members()[].displayName`, via `shared/helpers/member-names.mjs`). The call keeps no names of its own: saved utterances and notes carry only their author's key, and the lobby has no name field. A member without a name shows as `Anonymous · <alias>` (the first four hex digits of its key); an agent without one shows as `@handle`.
-- **Opt-in durable transcripts & notes**: toggling **Save transcript** commits utterances with `callTranscriptAppend` (`call-domain.mjs`), and notes with `callNoteAdd`, displaying a persistent **Saving transcript** pill.
+- **Speakers named by page members**: captions, tiles, notes and the agent's utterances are labelled with the names people chose as members of the page (`session.members()[].displayName`, via `shared/helpers/member-names.ts`). The call keeps no names of its own: saved utterances and notes carry only their author's key, and the lobby has no name field. A member without a name shows as `Anonymous · <alias>` (the first four hex digits of its key); an agent without one shows as `@handle`.
+- **Opt-in durable transcripts & notes**: toggling **Save transcript** commits utterances with `callTranscriptAppend` (`call-domain.ts`), and notes with `callNoteAdd`, displaying a persistent **Saving transcript** pill.
 - **Persistent agent disclosure & audio consent**: the header always shows whether each present agent is in **Transcript only** mode or **Listening to audio** (requiring explicit human approval when `agentAudio: 'ask'`).
 - **Live hot-swappable stage & URL-addressable facets (`stage: true`)**: while joined, `mountCallRoom` automatically holds full-page reloads (`tendril.publication.hold()`) and mounts `facets.json` (`facets/stage.mjs`, `facets/notes.mjs`) via `tendril.publication.mountFacets(...)`. When an agent edits only `facets/*.mjs` or `facets.json` and runs `deploy`, the runtime diffs the new atomic publication manifest and hot-swaps the stage live inside its Shadow DOM, keeping media, canvases and audio uninterrupted. Anyone opening `?view=notes` or `?view=stage` sees that exact view over the same page state. A facet receives `{ session, signals, rtc, room, runtime, callId }` as its context.
 
 ### Native agent following the call (`agent.mjs`)
 
 The template's `agent.mjs` opens the page with `openNativePage` and follows the call with `followCall` from
-`shared/media/call-agent.mjs`:
+`shared/media/call-agent.ts`:
 
 ```js
 import { openNativePage } from '@tendriller/kit/native-page';
@@ -151,7 +155,7 @@ const listener = followCall(owner.session, {
   rtc: owner.rtc,           // the agent's direct links (audio mode needs them)
   onAudioTrack(speaker, audio) {
     // audio.rtp: raw Opus RTP frames from werift
-    // audio.pcm({ sampleRate: 16000 }): decoded mono PCM (shared/media/native-audio.mjs)
+    // audio.pcm({ sampleRate: 16000 }): decoded mono PCM (shared/media/native-audio.ts)
     // audio.utterances({ vad: true }): energy/VAD-segmented speech turns for local STT/LLM
   },
 });
@@ -217,7 +221,7 @@ attachment.rtc.onPeer(({ type, peer }) => {
 
 A peer can reconnect over a new link before the old one reports `disconnected`: keep per-peer media state
 with the peer handle it belongs to, and only let that handle's `disconnected` retire it
-(`shared/media/call-room.mjs` does).
+(`shared/media/call-room.ts` does).
 
 An offer the other side never answers leaves the connection in `have-local-offer`. Chronolog's
 renegotiation watchdog handles it: after `RENEGOTIATION_STALL_MS` (10 s) without any progress (no

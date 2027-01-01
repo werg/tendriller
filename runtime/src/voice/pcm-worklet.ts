@@ -73,6 +73,7 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
             endedOffsetMs: segment.endedOffsetMs,
           }, [segment.samples.buffer]);
         }
+        this.port.postMessage({ type: "flushed", sequence: this.sequence });
       }
     };
   }

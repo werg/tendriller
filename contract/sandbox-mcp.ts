@@ -10,6 +10,7 @@ import {
   notebookSandboxOp,
   pageFsOp,
 } from './sandbox-tools.ts';
+import { isJsonRecord as isPlainObject } from './json.ts';
 import { pageEnv } from './page-env.ts';
 import { summarizeStops, withStops } from './page-stops.ts';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.ts';
@@ -143,7 +144,6 @@ const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
 export const DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = Object.freeze(RAW_DEVBOX_MCP_TOOL_SPECS);
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((item): item is string => typeof item === 'string') : []);
-const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** Determine whether a sandbox MCP tool invocation requires `'read'` or `'write'` permission. */
 export function sandboxMcpToolAccess(name: string, params: unknown = {}): 'read' | 'write' {

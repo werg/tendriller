@@ -6,7 +6,7 @@ to without joining (page access `write`). It holds a shared computer: the Wasm O
 image's CPython), a shared drive (`vfs`, `chronolog/vfs`, mounted at `/mnt`), a Git source topic
 (`source/commons`, `chronolog/source`), a process tree (`procs`, `chronolog/proc-tree`), a `wall` and
 the page's one presence (`session.presence`, zero log writes). Chromium end-to-end:
-`scripts/test/browser/commons-template.test.mjs`.
+`scripts/test/browser/commons-template.test.ts`.
 
 ## Principles
 
@@ -23,7 +23,7 @@ the page's one presence (`session.presence`, zero log writes). Chromium end-to-e
   (`applyFrom`). Between facts the machine is only data.
 - **Submitters run and sign their own commands.** The tab that submits a command runs it and signs an
   execution claim. Other devices take claimed results (`derive: 'submitters'` in the template's
-  `tendril.json`, `session/log-page.mjs`: `trust`, any signer, threshold 1). They run the command
+  `tendril.json`, `session/log-page.ts`: `trust`, any signer, threshold 1). They run the command
   themselves when nobody claimed it, or when claims disagree (a dispute). A false claim only stands
   when a submitter lies about their own command. It can't reach further than what they may write
   anyway, because the drive's home rule checks every staged write.
@@ -94,5 +94,5 @@ tree (`procs`):
   shell command's staged writes and the repository's atomically in one fact.
 - `git-remote-chronolog` in the guest image speaks Git's remote-helper protocol over
   `/mnt/chronolog/source/*` (chronolog-os `tests/vm-git-source.test.mjs`).
-- `git-remote-tendril` (`tools/cli/lib/source-git.mjs`) and published branch views
+- `git-remote-tendril` (`tools/cli/lib/source-git.ts`) and published branch views
   (`docs/SELF_HOSTED_SOURCE.md`) cover pushing from outside the browser.

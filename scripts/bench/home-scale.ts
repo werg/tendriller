@@ -169,11 +169,11 @@ async function homePublish(n: number) {
   home.reset();
   page.reset();
   const t1 = performance.now();
-  const moved = await followHomeDelegation(pageApp, home.api);
+  const moved = await followHomeDelegation(pageApp);
   const followMs = performance.now() - t1;
   const follow = { source: structuredClone(home.calls), page: structuredClone(page.calls) };
   home.reset();
-  const current = await followHomeDelegation(pageApp, home.api);
+  const current = await followHomeDelegation(pageApp);
   const idle = structuredClone(home.calls);
   const imported = pageApp.sources().find((s: { name: string }) => s.name === 'home');
   watch.stop();

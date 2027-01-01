@@ -80,30 +80,12 @@ const PUBLICATION_TYPES: Readonly<Record<string, string>> = Object.freeze({
 
 export const publicationMediaType = (path: string): string => PUBLICATION_TYPES[String(path).split('.').at(-1) ?? ''] ?? 'application/octet-stream';
 
-export function decodeBase64Bytes(b64: string): Uint8Array {
-  const fromB64 = (Uint8Array as { fromBase64?: (input: string) => Uint8Array }).fromBase64;
-  if (typeof fromB64 === 'function') return fromB64(b64);
-  if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(b64, 'base64'));
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
+import { base64ToBytes, bytesToBase64, sha256Hex } from './codec.ts';
 import { summarizeStops, withStops } from './page-stops.ts';
 import { kitImportProblem } from './sdk-importmap.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.ts';
-import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.ts';
-export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
-
-export function encodeBase64Bytes(bytes: Uint8Array): string {
-  if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  const toB64 = (bytes as { toBase64?: () => string }).toBase64;
-  if (typeof toB64 === 'function') return toB64.call(bytes);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
+import { buildVfsCasWriteFacts, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.ts';
+export { buildVfsCasWriteFacts, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
 /** A guest path (`/mnt/...`) as the drive's own. */
 export function toVfsPath(osPath: string): string {
@@ -359,7 +341,7 @@ async function stageSourceFiles(
   for (const entry of remainingEntries) {
     const fullVfs = entry.path;
     addParents(fullVfs);
-    const body = entry.bytes !== undefined ? { base64: encodeBase64Bytes(entry.bytes) } : { text: entry.text ?? '' };
+    const body = entry.bytes !== undefined ? { base64: bytesToBase64(entry.bytes) } : { text: entry.text ?? '' };
     const args = { path: fullVfs, ...body, parents: true };
     pending.push({
       bytes: fullVfs.length + (body.base64 ?? body.text ?? '').length + 64,
@@ -413,6 +395,9 @@ function normalizeLintReport(rawLint: unknown): SandboxLintReport | null {
   return { ...lint, builtins, diagnostics };
 }
 
+/** A page's domain module, the first of these that it has. */
+export const DOMAIN_MODULES = ['domain.ts', 'domain.mjs'] as const;
+
 /**
  * The Worker a page with a domain module and no Worker of its own is built with, serving the
  * domain's definition; null when the page needs none. Both builders compile it: without it a
@@ -421,8 +406,8 @@ function normalizeLintReport(rawLint: unknown): SandboxLintReport | null {
  */
 export function generatedPageWorker(has: (path: string) => boolean, worker: unknown): string | null {
   if (typeof worker === 'string' || has('worker.ts') || has('worker.mjs')) return null;
-  const domain = has('domain.ts') ? 'domain.ts' : has('domain.mjs') ? 'domain.mjs' : null;
-  if (domain === null) return null;
+  const domain = DOMAIN_MODULES.find(has);
+  if (domain === undefined) return null;
   const extensions = has('worker-extensions.ts') ? 'worker-extensions.ts' : has('worker-extensions.mjs') ? 'worker-extensions.mjs' : null;
   const options = worker && typeof worker === 'object' && !Array.isArray(worker)
     ? Object.entries(worker).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
@@ -526,14 +511,17 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
       if (isChronologVirtualPath(cleanPageDir)) {
         const probe = await execOsCmd(target, {
           topic: osTopic,
-          cmd: `[ -f ${shellQuote(`${cleanPageDir}/domain.mjs`)} ] && echo yes || true`,
+          cmd: `for f in ${DOMAIN_MODULES.join(' ')}; do if [ -f ${shellQuote(cleanPageDir)}/$f ]; then echo $f; break; fi; done`,
           applyDrive: false,
         });
-        if (String(probe.result?.stdout ?? '').trim() === 'yes') domainOsPath = `${cleanPageDir}/domain.mjs`;
+        const found = DOMAIN_MODULES.find(name => name === String(probe.result?.stdout ?? '').trim());
+        if (found) domainOsPath = `${cleanPageDir}/${found}`;
       } else {
-        const domainVfs = toVfsPath(`${cleanPageDir}/domain.mjs`);
-        const domainStat = (await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null) as DriveStat | null);
-        if (domainStat) domainOsPath = `${cleanPageDir}/domain.mjs`;
+        for (const name of DOMAIN_MODULES) {
+          const path = `${cleanPageDir}/${name}`;
+          const stat = (await target.query(drive, { query: 'stat', arguments: { path: toVfsPath(path) } }).catch(() => null) as DriveStat | null);
+          if (stat) { domainOsPath = path; break; }
+        }
       }
     }
 
@@ -568,7 +556,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
         pageDir,
         preview,
         buildMs: Date.now() - started,
-        lint: lintResult ?? { ok: true, diagnostics: [], skipped: 'no domain.mjs' },
+        lint: lintResult ?? { ok: true, diagnostics: [], skipped: 'no domain module' },
       };
     }
 
@@ -697,7 +685,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
       if (!bytes && written) {
         const ref = written.casRef ?? written.ref;
         if (typeof written.base64 === 'string') {
-          bytes = decodeBase64Bytes(written.base64);
+          bytes = base64ToBytes(written.base64);
         } else if (typeof written.text === 'string') {
           bytes = UTF8_ENCODER.encode(written.text);
         } else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
@@ -919,7 +907,7 @@ export function createIncrementalHmrSession(session: SandboxSession, {
         let bytes: Uint8Array | null = null;
         if (written) {
           const ref = written.casRef ?? written.ref;
-          if (typeof written.base64 === 'string') bytes = decodeBase64Bytes(written.base64);
+          if (typeof written.base64 === 'string') bytes = base64ToBytes(written.base64);
           else if (typeof written.text === 'string') bytes = UTF8_ENCODER.encode(written.text);
           else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref) && readBlob) {
             bytes = await readBlob(ref.slice('cas:sha256-'.length)).catch(() => null);
@@ -978,22 +966,41 @@ function normalizeSafeVfsPath(rawPath: unknown): string {
   return parts.length ? '/' + parts.join('/') : '/';
 }
 
-/** A drive file's stat and text (null when it is no file, or its bytes cannot be read). */
-export async function readVfsTextAndStat(target: SandboxReader, drive: string, vfsPath: string): Promise<{ stat: DriveStat | null; text: string | null }> {
+/** A drive file's stat and bytes (null when it is no file, or its bytes cannot be read). */
+async function readVfsBytesAndStat(target: SandboxReader, drive: string, vfsPath: string): Promise<{ stat: DriveStat | null; bytes: Uint8Array | null }> {
   const st = (await target.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null) as DriveStat | null);
-  if (!st || st.kind !== 'file') return { stat: st, text: null };
+  if (!st || st.kind !== 'file') return { stat: st, bytes: null };
   if (!st.pageRoot && typeof st.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(st.ref) && typeof target.content?.get === 'function') {
     const raw = await target.content.get(st.ref.slice('cas:sha256-'.length));
-    if (raw) return { stat: st, text: UTF8_DECODER.decode(raw) };
+    if (raw) return { stat: st, bytes: raw };
   }
   const chunk = (await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } }).catch(() => null) as DriveChunk | null);
-  if (!chunk) return { stat: st, text: null };
-  if (typeof chunk.base64 === 'string') return { stat: st, text: UTF8_DECODER.decode(decodeBase64Bytes(chunk.base64)) };
+  if (!chunk) return { stat: st, bytes: null };
+  if (typeof chunk.base64 === 'string') return { stat: st, bytes: base64ToBytes(chunk.base64) };
   if (typeof chunk.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(chunk.ref) && typeof target.content?.get === 'function') {
     const raw = await target.content.get(chunk.ref.slice('cas:sha256-'.length));
-    if (raw) return { stat: st, text: UTF8_DECODER.decode(raw) };
+    if (raw) return { stat: st, bytes: raw };
   }
-  return { stat: st, text: null };
+  return { stat: st, bytes: null };
+}
+
+/** A drive file's stat and text (null when it is no file, or its bytes cannot be read). */
+export async function readVfsTextAndStat(target: SandboxReader, drive: string, vfsPath: string): Promise<{ stat: DriveStat | null; text: string | null }> {
+  const { stat, bytes } = await readVfsBytesAndStat(target, drive, vfsPath);
+  return { stat, text: bytes && UTF8_DECODER.decode(bytes) };
+}
+
+/** `before` with `oldText` replaced: once, where it stands once, or with `replaceAll` wherever it stands. */
+function replaceText(before: string, { oldText, newText, replaceAll }: Pick<PageFsOptions, 'oldText' | 'newText' | 'replaceAll'>, path: string): { readonly after: string; readonly count: number } {
+  if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') {
+    throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
+  }
+  const parts = before.split(oldText), count = parts.length - 1;
+  if (count === 0) throw Object.assign(new Error(`Target text not found in ${path}`), { code: 'edit_not_found' });
+  if (count > 1 && !replaceAll) {
+    throw Object.assign(new Error(`Target text appears multiple times in ${path}; include more context or set replaceAll: true`), { code: 'edit_ambiguous' });
+  }
+  return { after: parts.join(newText), count };
 }
 
 /**
@@ -1055,27 +1062,15 @@ export async function editVfsFile(session: SandboxWriter, {
   }
   const vfsPath = normalizeSafeVfsPath(path);
   if (vfsPath === '/') throw Object.assign(new Error('Cannot edit drive root /.'), { code: 'invalid_path' });
-  const { stat, text: before } = await readVfsTextAndStat(session, drive, vfsPath);
-  if (!stat || stat.kind !== 'file' || before === null) {
+  const { stat, bytes: held } = await readVfsBytesAndStat(session, drive, vfsPath);
+  if (!stat || stat.kind !== 'file' || held === null) {
     throw Object.assign(new Error(`File not found: ${vfsPath}`), { code: 'file_not_found' });
   }
-  const first = before.indexOf(oldText);
-  if (first < 0) {
-    throw Object.assign(new Error(`Target text not found in ${vfsPath}`), { code: 'edit_not_found' });
-  }
-  let count = 0;
-  let after;
-  if (replaceAll) {
-    const parts = before.split(oldText);
-    count = parts.length - 1;
-    after = parts.join(newText);
-  } else {
-    if (before.indexOf(oldText, first + oldText.length) >= 0) {
-      throw Object.assign(new Error(`Target text appears multiple times in ${vfsPath}; include more context or set replaceAll: true`), { code: 'edit_ambiguous' });
-    }
-    count = 1;
-    after = before.slice(0, first) + newText + before.slice(first + oldText.length);
-  }
+  let before: string;
+  // What is not UTF-8 would come back changed all over, and a byte order mark would be lost
+  try { before = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(held); }
+  catch { throw Object.assign(new Error(`${vfsPath} is not UTF-8 text, so a text edit would damage it.`), { code: 'edit_not_text' }); }
+  const { after, count } = replaceText(before, { oldText, newText, replaceAll }, vfsPath);
   const bytes = UTF8_ENCODER.encode(after);
   const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-edit.${globalThis.crypto.randomUUID()}`;
   const op = await session.submit({
@@ -1087,7 +1082,7 @@ export async function editVfsFile(session: SandboxWriter, {
         command: 'writeFile',
         arguments: {
           path: vfsPath,
-          base64: encodeBase64Bytes(bytes),
+          base64: bytesToBase64(bytes),
           ...(stat.version !== undefined ? { expectedVersion: stat.version, onConflict: 'reject' } : {}),
         },
       },
@@ -1164,7 +1159,6 @@ export async function pageFsOp(session: SandboxSession, {
       }
       const entries = String(run.result?.stdout ?? '')
         .split('\n')
-        .map(s => s.trim())
         .filter(s => s && s !== './' && s !== '../')
         .map(s => {
           const isDir = s.endsWith('/');
@@ -1203,22 +1197,15 @@ export async function pageFsOp(session: SandboxSession, {
       return { ok: true, op: 'write', path: clean, bytes: UTF8_ENCODER.encode(content).byteLength, operationId: run.operationId };
     }
     if (op === 'edit') {
-      if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') {
-        throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
-      }
       const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic });
-      const before = cur.content ?? '';
-      const first = before.indexOf(oldText);
-      if (first < 0) {
-        throw Object.assign(new Error(`oldText not found in ${clean}`), { code: 'edit_target_not_found' });
+      if (cur.version && await sha256Hex(UTF8_ENCODER.encode(cur.content ?? '')) !== cur.version) {
+        throw Object.assign(new Error(`${clean} is not UTF-8 text, so a text edit would damage it.`), { code: 'edit_not_text' });
       }
-      const updated = replaceAll
-        ? before.split(oldText).join(newText)
-        : before.slice(0, first) + newText + before.slice(first + oldText.length);
+      const { after, count } = replaceText(cur.content ?? '', { oldText, newText, replaceAll }, clean);
       // Written only if the file is still what was read (when the read could hash it)
-      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, operationId,
+      const written = await pageFsOp(session, { op: 'write', path: clean, content: after, drive, topic: osTopic, operationId,
         ...(cur.version ? { expectedVersion: cur.version } : {}) });
-      return { ...written, op: 'edit' };
+      return { ...written, op: 'edit', replacements: count };
     }
     if (op === 'rm') {
       const run = await invokeLogTool(session, {
@@ -1283,7 +1270,7 @@ export async function pageFsOp(session: SandboxSession, {
     // null: only if there is no file yet
     const version = typeof expectedVersion === 'string' && /^\d+$/u.test(expectedVersion) ? Number(expectedVersion) : expectedVersion;
     const guard = version !== undefined ? { expectedVersion: version, onConflict: 'reject' } : {};
-    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes), ...guard } } });
+    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: bytesToBase64(bytes), ...guard } } });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
     const sub = await session.submit({ operationId: opId, updates });
     const done = await sub.materialized();
@@ -1514,21 +1501,25 @@ export async function notebookSandboxOp(session: SandboxSession, {
     return { forkedFrom: pid, kernel: summarizeKernelProc(await getProc(nextPid), nextPid, deviceKey, account) };
   }
   const quanta = Math.max(1, Math.min(16, Number.isSafeInteger(maxQuanta) ? maxQuanta : 8));
-  if (op === 'continue') {
-    let proc = await getProc(pid);
-    if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
-    let steps = 0;
+  /** Step the kernel on from `proc` while it goes on, up to `quanta` steps with the `steps` it took. */
+  const stepOn = async (proc: ProcRecord | null, steps: number) => {
     while (goesOn(proc) && steps < quanta) {
-      const sub = await session.submit({
+      const step = await session.submit({
         operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
       });
-      const done = await sub.materialized();
+      const stepped = await step.materialized();
       if (typeof session.sync === 'function') await session.sync();
-      if (done.outcome !== 'accepted') break;
+      if (stepped.outcome !== 'accepted') break;
       steps += 1;
       proc = await getProc(pid);
     }
+    return { proc, steps };
+  };
+  if (op === 'continue') {
+    const found = await getProc(pid);
+    if (!found) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
+    const { proc, steps } = await stepOn(found, 0);
     const lastReply = parseKernelFramesLocal(proc?.stdout).findLast(f => f.type === 'execute_reply') ?? null;
     return { kernel: summarizeKernelProc(proc, pid, deviceKey, account), steps, reply: lastReply };
   }
@@ -1546,19 +1537,7 @@ export async function notebookSandboxOp(session: SandboxSession, {
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel run refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'run_refused' });
-    let after = await getProc(pid);
-    let steps = 1;
-    while (goesOn(after) && steps < quanta) {
-      const stepSub = await session.submit({
-        operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
-        updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-      });
-      const stepDone = await stepSub.materialized();
-      if (typeof session.sync === 'function') await session.sync();
-      if (stepDone.outcome !== 'accepted') break;
-      steps += 1;
-      after = await getProc(pid);
-    }
+    const { proc: after, steps } = await stepOn(await getProc(pid), 1);
     const replyIn = (text: string | undefined) => parseKernelFramesLocal(text).findLast(f => f.type === 'execute_reply' && f.id === requestId);
     const reply = replyIn(after?.stdout) ?? replyIn(await readStepOutput((session as unknown as Parameters<typeof readStepOutput>[0]), topic, after)) ?? null;
     return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey, account), reply };
@@ -1569,11 +1548,6 @@ export async function notebookSandboxOp(session: SandboxSession, {
 async function gunzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -1910,7 +1884,8 @@ export async function desktopDrawExcalidraw(session: SandboxWriter, {
     }
     if (Array.isArray(parsed.elements)) existingElements = parsed.elements;
     if (parsed.appState && typeof parsed.appState === 'object') appState = { ...appState, ...parsed.appState };
-    if (Array.isArray(parsed.files)) files = parsed.files;
+    // Excalidraw's own scenes keep their images by id, the desktop's in a list
+    if (parsed.files && typeof parsed.files === 'object') files = Object.values(parsed.files);
   }
   // New elements go after the scene's last element; one that replaces an element (the same id)
   // keeps that element's place
@@ -1976,10 +1951,11 @@ export async function readVfsBinary(session: SandboxReader, drive: string, rawPa
   const vfsPath = normalizeSafeVfsPath(rawPath);
   const st = (await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null) as DriveStat | null);
   if (!st || st.kind !== 'file') {
-    throw Object.assign(new Error(`Compiled Wasm file not found in VFS: ${vfsPath}`), { code: 'file_not_found' });
+    throw Object.assign(new Error(`File not found in VFS: ${vfsPath}`), { code: 'file_not_found' });
   }
   const size = Number(st.size ?? 0);
-  if (size <= 0 || size > 16 * 1024 * 1024) {
+  if (size === 0) return new Uint8Array(0);
+  if (!(size > 0 && size <= 16 * 1024 * 1024)) {
     throw Object.assign(new Error(`VFS binary size out of bounds (${size} bytes): ${vfsPath}`), { code: 'package_too_large' });
   }
   // Large files written by OS commands (e.g. Clang-compiled Wasm binaries) are stored by CAS ref.
@@ -2000,7 +1976,7 @@ export async function readVfsBinary(session: SandboxReader, drive: string, rawPa
       if (blob instanceof Uint8Array && blob.byteLength > 0) return blob;
     }
     if (typeof res.base64 !== 'string') break;
-    const part = decodeBase64Bytes(res.base64);
+    const part = base64ToBytes(res.base64);
     if (part.byteLength === 0) break;
     chunks.push(part);
     offset += part.byteLength;
@@ -2033,7 +2009,7 @@ export async function desktopInstallApp(session: SandboxWriter, {
   }
   const bytes = remove ? new Uint8Array(0)
     : typeof vfsPath === 'string' && vfsPath.trim() ? await readVfsBinary(session, drive, vfsPath)
-      : decodeBase64Bytes(packageBase64 || '');
+      : base64ToBytes(packageBase64 || '');
   if (!remove && !bytes.byteLength) throw Object.assign(new Error('Pass vfsPath (a file on the page\'s drive) or packageBase64 to install an app.'), { code: 'invalid_package' });
   if (bytes.byteLength > 1048576) throw Object.assign(new Error('An app may be at most 1 MiB.'), { code: 'package_too_large' });
   const build = remove ? null : await sha256Hex(bytes);
@@ -2046,7 +2022,7 @@ export async function desktopInstallApp(session: SandboxWriter, {
     updates.push({
       topic: drive,
       command: 'writeFile',
-      input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
+      input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: bytesToBase64(part), encoding: 'base64' } },
     });
   }
   updates.push({
@@ -2139,7 +2115,7 @@ async function readSourceSnapshotForCheck(
  * Deterministic in-log CI / pre-merge check (`tendriller-source-check/v1`).
  * Runs completely inside an isolated ephemeral `preview: true` branch (zero log writes):
  * 1. Resolves `ref` on `chronolog/source` (works on BOTH public and encrypted private repos)
- * 2. Lints `domain.mjs` via `tendril-build` + optional QuickJS reducer dry-run
+ * 2. Lints `domain.ts` / `domain.mjs` via `tendril-build` + optional QuickJS dry-run of a `domain.mjs`
  * 3. Compiles the full page with Oxc Wasm (`tendril-build.wasm`)
  * 4. Optionally executes a shell test command (`cmd`) inside the same isolated OS sandbox
  */
@@ -2171,6 +2147,8 @@ export async function runSourceCheck(session: SandboxSession, {
     const snap = await readSourceSnapshotForCheck(session, null, { withFiles: false });
     commitSha = snap.commitSha;
   }
+  // The dry run and the tests see what the build compiles: the page's files over its upstreams'
+  if (effectiveFiles) effectiveFiles = await (await import('./source-upstreams.ts')).composeSessionFiles(session, effectiveFiles);
 
   let reducerDryRun = null;
   if (typeof dryRunReducer === 'function') {

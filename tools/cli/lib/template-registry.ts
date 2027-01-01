@@ -153,7 +153,6 @@ export interface PageManifest {
   publicLogOnly?: boolean;
   sandbox?: false | Record<string, unknown>;
   starter?: unknown;
-  upstreamUrl?: string;
   upstream?: unknown;
   configuration?: Record<string, unknown>;
   groups?: unknown;

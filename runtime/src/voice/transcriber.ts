@@ -1,7 +1,6 @@
 import type { RuntimeApi } from "../../../contract/index.ts";
-import { loadSpeechResources, loadTinyAsrResources, SPEECH_LANGUAGES } from "./resources";
-import { resolveSpeechLanguage, selectAsrEngine } from "./asr-engine";
-import { getSharedSpeechWorker, type SharedSpeechWorker } from "./shared-worker";
+import { loadTinyAsrResources, SPEECH_LANGUAGES } from "./resources";
+import { openSpeechEngine, resolveSpeechLanguage, selectAsrEngine, type OpenSpeechEngine } from "./asr-engine";
 import type { StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "./types";
 export type { StreamTranscriptSegment, StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "./types";
 
@@ -20,7 +19,7 @@ function audioConstructor(): typeof AudioContext | undefined {
 /**
  * Continuous per-speaker on-device transcriber that taps an existing call MediaStream
  * (using the call's AEC/NS/AGC mic track) without calling getUserMedia or taking
- * the wake-word Web Lock. Shares the tab's single verified Cactus Whistle WASM worker pool.
+ * the wake-word Web Lock. Shares the tab's verified speech worker.
  */
 export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTranscriberOptions): StreamTranscriber {
   const maxQueued = Math.max(1, Math.min(8, options.maxQueuedSegments ?? 3));
@@ -40,10 +39,11 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
   let context: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   let worklet: AudioWorkletNode | null = null;
-  let sharedWorker: SharedSpeechWorker | null = null;
-  let releaseWorker: (() => void) | null = null;
+  let engine: OpenSpeechEngine | null = null;
   const queue: QueuedSegment[] = [];
   let processing = false;
+  let onFlushed: (() => void) | null = null;
+  let onDrained: (() => void) | null = null;
   const lifetime = new AbortController();
 
   const report = (state: StreamTranscriberStatus["state"], message = "") => {
@@ -61,10 +61,11 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
         try {
           if (options.transcribe) {
             text = await options.transcribe({ samples: item.samples, language, signal: lifetime.signal });
-          } else if (sharedWorker) {
-            text = await sharedWorker.transcribeSegment(item.samples, language, {
+          } else if (engine) {
+            text = await engine.worker.transcribeSegment(item.samples, language, {
               signal: lifetime.signal,
               timeoutMs: INFERENCE_TIMEOUT_MS,
+              context: options.voiceConfig?.context,
             });
           }
         } catch (err) {
@@ -85,6 +86,7 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
       }
     } finally {
       processing = false;
+      onDrained?.();
     }
   };
 
@@ -146,29 +148,14 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
     report("loading", "Preparing on-device meeting transcription…");
     try {
       if (!options.transcribe) {
-        if (activeBackend === "tinyasr") {
-          const tiny = await loadTinyAsrResources(runtime, languageTag, options.voiceConfig, lifetime.signal);
-          if (disposed) return;
-          language = tiny.pack.language;
-          const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), tiny.wasm_sha256, "tinyasr");
-          sharedWorker = worker;
-          releaseWorker = worker.retain();
-          await worker.ensureInitTinyAsr(tiny, {
-            onProgress: msg => { if (!disposed) report("loading", msg); },
-            signal: lifetime.signal,
-          });
-        } else {
-          const speech = await loadSpeechResources(runtime, lifetime.signal);
-          if (disposed) return;
-          const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256, "whistle");
-          sharedWorker = worker;
-          releaseWorker = worker.retain();
-          await worker.ensureInit(speech, {
-            onProgress: msg => { if (!disposed) report("loading", msg); },
-            signal: lifetime.signal,
-          });
-        }
-        if (disposed) return;
+        const opened = await openSpeechEngine(runtime, activeBackend, languageTag, {
+          voiceConfig: options.voiceConfig,
+          signal: lifetime.signal,
+          onProgress: msg => { if (!disposed) report("loading", msg); },
+        });
+        if (disposed) { opened.release(); return; }
+        engine = opened;
+        language = opened.language;
       }
       clonedTrack = audioTrack.clone();
       clonedStream = new MediaStream([clonedTrack]);
@@ -189,6 +176,8 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
           enqueueSegment(new Float32Array(data.samples), Number(data.startedOffsetMs) || 0, Number(data.endedOffsetMs) || 0);
         } else if (data.type === "level" && typeof data.level === "number") {
           try { options.onLevel?.(data.level); } catch {}
+        } else if (data.type === "flushed") {
+          onFlushed?.();
         }
       };
       source.connect(worklet);
@@ -203,11 +192,11 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
       });
       report("active", "On-device meeting transcription active.");
     } catch (err) {
+      if (disposed) return;
       started = false;
       cleanupAudio();
-      releaseWorker?.();
-      releaseWorker = null;
-      sharedWorker = null;
+      engine?.release();
+      engine = null;
       report("error", err instanceof Error ? err.message : String(err));
       throw err;
     }
@@ -239,15 +228,32 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
     try { worklet?.port.postMessage({ type: "flush" }); } catch {}
   };
 
+  const within = (ms: number, settle: (done: () => void) => void) => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    settle(() => { clearTimeout(timer); resolve(); });
+  });
+
+  const finish = async () => {
+    if (disposed) return;
+    if (started && worklet) {
+      const port = worklet.port;
+      // The worklet posts its last segment before it confirms the flush.
+      if (!paused) await within(250, done => { onFlushed = done; flush(); });
+      try { port.postMessage({ type: "continuous", enabled: false, sequence }); } catch {}
+      if (!disposed && (processing || queue.length)) await within(INFERENCE_TIMEOUT_MS, done => { onDrained = done; });
+    }
+    dispose();
+  };
+
   const setLanguage = (tag: string) => {
     const raw = String(tag || "en");
     if (!options.transcribe) {
       const next = resolveSpeechLanguage(raw, { engine: activeBackend, voiceConfig: options.voiceConfig });
       languageTag = raw;
       language = next;
-      if (activeBackend === "tinyasr" && sharedWorker) {
+      if (activeBackend === "tinyasr" && engine) {
         void loadTinyAsrResources(runtime, raw, options.voiceConfig, lifetime.signal)
-          .then(tiny => sharedWorker?.ensureInitTinyAsr(tiny, { signal: lifetime.signal }))
+          .then(tiny => engine?.worker.ensureInitTinyAsr(tiny, { signal: lifetime.signal }))
           .catch(() => {});
       }
       return;
@@ -268,15 +274,16 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
     cleanupAudio();
-    releaseWorker?.();
-    releaseWorker = null;
-    sharedWorker = null;
+    engine?.release();
+    engine = null;
     queue.length = 0;
+    onFlushed?.();
+    onDrained?.();
     report("disposed", "Transcription stopped.");
   };
 
   return Object.freeze({
     get status() { return status; },
-    start, pause, resume, flush, setLanguage, dispose,
+    start, pause, resume, flush, finish, setLanguage, dispose,
   });
 }

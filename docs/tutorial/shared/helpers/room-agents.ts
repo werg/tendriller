@@ -20,7 +20,6 @@ export interface CloudAnswer {
 /** A reply from the cloud route, as far as it is read. */
 export interface CloudReply {
   requestId?: unknown;
-  answer?: unknown;
   reply?: unknown;
   file?: { name?: unknown; content?: unknown };
   code?: string;
@@ -28,7 +27,7 @@ export interface CloudReply {
 }
 
 function answerOf(raw: CloudReply | null | undefined, requestId: string): CloudAnswer {
-  const answer = typeof raw?.answer === 'string' ? raw.answer : typeof raw?.reply === 'string' ? raw.reply : null;
+  const answer = typeof raw?.reply === 'string' ? raw.reply : null;
   if ((raw?.requestId !== undefined && raw.requestId !== requestId) || answer === null) {
     throw Error('Expected a reply to this request.');
   }
@@ -76,14 +75,15 @@ export interface RoomAgentsOptions {
   onChange?: (relays: RoomRelays) => unknown;
 }
 
+/** The streamed answer, or null when the stream ended or broke off before the agent said it was done. */
 async function consumeSseCloudReply(
   res: Response,
   requestId: string,
   onEvent?: (event: CloudStreamEvent) => void,
   signal?: AbortSignal,
-): Promise<CloudAnswer> {
+): Promise<CloudAnswer | null> {
   const reader = res.body?.getReader();
-  if (!reader) return answerOf((await res.json()) as CloudReply, requestId);
+  if (!reader) return null;
   const dec = new TextDecoder();
   let buf = '';
   let currentEvent = 'message';
@@ -96,8 +96,12 @@ async function consumeSseCloudReply(
         void reader.cancel().catch(() => {});
         return { answer: fullText, interrupted: true };
       }
-      const { done, value } = await reader.read();
-      if (done) break;
+      const chunk = await reader.read().catch((err: unknown) => {
+        if (signal?.aborted) throw err;
+        return null;
+      });
+      if (!chunk || chunk.done) break;
+      const { value } = chunk;
       buf += dec.decode(value, { stream: true });
       let nl = buf.indexOf('\n');
       while (nl >= 0) {
@@ -113,8 +117,8 @@ async function consumeSseCloudReply(
         try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
         if (currentEvent === 'delta') {
           const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
-          if (delta) fullText += delta;
-          else if (typeof parsed.text === 'string') fullText = parsed.text;
+          // `text` is the whole reply so far: a turn that starts a new message replaces what was shown.
+          fullText = typeof parsed.text === 'string' ? parsed.text : fullText + delta;
           onEvent?.({ type: 'delta', delta, text: fullText });
         } else if (currentEvent === 'thinking') {
           onEvent?.({ type: 'thinking', delta: typeof parsed.delta === 'string' ? parsed.delta : undefined, text: typeof parsed.text === 'string' ? parsed.text : undefined });
@@ -124,7 +128,7 @@ async function consumeSseCloudReply(
           onEvent?.({ type: 'start' });
         } else if (currentEvent === 'done') {
           donePayload = parsed as CloudReply;
-          const finalText = typeof parsed.answer === 'string' ? parsed.answer : typeof parsed.reply === 'string' ? parsed.reply : fullText;
+          const finalText = typeof parsed.reply === 'string' ? parsed.reply : fullText;
           if (finalText) fullText = finalText;
           onEvent?.({ type: 'done', text: fullText });
         } else if (currentEvent === 'interrupted') {
@@ -143,9 +147,7 @@ async function consumeSseCloudReply(
     reader.releaseLock();
   }
   if (interrupted) return { answer: fullText, interrupted: true };
-  if (donePayload) return answerOf(donePayload, requestId);
-  if (fullText) return { answer: fullText };
-  throw Error('Expected a reply to this request.');
+  return donePayload ? answerOf(donePayload, requestId) : null;
 }
 
 export function roomAgents({
@@ -198,6 +200,17 @@ export function roomAgents({
     const combinedSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(90000)])
       : AbortSignal.timeout(75000);
+    // A lost response may have already spent the allowance. Only read the original result.
+    const original = (): Promise<Response> => {
+      const lookup = new URL(cloudURL);
+      lookup.searchParams.set('requestId', requestId);
+      return fetcher(lookup, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+    };
     let res: Response;
     try {
       res = await fetcher(cloudURL, {
@@ -214,19 +227,13 @@ export function roomAgents({
       });
     } catch (err) {
       if (signal?.aborted) throw err;
-      // A lost response may have already spent the allowance. Only read the original result.
-      const lookup = new URL(cloudURL);
-      lookup.searchParams.set('requestId', requestId);
-      res = await fetcher(lookup, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(8000),
-      });
+      res = await original();
     }
     const contentType = res.headers?.get?.('content-type') ?? '';
     if (res.ok && contentType.includes('text/event-stream')) {
-      return consumeSseCloudReply(res, requestId, onEvent, signal);
+      const streamed = await consumeSseCloudReply(res, requestId, onEvent, signal);
+      if (streamed) return streamed;
+      res = await original();
     }
     const result = (await res.json()) as CloudReply;
     if (!res.ok)

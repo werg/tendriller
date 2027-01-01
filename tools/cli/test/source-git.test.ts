@@ -11,8 +11,9 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner, type PageOwnerSession } from '@tendriller/core/native-owner';
-import { createSourceRepo } from '@tendriller/core/source';
-import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.ts';
+import { createSourceRepo, defaultGitIdentity } from '@tendriller/core/source';
+import { checkoutSourceToDirectory, collectDirectorySourceFiles, commitDirectoryToSource, exportSourceToDirectory, gitignoreRules, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.ts';
+import { sentCommit } from '../lib/commit-origin.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
@@ -449,4 +450,40 @@ test('exportSourceToDirectory materializes files without requiring git', async (
     await session.close();
     rmSync(outDir, { recursive: true, force: true });
   }
+});
+
+test('.gitignore rules match as Git matches them', () => {
+  for (const [text, path, isDir, expected] of [
+    ['build/', 'a/build', true, true], ['build/', 'a/build', false, undefined],
+    ['**/secrets.json', 'secrets.json', false, true], ['**/secrets.json', 'a/b/secrets.json', false, true],
+    ['a/**', 'a/b/c', false, true], ['a/**/b', 'a/b', false, true], ['a/**/b', 'a/x/y/b', false, true],
+    ['*.[oa]', 'x.o', false, true], ['*.[!oa]', 'x.o', false, undefined], ['key-[0-9].txt', 'key-3.txt', false, true],
+    ['*.key\n!public.key', 'public.key', false, false], ['/x.js', 'd/x.js', false, undefined],
+    ['a.b', 'aXb', false, undefined], ['\\#x', '#x', false, true], ['foo*', 'd/foobar', false, true], ['\\d', 'd', false, true], ['\\d', '5', false, undefined],
+  ] as const) assert.equal(gitignoreRules(text)(path, isDir), expected, `${JSON.stringify(text)} on ${path}`);
+});
+
+test('a folder snapshot follows the .gitignore files of its subfolders too', async () => {
+  const dir = ownedTempDir('tendril-ignore-');
+  try {
+    mkdirSync(join(dir, 'lib/keys'), { recursive: true });
+    for (const [path, text] of Object.entries({
+      '.gitignore': '*.bin\n', 'lib/.gitignore': 'local.json\n!public.bin\n',
+      'page.mjs': '', 'local.json': '{}', 'my.bin': 'x', 'lib/local.json': '{}', 'lib/public.bin': 'x', 'lib/keys/my.bin': 'x',
+    })) writeFileSync(join(dir, path), text);
+    assert.deepEqual(Object.keys((await collectDirectorySourceFiles(dir)).files).sort(), ['.gitignore', 'lib/.gitignore', 'lib/public.bin', 'local.json', 'page.mjs']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the log shows which key sent a commit, whatever author the commit names', async () => {
+  const { session, app, open } = await openSourceLog();
+  const other = createLogIdentity();
+  const key = app.identity.publicKeyHex, author = defaultGitIdentity({ name: 'Alice Dev', email: 'alice@example.com' });
+  const { commitSha } = await createSourceRepo(session).commit({ files: { 'build.mjs': 'export {};\n' }, message: 'x\n', author });
+  assert.ok(commitSha);
+  assert.equal(await sentCommit(session, commitSha, key), true);
+  assert.equal(await sentCommit(session, commitSha, other.publicKeyHex), false);
+  assert.equal(await sentCommit(session, '0'.repeat(40), key), false);
+  const reader = await open(other);
+  assert.equal(await sentCommit(reader.session, commitSha, key), true, 'another device reads the same');
 });

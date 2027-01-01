@@ -1,0 +1,36 @@
+name: CI gate verdict
+description: >-
+  Whether a heavy job already passed on exactly these inputs (scripts/ci-gate-cache.ts). Run it
+  after checkout and setup-node; skip the job's work when `hit` is 'true', and end a job that did
+  the work with .github/actions/ci-gate-pass.
+inputs:
+  gate:
+    description: A gate named in scripts/ci-gate-cache.ts
+    required: true
+  directory:
+    description: The checkout holding scripts/ci-gate-cache.ts
+    default: .
+outputs:
+  hit:
+    description: "'true' when a stored pass stands in for this run"
+    value: ${{ steps.check.outputs.hit }}
+  key:
+    description: The digest's cache key, for ci-gate-pass
+    value: ${{ steps.key.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: node scripts/ci-gate-cache.ts key '${{ inputs.gate }}'
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.directory }}/.cache/ci-gates/${{ inputs.gate }}.json
+        key: ${{ steps.key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ steps.key.outputs.key }}-
+    - id: check
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: node scripts/ci-gate-cache.ts check '${{ inputs.gate }}' '.cache/ci-gates/${{ inputs.gate }}.json'

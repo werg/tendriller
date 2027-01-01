@@ -42,6 +42,16 @@ test('a change that arrives while the page is being read is read again, not wait
   assert.equal(found, 'the message');
 });
 
+test('a missed notice is made up for by reading again after a while', async () => {
+  const alive = setTimeout(() => {}, 5_000);
+  try {
+    let reads = 0;
+    const found = await firstFound(session() as unknown as Attached, async () => ++reads === 3 ? 'late' : null, AbortSignal.timeout(2_000), { rescanMs: 20 });
+    assert.equal(found, 'late');
+    await assert.rejects(firstFound(session() as unknown as Attached, async () => { throw Error('unreadable'); }, AbortSignal.timeout(2_000), { rescanMs: 20 }), /unreadable/u);
+  } finally { clearTimeout(alive); }
+});
+
 test('with nothing to find the waiting ends at its deadline', async () => {
   // The deadline's own timer does not hold the process open
   const alive = setTimeout(() => {}, 5_000);

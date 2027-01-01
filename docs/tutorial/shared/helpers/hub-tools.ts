@@ -462,7 +462,7 @@ export type ToolSubmission = BrowserPageSession extends { submit(submission: inf
  *
  * Allows any tool module to read and write its own dynamically-bound Chronolog topic (`tool/<id>`)
  * AND atomically notify a targeted `@handle` in Project Hub chat (`submitAndNotify`) without
- * editing `project-hub/domain.mjs` or spinning up a separate workspace/inbox.
+ * editing `project-hub/domain.ts` or spinning up a separate workspace/inbox.
  */
 export function createToolSessionBridge(
   session: ToolBridgeHost & Partial<ContentSession>,

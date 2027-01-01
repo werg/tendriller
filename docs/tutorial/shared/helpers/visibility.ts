@@ -25,7 +25,7 @@ const listOf = (items: readonly string[]): string => items.length <= 1 ? (items[
   : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 
 /**
- * A holder of a key group, as `groups.visibility` names it (session/log-admission.mjs).
+ * A holder of a key group, as `groups.visibility` names it (session/log-admission.ts).
  */
 export interface GroupHolder {
   readonly publicKey?: string;

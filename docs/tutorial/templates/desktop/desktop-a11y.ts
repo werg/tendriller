@@ -452,5 +452,6 @@ export function mountDesktopA11y(wm: WindowManager) {
     return ids.length ? (known.has(ids[n - 1] as string) ? (ids[n - 1] as string) : null) : wm.list()[n - 1]?.id ?? null;
   };
   for (let n = 1; n <= 9; n++) actions[`window-${n}`] = () => { const id = taskbarWindow(n); if (id) wm.focus(id); };
-  return registerDesktopKeys(keys, actions);
+  const stop = registerDesktopKeys(keys, actions);
+  return Object.assign(stop, { showShortcuts: () => actions.help?.() });
 }

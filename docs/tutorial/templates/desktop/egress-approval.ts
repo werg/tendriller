@@ -287,10 +287,10 @@ export function mountEgress({
   const isMine = (proc: OwnedProc | null | undefined): proc is OwnedProc => Boolean(
     proc && ((owner && proc.owner === owner) || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))),
   );
-  /** Another device of the same account steps the programs that it started. */
   /** Whether this person typed what asks, which in a shared terminal need not be who opened it. */
   const asksMe = (proc: OwnedProc | null | undefined): boolean => Boolean(proc?.exchanges?.some(({ account, device: by }) =>
     account === undefined && by === undefined ? isMine(proc) : (deviceKey && (by === deviceKey || account === deviceKey)) || (owner && account === owner)));
+  /** Another device of the same account steps the programs that it started. */
   const startedHere = (proc: OwnedProc) => isMine(proc) && (!proc.ownerKey || !deviceKey || proc.ownerKey === deviceKey);
   const make = (kind: typeof KINDS[number], topic: string, effectiveOwner: string): Server => {
     // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
@@ -665,7 +665,7 @@ export function desktopEgress({ session, simulate, storage, tendril, procTopic =
     if (owner) egress.setOwner(owner);
     mounted = { egress, manage };
     return mounted;
-  }));
+  }).catch(error => { loading = null; throw error; })); // the next request tries again
   return {
     setOwner(next: unknown): void {
       if (stopped || typeof next !== 'string' || !next || next === owner) return;
@@ -678,7 +678,7 @@ export function desktopEgress({ session, simulate, storage, tendril, procTopic =
       if (owner) void load().then(m => { if (!stopped) { m.egress.setTrees(trees); m.egress.setOwner(owner); m.egress.nudge(); } }).catch(error => onError?.(error));
       return { ready: false, activeCount: 0 };
     },
-    showApprovals: () => load().then(m => m.manage()),
+    showApprovals: () => load().then(m => m.manage()).catch(error => { onError?.(error); }),
     stop(): void { stopped = true; mounted?.egress.stop(); },
   };
 }

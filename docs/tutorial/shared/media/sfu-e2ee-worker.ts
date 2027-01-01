@@ -5,6 +5,7 @@ import {
   decryptSfuFrame,
   deriveSfuEpochMaterial,
   encryptSfuFrame,
+  keepSenderEpoch,
   type SfuEncodedFrame,
   type SfuKeyRingEntry,
   type SfuMediaKind,
@@ -40,7 +41,6 @@ interface TransformOptions {
   readonly kind: SfuMediaKind;
   readonly trackTag: number;
   readonly codec?: SfuVideoCodec;
-  readonly required: boolean;
 }
 
 interface RtcTransformEvent extends Event {
@@ -51,11 +51,9 @@ interface RtcTransformEvent extends Event {
   };
 }
 
-const MAX_KEPT_SENDER_EPOCHS = 3;
 const MISSING_KEY_THROTTLE_MS = 2_000;
 
 let senderMaterial: SfuKeyRingEntry | null = null;
-const senderCounters = new Map<number, bigint>();
 const remoteKeys = new Map<string, Map<number, SfuKeyRingEntry>>();
 const lastWantSent = new Map<string, number>();
 
@@ -71,7 +69,6 @@ self.addEventListener('message', (event: MessageEvent<ControlMessage>) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'clear') {
     senderMaterial = null;
-    senderCounters.clear();
     remoteKeys.clear();
     lastWantSent.clear();
     return;
@@ -80,10 +77,7 @@ self.addEventListener('message', (event: MessageEvent<ControlMessage>) => {
     const raw = new Uint8Array(msg.rawKey);
     void deriveSfuEpochMaterial(raw, msg.callId, msg.selfKey, msg.epoch)
       .then(material => {
-        if (!senderMaterial || material.epoch >= senderMaterial.epoch) {
-          senderMaterial = material;
-          senderCounters.clear();
-        }
+        if (!senderMaterial || material.epoch > senderMaterial.epoch) senderMaterial = material;
       })
       .finally(() => { raw.fill(0); });
     return;
@@ -94,11 +88,7 @@ self.addEventListener('message', (event: MessageEvent<ControlMessage>) => {
       .then(material => {
         let ring = remoteKeys.get(msg.peerId);
         if (!ring) remoteKeys.set(msg.peerId, ring = new Map());
-        ring.set(material.epoch, material);
-        if (ring.size > MAX_KEPT_SENDER_EPOCHS) {
-          const oldest = [...ring.keys()].sort((a, b) => a - b).slice(0, ring.size - MAX_KEPT_SENDER_EPOCHS);
-          for (const oldEpoch of oldest) ring.delete(oldEpoch);
-        }
+        keepSenderEpoch(ring, material);
       })
       .finally(() => { raw.fill(0); });
   }
@@ -110,17 +100,12 @@ self.addEventListener('rtctransform', ((event: RtcTransformEvent) => {
     async transform(frame, controller) {
       if (options.operation === 'encrypt') {
         const material = senderMaterial;
-        if (!material) {
-          if (!options.required) controller.enqueue(frame);
-          return;
-        }
+        if (!material) return;
         try {
-          const counter = (senderCounters.get(options.trackTag) ?? 0n) + 1n;
-          senderCounters.set(options.trackTag, counter);
           const encrypted = await encryptSfuFrame(material, new Uint8Array(frame.data), {
             callId: options.callId,
             senderId: options.peerId,
-            counter,
+            counter: material.nextCounter(options.trackTag),
             kind: options.kind,
             trackTag: options.trackTag,
             frameType: frame.type,
@@ -129,7 +114,7 @@ self.addEventListener('rtctransform', ((event: RtcTransformEvent) => {
           frame.data = encrypted.buffer;
           controller.enqueue(frame);
         } catch {
-          if (!options.required) controller.enqueue(frame);
+          // Fail closed: a frame that could not be sealed is not sent
         }
         return;
       }

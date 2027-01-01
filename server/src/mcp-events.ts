@@ -22,6 +22,7 @@ import { APP_ID, fields, mcpOAuth, string, type McpPrincipal } from './mcp-share
 import { sealHostConfigSecret, unsealHostConfigSecret } from './oauth-outbound/crypto';
 import { entriesAfter, humanMemberKeyTest, lastEntryCursors, logDomains } from './owner-writes';
 import type { Tendril } from './tendril';
+import { bytesToHex as hex } from '../../contract/codec.ts';
 
 /** An entry as the page log stores it. */
 export type StoredEntry = StoredLogEntry;
@@ -241,7 +242,6 @@ function entryIsFor(entry: LogEntry, listener: Listener): boolean {
   });
 }
 
-const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const HKDF_INFO = new TextEncoder().encode('chronolog/hkdf-aes-256-gcm/v2');
 
 async function openEpochPayload(keyBytes: Uint8Array, sealing: { readonly nonce: Uint8Array; readonly ciphertext: Uint8Array }, aad: Uint8Array): Promise<Uint8Array | null> {

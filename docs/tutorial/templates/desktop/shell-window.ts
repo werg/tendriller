@@ -19,7 +19,7 @@ import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowles
 import type { RunningEntry } from './window-close.ts';
 import type { DesktopContext, DesktopOs, DesktopWindow, WindowController } from './page.ts';
 import { OS_BROWSER_ENV, parseBrowserLaunchCommand } from './browser-launch.ts';
-import { extractOpenUrls, type ProgramResumeHint, type ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
+import { extractOpenUrls, plainText, type ProgramResumeHint, type ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
 import {
   EMPTY_PROGRAM_STATUS,
@@ -207,6 +207,15 @@ export function validResumeCwd(raw: string | undefined): string | null {
 /** Format an OSC 7577 resume hint into a safely shell-quoted command line. */
 export function formatResumeCommand(hint: ProgramResumeHint): string {
   return hint.argv.map(shellQuoteArg).join(' ');
+}
+
+/**
+ * The program a resume hint starts, named as the command names it: `/tmp/nvim` is another program than
+ * the `nvim` that `PATH` finds, and must not be offered under that name.
+ */
+export function resumeProgramLabel(hint: ProgramResumeHint): string {
+  const name = plainText(hint.argv[0] ?? '', 1024) || 'program';
+  return name.length <= 48 ? name : `${name.slice(0, 23)}…${name.slice(-24)}`;
 }
 
 export type ShellWindowContext = Pick<
@@ -462,7 +471,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     const showResumeBanner = (hint: ProgramResumeHint): void => {
       if (!hint.argv.length) return;
       if (!win.isLocal && !canWrite()) return;
-      const prog = (hint.argv[0]?.split('/').pop() || 'program').slice(0, 32);
+      const prog = resumeProgramLabel(hint);
       const formatted = formatResumeCommand(hint);
       const targetCwd = validResumeCwd(hint.cwd);
       activeResumeHint = hint;
@@ -533,6 +542,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     // Ctrl-C while a command runs aborts it: a one-shot run stops at once on the Worker's run lane,
     // and nothing is signed or recorded.
     let running: AbortController | null = null;
+    let cachedJsModules: { ver: string; text: string | null } | null = null;
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       program: {
@@ -592,7 +602,12 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
             if (!name || !name.startsWith(leafPrefix)) continue;
             candidates.add(`${dirPrefix}${name}${entry.kind === 'dir' ? '/' : ''}`);
           }
-        } catch (error) { backgroundError(error, 'Reading terminal completions'); }
+        } catch (error) {
+          // A missing directory prefix while typing Tab completions is normal, not a background fault.
+          if (!/not found|enoent|no such/iu.test(String((error as Error | undefined)?.message ?? error))) {
+            backgroundError(error, 'Reading terminal completions');
+          }
+        }
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 16);
       },
       // A line that names a program's prompt and rests starts it ahead
@@ -634,7 +649,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
               '  Packages:  npm install <pkg>, pip install <pkg>, cargo add <crate>',
               ...(pkgs.length ? [`  Installed: ${pkgs.join(', ')}`] : []),
               ...(jobs.length ? [`  Terminal:  ${jobs.join(', ')} (foreground jobs · fg to reattach)`] : []),
-              '  Shortcuts: clear, fg, Tab to complete, Ctrl+C to stop a running command',
+              '  Shortcuts: clear, fg, Tab to complete, Ctrl+R history search, Ctrl+C copy/stop, Ctrl+V paste',
               '  Tip:       run `ls /pkg` for installed binaries or `<cmd> --help` for usage.',
             ];
             term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'help', promptLabel: beforePrompt });
@@ -804,6 +819,10 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           // `cargo fetch`/`cargo add` use the browser FOD bridge into shared CAS VFS.
           const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
           if (cargoFetch) {
+            if (win.isLocal) {
+              term.appendBlock({ command: cmd, text: `Run \`${cmd}\` in a Shared terminal so crates are committed to shared CAS VFS.`, meta: 'cargo', promptLabel: beforePrompt });
+              return;
+            }
             try {
               const { installCargoFromManifest } = await loadPkgRegistry();
               const out = await installCargoFromManifest(os);
@@ -817,6 +836,10 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           }
           const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
           if (cargoAddMatch) {
+            if (win.isLocal) {
+              term.appendBlock({ command: cmd, text: `Run \`${cmd}\` in a Shared terminal so crates are committed to shared CAS VFS.`, meta: 'cargo', promptLabel: beforePrompt });
+              return;
+            }
             const specs = (cargoAddMatch[1] ?? '').split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
             if (specs.length === 0) {
               term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
@@ -851,8 +874,16 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
           // TERM: what this window draws with; `clear`, `tput` and curses programs ask
           const extraEnv: Record<string, string> = { TERM: 'xterm-256color', BROWSER: OS_BROWSER_ENV, ...buildEnv(cmd) };
-          if (/\b(?:js|node)\b/u.test(cmd)) {
-            const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
+          // Only read js-modules.json when the line has `js` or `node` as a word (`A=1 node x`, `$(node x)`; not `cat index.js`).
+          if (/(?:^|[\s;&|("'`])(?:\/pkg\/)?(?:js|node)(?:[\s;&|)"'`]|$)/u.test(cmd)) {
+            const vfsVer = snapshot.vfsLastOpId ?? '';
+            let mapText: string | null | undefined;
+            if (!win.isLocal && cachedJsModules && cachedJsModules.ver === vfsVer) {
+              mapText = cachedJsModules.text;
+            } else {
+              mapText = await os.file('/shared/.chronolog/js-modules.json').readText().catch(() => null);
+              if (!win.isLocal && vfsVer) cachedJsModules = { ver: vfsVer, text: mapText ?? null };
+            }
             if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
           }
           stop.signal.throwIfAborted();
@@ -1565,6 +1596,17 @@ export function createProcsWindowMounter(ctx: ProcsWindowContext) {
           cell.append(openBtn, ' ', killBtn);
           tr.appendChild(cell);
           rows.push(tr);
+        }
+        if (rows.length === 0) {
+          const emptyTr = document.createElement('tr');
+          const emptyTd = document.createElement('td');
+          emptyTd.colSpan = 7;
+          emptyTd.className = 'cterm-meta';
+          emptyTd.style.textAlign = 'center';
+          emptyTd.style.padding = '1.25rem .75rem';
+          emptyTd.textContent = 'No running processes — open a Terminal or app to start one.';
+          emptyTr.appendChild(emptyTd);
+          rows.push(emptyTr);
         }
         tbody.replaceChildren(...rows);
       },

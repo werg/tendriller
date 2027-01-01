@@ -20,7 +20,7 @@ import runtimeRelease from './runtime-release.json';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
-import { cloudAgentToolRequest, mcpRequest, mcpStatelessCommit, mcpStatelessContext } from './mcp-participant';
+import { cloudAgentLeft, cloudAgentToolRequest, mcpRequest, mcpStatelessCommit, mcpStatelessContext } from './mcp-participant';
 import { assistantRequest, assistantsWaiting, forgetConnection, noteAssistantChoice } from './assistant-access';
 import { nextEventDeadline, runPageEvents } from './mcp-events';
 import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
@@ -433,6 +433,7 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "cloud-agent" && url.pathname === "/cloud-agent/tool" && req.method === "POST") {
         return await cloudAgentToolRequest(this, req);
       }
+      if (kind === "cloud-agent" && url.pathname === "/cloud-agent/left" && req.method === "POST") return await cloudAgentLeft(this, req);
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
       // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
       // Never block hub stream cleanup (`/hub/stream/close`) or we leak subscriber rows.

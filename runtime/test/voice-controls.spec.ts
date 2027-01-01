@@ -45,7 +45,7 @@ export function createVoice(runtime, handlers) {
     get settings(){return {language:'en-US',wakePhrase:'Listen computer',wakeMode:'model'};},
     get microphoneActive(){return fixture.microphone;}, get listening(){return fixture.microphone;},
     startWake(settings){return start('wake',settings);}, startCapture(){return start('capture');},
-    language(tag){stop();fixture.language=tag;}, stop, stopWake:stop,
+    language(tag){stop();fixture.language=tag;}, setAsrEngine(){}, stop, stopWake:stop,
     finishCapture(){fixture.report('capture','working','Transcribing on this device',false);},
     cancelCapture:stop, revokeConsent:stop,
     dispose(){stop();fixture.disposed=true;},

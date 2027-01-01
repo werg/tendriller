@@ -2,11 +2,14 @@
 // its upgrades and its recovery run in scripts/test-self-host.ts.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { packTarGz } from '@tendriller/core/archive';
-import { WORKERD, backupHost, caddyfile, ensureWorkerd, initHost, installRelease, setHost, workerdConfig } from '../lib/host.ts';
+import { WORKERD, backupHost, caddyfile, ensureWorkerd, hostStatus, initHost, installRelease, runHost, setHost, workerdConfig } from '../lib/host.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
 const sha256 = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
@@ -170,4 +173,61 @@ test('the proxy replaces a client address that a visitor sends', () => {
   // `header_up NAME value` sets the field, whatever the client sent; `+NAME` would add a second one
   assert.match(file, /^\t\theader_up CF-Connecting-IP \{client_ip\}$/mu);
   assert.match(file, /ask http:\/\/127\.0\.0\.1:8787\/_tendril\/self-host\/certificate/u);
+});
+
+test('one process runs a host, and a lock file left by a killed one with this id stops nobody', async (t) => {
+  const { work, directory } = await ready(t);
+  const commit = 'd'.repeat(40);
+  await initHost(directory, { ...addresses, release: commit, artifacts: await release(work, commit), email: 'owner@example.org', password: 'correct horse battery' });
+  await writeFile(join(directory, 'host.lock'), String(process.pid));
+  const stop = AbortSignal.abort();
+  await runHost(directory, { signal: stop, log: () => {} });
+  assert.ok(!(await readdir(directory)).includes('host.lock'));
+  const holder = new DatabaseSync(join(directory, 'host.lock.sqlite'));
+  holder.exec('BEGIN IMMEDIATE');
+  await assert.rejects(runHost(directory, { signal: stop, log: () => {} }), { code: 'host_running' });
+  holder.close();
+});
+
+test('an upgrade copy that was cut short is removed by the next one', async (t) => {
+  const directory = tempDir(t, 'tendril-host-');
+  await mkdir(join(directory, 'data'), { recursive: true });
+  await mkdir(join(directory, 'backups/2026-01-01T00-00-00-000Z-before-aaaaaaaaaaaa.partial'), { recursive: true });
+  await backupHost(directory, 'before-bbbbbbbbbbbb', { now: new Date(Date.UTC(2026, 0, 2)) });
+  assert.deepEqual(await readdir(join(directory, 'backups')), ['2026-01-02T00-00-00-000Z-before-bbbbbbbbbbbb']);
+});
+
+test('an edit that cannot be used leaves a running host on its last good settings, and is reported', { skip: process.platform === 'win32' }, async (t) => {
+  const { work, directory } = await ready(t);
+  const commit = 'e'.repeat(40);
+  // A stand-in for workerd that answers as the service does
+  const binary = join(directory, 'workerd', WORKERD.version, 'workerd');
+  await writeFile(binary, `#!${process.execPath}
+const port = Number(process.argv.find(arg => arg.startsWith('http=')).split(':')[1]);
+require('node:http').createServer((_, response) => response.end(JSON.stringify({ build: { sourceCommit: '${commit}' } }))).listen(port, '127.0.0.1');
+`);
+  await chmod(binary, 0o755);
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as AddressInfo;
+  probe.close();
+  await initHost(directory, { ...addresses, port, release: commit, artifacts: await release(work, commit), email: 'owner@example.org', password: 'correct horse battery' });
+  const config = await readFile(join(directory, 'host.json'), 'utf8');
+  const stop = new AbortController();
+  const lines: string[] = [];
+  const until = async (found: () => boolean) => { for (let i = 0; i < 150 && !found(); i++) await new Promise((done) => setTimeout(done, 100)); assert.ok(found(), lines.join('\n')); };
+  const count = (text: string) => lines.filter((line) => line.includes(text)).length;
+  const run = runHost(directory, { signal: stop.signal, log: (line) => { lines.push(line); } });
+  try {
+    await until(() => count('Ready:') === 1);
+    await writeFile(join(directory, 'host.json'), '{ "format": ');
+    await until(() => count('keeps its last good settings') === 1);
+    const status = await hostStatus(directory);
+    assert.deepEqual([status.running, status.ready, status.port], [true, true, port]);
+    assert.match(String(status.configError), /host\.json is not valid JSON/u);
+    await writeFile(join(directory, 'host.json'), config);
+    await until(() => count('can be used again') === 1);
+    assert.equal((await hostStatus(directory)).configError, undefined);
+    assert.equal(count('Ready:'), 1, 'it never restarted');
+  } finally { stop.abort(); await run; }
 });

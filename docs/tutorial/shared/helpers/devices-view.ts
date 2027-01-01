@@ -774,7 +774,7 @@ export function mountDevices({
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, (member) => member.publicKey, (member) => {
       const kindWord = member.subject === 'agent' ? 'agent' : 'device';
-      // Another person's only device: removing it removes them (session/log-removal.mjs)
+      // Another person's only device: removing it removes them (session/log-removal.ts)
       const lastOfPerson = member.subject === 'device' && !!member.accountId && !value.members.some((other) => other !== member && other.accountId === member.accountId);
       // A recovery code: Home's, or that of a page asking for approval of each device
       const recoveryCode = isKeyring(member) && member.scopes?.includes('keyring:recovery');

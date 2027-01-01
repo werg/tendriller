@@ -312,10 +312,13 @@ export function homeRemovalExtensions(
   }
 
   /** Whose entry each of the person's devices on a page is: to remove, to ask about, or another of theirs. */
-  function sortEntries(page: LogApplicationSession, summary: PageAccessSummary, record: RemovalRecord, known: ReadonlySet<string>) {
+  function sortEntries(page: LogApplicationSession | null, summary: PageAccessSummary, record: RemovalRecord, known: ReadonlySet<string>) {
     const noted = new Map((summary.members ?? []).map(m => [m.publicKey, m] as [string, NotedMember]));
     const account = own();
-    const theirs = page.members().filter(m => m.accountId === account && m.keyringScope === undefined && m.principalHex !== page.id);
+    // (Without the page's log, `page` null: the host's list of its members)
+    const theirs: readonly { readonly principalHex: string; readonly displayName?: string }[] = page
+      ? page.members().filter(m => m.accountId === account && m.keyringScope === undefined && m.principalHex !== page.id)
+      : (summary.members ?? []).filter(m => m.accountId === account && m.keyring === null).map(m => ({ principalHex: m.publicKey }));
     // One browser has one key a page: of two entries said to be the same one, neither is taken for known
     const browsers = theirs.flatMap(m => noted.get(m.principalHex)?.browser ?? []);
     const doubled = new Set(browsers.filter((b, i) => browsers.indexOf(b) !== i));
@@ -349,7 +352,7 @@ export function homeRemovalExtensions(
     let invites = 0;
     /** Home's list, then the device and what it can come back with. */
     const act = async (page: LogApplicationSession) => {
-      if (homeDelegationOf(page, app.logId) && app.session.host) await followHomeDelegation(page, app.session.host);
+      if (homeDelegationOf(page, app.logId)) await followHomeDelegation(page);
       const { remove, unclear, left } = sortEntries(page, summary, record, known);
       let waits = false;
       for (const key of remove) {
@@ -373,30 +376,15 @@ export function homeRemovalExtensions(
       ...(invites ? { invites } : {}),
     });
     if (summary.admissionMode === 'approval') {
-      // Nobody but its approved devices acts there; a private approval page refuses strangers from
-      // reading authority, so fall back to the host's access summary when the reader cannot open it.
+      // Nobody but its approved devices acts there. A private one refuses strangers its authority, and a
+      // read that failed (`syncError`: a sync never throws) shows nobody: then the host's list decides,
+      // so a page that could not be read is never taken for done.
       const reader = await openAs(pageId, logId, createLogIdentity()).catch(() => null);
-      if (reader) {
-        try {
-          await reader.page.sync().catch(() => {});
-          const { remove, unclear, left } = sortEntries(reader.page, summary, record, known);
-          return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left } : { state: 'done', left };
-        } finally { await reader.close(); }
-      }
-      const account = own();
-      const theirs = (summary.members ?? []).filter(m => m.accountId === account && !m.keyring);
-      const browsers = new Map<string, number>();
-      for (const m of theirs) if (m.browser) browsers.set(m.browser, (browsers.get(m.browser) ?? 0) + 1);
-      const remove: string[] = [];
-      const unclear: UnclearEntry[] = [];
-      for (const m of theirs) {
-        if (m.publicKey === record.device || (record.browser && m.browser === record.browser && browsers.get(m.browser) === 1)) {
-          remove.push(m.publicKey);
-        } else if (!known.has(m.publicKey) && (!m.browser || !known.has(m.browser) || (browsers.get(m.browser) ?? 0) > 1)) {
-          unclear.push({ publicKey: m.publicKey, browser: m.browser ?? null, label: '', notedAtMs: m.notedAtMs ?? null });
-        }
-      }
-      return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left: theirs.length } : { state: 'done', left: theirs.length };
+      try {
+        await reader?.page.sync();
+        const { remove, unclear, left } = sortEntries(reader && reader.page.status.syncError === null ? reader.page : null, summary, record, known);
+        return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left } : { state: 'done', left };
+      } finally { await reader?.close(); }
     }
     if (!proposedOf(logId) && (!summary.homeLinked || !seal)) {
       // (On a private page the first device that manages it then links it to Home again)
@@ -427,13 +415,13 @@ export function homeRemovalExtensions(
       }
       const { page, close } = opened;
       try {
-        try {
-          await page.sync();
-        } catch (error) {
-          if (unauthorized(error)) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
-          throw error;
+        await page.sync();
+        if (!page.isMember()) {
+          // A sync keeps what failed: a page that did not answer is not one Home has left
+          const failed = page.status.syncError;
+          if (failed !== null && !unauthorized(Error(failed))) throw Error(failed);
+          throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
         }
-        if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
         const answer = await run(page);
         // This session goes with its keys: the keyring must find those it made for the page (one that put
         // another in its own place is gone, and its keys went with that entry)

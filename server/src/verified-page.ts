@@ -3,7 +3,7 @@
 // the app comes from the page's log, which took it only with its proof. So whatever writes to the log from
 // such a page is that app.
 import { brandImgSrc } from "./brand";
-import { escapeHtml } from "./inject";
+import { escapeHtml } from "./escape";
 
 /** A publication that has this file is a verified page's. */
 export const VERIFIED_FILE = "tendriller-verified.json";

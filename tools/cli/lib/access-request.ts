@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentAccessStatus } from '@tendriller/core';
 import { agentAccessStatus, requestAgentAccess } from '@tendriller/core';
+import { agentHost } from './agent-host.ts';
 import { INSTANCE_FILE, INSTANCE_FORMAT, loadTemplate, workspaceRuntime } from './template-registry.ts';
 import { openWorkspace, workspaceKey } from './workspace.ts';
 
@@ -55,8 +56,8 @@ export const DEFAULT_WAIT_SECONDS = 100;
 
 /** The name a new agent asks under when none is given; the service numbers it when it is taken. */
 export function defaultAgentHandle(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.CLAUDECODE) return 'claude';
-  if (env.CODEX_SANDBOX || env.CODEX_HOME) return 'codex';
+  const host = agentHost(env);
+  if (host) return host === 'claude-code' ? 'claude' : host;
   if (env.GEMINI_CLI) return 'gemini';
   return 'terminal-agent';
 }

@@ -133,7 +133,6 @@ function readManifest(files: ReadonlyMap<string, Uint8Array>): Manifest {
     configuration: {
       ...(isPlainObject(manifest.configuration) ? manifest.configuration : {}),
       ...(manifest.starter ? { starter: manifest.starter } : {}),
-      ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
       ...(isPlainObject(manifest.worker) ? { worker: manifest.worker } : {}),
     },
   };

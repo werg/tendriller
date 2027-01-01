@@ -15,7 +15,7 @@ application command by itself.
 
 ## Immutable assets
 
-The authoritative registry is [`runtime/resources.mjs`](../runtime/resources.mjs).
+The authoritative registry is [`runtime/resources.ts`](../runtime/resources.ts).
 It pins Cactus engine commit `1a028f5a3972b67dd8d8752f882113d475e7ec4c`
 and Whistle model commit `ad73f1468dd5203791e0cc81d31544c553563645`.
 
@@ -116,7 +116,7 @@ network requests:
 
 ```sh
 npm run build
-node scripts/qualify-speech-node.mjs
+node scripts/qualify-speech-node.ts
 ```
 
 That is actual model inference, but it does not qualify getUserMedia,

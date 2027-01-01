@@ -1157,7 +1157,7 @@ export async function holdsPageKeys(tendril: Tendril, logId: string, of: HostKey
 /** What a page reaches its Home's log with (home-delegation.ts): the calls an authority source needs. */
 export type DelegationSource = Pick<LogServiceApi, 'genesisOf' | 'boot' | 'pullAfter' | 'getLatestCheckpoint' | 'certificatesAfter'>;
 
-/** Placeholder for carried source changes (0.4.0 authority sources sync via `hearFrom` / `tell`). */
+/** What a push from a source log says of it: the cut it reached. The news itself is read from the source (`hearFrom`). */
 export interface DelegationChanges { readonly since?: number; readonly cutTimeMs?: number | null }
 
 /**

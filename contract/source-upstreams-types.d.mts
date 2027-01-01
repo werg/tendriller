@@ -18,11 +18,29 @@ export interface UpstreamEntry {
   readonly tree: string;
   /** Imported by this name. Without it the page's files lie under this page's own. */
   readonly as?: string;
+  /** The branch of the upstream to follow, where it is not its default one. */
+  readonly branch?: string;
   readonly update: 'auto' | 'ask';
   /** Authority fields taken from its tendril.json. */
   readonly inherit: readonly string[];
   /** Files of it this page leaves out. */
   readonly omit: readonly string[];
+}
+/** A template as an older tendril.json names it (`templateUpstream` in source-layers.ts). */
+export interface TemplateUpstream {
+  readonly name: string;
+  readonly url: string;
+  readonly logId?: string;
+  readonly manifestHash?: string;
+  readonly kind?: 'home-bundle';
+  readonly releaseKey?: string;
+  readonly releaseChannel?: Record<string, unknown>;
+  readonly branch: string;
+  readonly baseCommitSha: string | null;
+  readonly baseReleaseRev: number | null;
+  readonly baseTreeRoot: string | null;
+  readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
+  readonly trustedSigners?: readonly string[];
 }
 export interface ComposedLayer extends UpstreamEntry {
   readonly files: number;
@@ -54,7 +72,7 @@ export interface FetchedPin {
   readonly files: SourceFiles;
 }
 export interface UpstreamView {
-  readonly name: string; readonly from: string; readonly log: string; readonly pin: string; readonly tree: string; readonly as?: string; readonly update: 'auto' | 'ask';
+  readonly name: string; readonly from: string; readonly log: string; readonly pin: string; readonly tree: string; readonly as?: string; readonly branch?: string; readonly update: 'auto' | 'ask';
   readonly inherit?: readonly string[]; readonly omit?: readonly string[];
 }
 export interface UpstreamFailure { readonly code: string; readonly message: string }
@@ -72,6 +90,7 @@ export interface UpstreamListing {
   readonly commitSha: string | null;
   readonly upstreams: readonly UpstreamListed[];
   readonly problem?: UpstreamFailure;
+  /** Said where the manifest names its upstream in the older form, which an update turns into a list. */
   readonly template?: string;
 }
 /** What an update did with one entry. */
@@ -87,6 +106,8 @@ export interface UpstreamUpdates {
   readonly outcome?: string | null;
   readonly conflictRef?: string;
   readonly fetched?: readonly string[];
+  /** The older manifest named the upstream as a template; the commit lists it. */
+  readonly adopted?: true;
   readonly upstreams: readonly UpstreamUpdate[];
 }
 /** The commit an operation made. */
@@ -107,6 +128,8 @@ export interface AddUpstreamOptions extends UpstreamWrite {
 export interface AddedUpstream extends UpstreamWritten {
   readonly upstream: UpstreamView & { readonly files: number; readonly offers?: readonly string[]; readonly withheld?: readonly string[] };
 }
+/** `left`: files of the page's own that covered some of a removed library's. */
+export interface RemovedUpstream extends UpstreamWritten { readonly removed: Pick<UpstreamView, 'name' | 'from'> & Partial<UpstreamView>; readonly left?: readonly string[] }
 export interface RemoveUpstreamOptions extends UpstreamWrite { readonly name: string }
 export interface UpdateUpstreamsOptions extends UpstreamWrite {
   readonly name?: string; readonly auto?: boolean; readonly commit?: string; readonly from?: string; readonly allowRewind?: boolean; readonly acceptRules?: boolean;

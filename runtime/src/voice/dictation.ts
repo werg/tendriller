@@ -1,13 +1,14 @@
 // First-class ergonomic on-device ASR helpers for normal Tendriller page code.
-// Shares the verified per-tab Cactus Whistle WASM worker so apps never double-load the model.
+// Shares the verified per-tab speech worker so apps never double-load the model.
 import type { RuntimeApi } from "../../../contract/index.ts";
-import { loadSpeechResources, loadTinyAsrResources } from "./resources";
-import { decodeAudioToPcm16k, getSharedSpeechWorker } from "./shared-worker";
+import { decodeAudioToPcm16k } from "./shared-worker";
 import {
   isBrowserLocalAvailable,
+  openSpeechEngine,
   resolveSpeechLanguage,
   selectAsrEngine,
   startBrowserLocalStream,
+  supportedSpeechTag,
 } from "./asr-engine";
 import { createVoice } from "./index";
 import type {
@@ -33,13 +34,12 @@ export type {
  * `{ type: "final", text, language, startedAtMs, endedAtMs }` on finish.
  */
 export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): DictationStream {
-  const languageTag = options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
-  const resolvedBackend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
-  const resolvedLang = resolveSpeechLanguage(languageTag, {
-    fallbackLanguage: options.fallbackLanguage,
-    engine: options.engine ?? options.voiceConfig?.asr,
-    voiceConfig: options.voiceConfig,
+  const engine = options.engine ?? options.voiceConfig?.asr;
+  const languageTag = supportedSpeechTag(options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US", {
+    fallbackLanguage: options.fallbackLanguage, engine, voiceConfig: options.voiceConfig,
   });
+  const resolvedBackend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
+  const resolvedLang = resolveSpeechLanguage(languageTag, { engine, voiceConfig: options.voiceConfig });
 
   const buffer: TranscriptEvent[] = [];
   let notifyWaiter: (() => void) | null = null;
@@ -153,8 +153,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       });
       stopImpl = () => {
         push({ type: "status", state: "finalizing", engine: resolvedBackend });
-        transcriber.flush();
-        setTimeout(() => { transcriber.dispose(); close(); }, 150);
+        void transcriber.finish().finally(close);
       };
       cancelImpl = () => {
         transcriber.dispose();
@@ -163,7 +162,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       try {
         await transcriber.start();
       } catch (err) {
-        push({ type: "status", state: "error", message: err instanceof Error ? err.message : String(err), engine: "whistle" });
+        push({ type: "status", state: "error", message: err instanceof Error ? err.message : String(err), engine: resolvedBackend });
         transcriber.dispose();
         close();
       }
@@ -176,6 +175,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
         asr: resolvedBackend,
         ...(options.context ? { context: options.context } : {}),
       };
+      let recording = false;
       const voice = createVoice(runtime, {
         consentMode: "auto",
         voiceConfig: mergedVoiceConfig,
@@ -204,6 +204,11 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
             push({ type: "status", state: "error", message: st.message, engine: resolvedBackend });
             voice.dispose();
             close();
+          } else if (recording && !voice.capturing) {
+            // Ended without text: Stop sensors, a hidden page, or the microphone's own limits.
+            push({ type: "status", state: "idle", message: st.message, engine: resolvedBackend });
+            voice.dispose();
+            close();
           }
         },
       });
@@ -220,7 +225,14 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
         voice.dispose();
         close();
       };
-      await voice.startCapture();
+      const starting = voice.startCapture();
+      recording = true;
+      await starting;
+      if (!closed && !voice.capturing) {
+        push({ type: "status", state: "idle", engine: resolvedBackend });
+        voice.dispose();
+        close();
+      }
     } catch (err) {
       push({ type: "status", state: "error", message: err instanceof Error ? err.message : String(err), engine: resolvedBackend });
       close();
@@ -251,6 +263,8 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
   };
 }
 
+const TRANSCRIBE_WINDOW_SAMPLES = 16_000 * 28;
+
 /**
  * One-shot on-device transcription of any Blob, File, ArrayBuffer, AudioBuffer, or Float32Array.
  * Splits recordings longer than 28 seconds automatically and joins the resulting text.
@@ -261,68 +275,31 @@ export async function transcribeAudio(
   audio: Blob | ArrayBuffer | AudioBuffer | Float32Array,
   options: TranscribeAudioOptions = {},
 ): Promise<{ text: string; language: string; durationMs: number }> {
-  const languageTag = options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
-  const backend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
-  const language = resolveSpeechLanguage(languageTag, {
-    fallbackLanguage: options.fallbackLanguage,
-    engine: backend,
-    voiceConfig: options.voiceConfig,
+  const languageTag = supportedSpeechTag(options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US", {
+    fallbackLanguage: options.fallbackLanguage, engine: options.engine ?? options.voiceConfig?.asr, voiceConfig: options.voiceConfig,
   });
+  const backend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
   if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-  if (backend === "tinyasr") {
-    const tiny = await loadTinyAsrResources(runtime, languageTag, options.voiceConfig, options.signal);
-    const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), tiny.wasm_sha256, "tinyasr");
-    const release = worker.retain();
-    try {
-      const [pcm] = await Promise.all([
-        decodeAudioToPcm16k(audio, options.sampleRate ?? 16000),
-        worker.ensureInitTinyAsr(tiny, { onProgress: options.onProgress, signal: options.signal }),
-      ]);
-      const windowSamples = 16_000 * 28;
-      const parts: string[] = [];
-      for (let offset = 0; offset < pcm.length; offset += windowSamples) {
-        if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-        const slice = pcm.subarray(offset, Math.min(pcm.length, offset + windowSamples));
-        if (slice.length < 160) continue;
-        const chunkText = await worker.transcribe(slice, tiny.pack.language, {
-          signal: options.signal,
-          context: options.context ?? options.voiceConfig?.context,
-        });
-        if (chunkText) parts.push(chunkText);
-      }
-      return {
-        text: parts.join(" ").trim(),
-        language: tiny.pack.language,
-        durationMs: Math.round((pcm.length / 16000) * 1000),
-      };
-    } finally {
-      release();
-    }
-  }
-  const speech = await loadSpeechResources(runtime, options.signal);
-  const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256, "whistle");
-  const release = worker.retain();
+  // Decode first, so an unreadable file fails before any model downloads.
+  const pcm = await decodeAudioToPcm16k(audio, options.sampleRate ?? 16000, Infinity);
+  const engine = await openSpeechEngine(runtime, backend, languageTag, options);
   try {
-    const [pcm] = await Promise.all([
-      decodeAudioToPcm16k(audio, options.sampleRate ?? 16000),
-      worker.ensureInit(speech, { onProgress: options.onProgress, signal: options.signal }),
-    ]);
-    const windowSamples = 16_000 * 28;
+    const context = options.context ?? options.voiceConfig?.context;
     const parts: string[] = [];
-    for (let offset = 0; offset < pcm.length; offset += windowSamples) {
+    for (let offset = 0; offset < pcm.length; offset += TRANSCRIBE_WINDOW_SAMPLES) {
       if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-      const slice = pcm.subarray(offset, Math.min(pcm.length, offset + windowSamples));
+      const slice = pcm.subarray(offset, Math.min(pcm.length, offset + TRANSCRIBE_WINDOW_SAMPLES));
       if (slice.length < 160) continue; // ignore <10ms trailing sliver
-      const chunkText = await worker.transcribe(slice, language, { signal: options.signal });
-      if (chunkText) parts.push(chunkText);
+      const text = await engine.worker.transcribe(slice, engine.language, { signal: options.signal, context });
+      if (text) parts.push(text);
     }
     return {
       text: parts.join(" ").trim(),
-      language,
+      language: engine.language,
       durationMs: Math.round((pcm.length / 16000) * 1000),
     };
   } finally {
-    release();
+    engine.release();
   }
 }
 

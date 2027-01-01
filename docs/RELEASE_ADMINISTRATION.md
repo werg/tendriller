@@ -24,8 +24,8 @@ From a Tendriller checkout with its tools installed and GitHub environment
 administration available, use the same production workspace throughout.
 
 ```sh
-node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team --check
-node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team
+node scripts/install-release-channels.ts --workspace "$WORKSPACE" --team tendriller-team --check
+node scripts/install-release-channels.ts --workspace "$WORKSPACE" --team tendriller-team
 ```
 
 Give the returned review link to the owner. After approval, use the ID
@@ -33,7 +33,7 @@ from that request to finish setup. The owner never needs to copy log IDs
 between services.
 
 ```sh
-node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team --request "$REQUEST_ID"
+node scripts/install-release-channels.ts --workspace "$WORKSPACE" --team tendriller-team --request "$REQUEST_ID"
 ```
 
 The installer verifies the active policy and all three public log IDs.
@@ -51,7 +51,7 @@ the installed settings and cannot authorize their own installation.
    recovery. A fresh installation cannot authorize its own installation.
 2. Protect main in werg/tendriller, werg/chronolog and werg/chronolog-os.
    Limit the GitHub environments below to main. Check that the release jobs
-   in [the policy](https://github.com/werg/tendriller/blob/main/contract/release-plan.mjs) match the workflows.
+   in [the policy](https://github.com/werg/tendriller/blob/main/contract/release-plan.ts) match the workflows.
 3. Sign in with the repository owner's GitHub account, open the team's Home
    and select **Enable automated releases**. Review the three public log IDs
    under **GitHub configuration and key management**. Retain a trusted copy.

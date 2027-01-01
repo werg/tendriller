@@ -38,7 +38,7 @@ import type { GroupDeclaration, KeyGroupPolicy } from './log-groups.ts';
 import type { ForkSeed } from './log-forks.ts';
 import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
-import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
+import { homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
 import { AGENTS_GROUP, confirmPublishers, publishingGrants } from './log-assistants.ts';
 import { givesPublishing, publishingRights } from '../contract/assistant-publishing.ts';
@@ -724,7 +724,7 @@ export function watchAccountRoles(
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, fetch: doFetch = fetch, signal, syncIntervalMs, settlement,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints, onPictures,
   deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
@@ -1186,15 +1186,22 @@ export async function openLogPage({
     };
     renewGuest = async () => {
       if (app.status.phase === 'closed' || !page.accountId || app.isMember() || !writesAsGuest()) return;
-      const signedIn = await attestation().catch(() => null);
+      const renewIn = (ms: number): void => {
+        clearTimeout(guestRenewal);
+        guestRenewal = setTimeout(() => { void renewGuest().catch(() => {}); }, ms);
+        (guestRenewal as { unref?: () => void }).unref?.();
+      };
+      let signedIn: Awaited<ReturnType<typeof attestation>>;
+      try { signedIn = await attestation(); } catch (error) {
+        // Offline as the last one ran out: without another, the writes of this visit would be refused from then on
+        if (unreachable(error as Caught)) renewIn(30_000);
+        return;
+      }
       if (!signedIn) return;
       // A guest's writes carry a name only once it kept one here; otherwise it writes anonymously
       const displayName = await names.guestName();
-      clearTimeout(guestRenewal);
       app.writeAsGuest({ accountId: page.accountId, attestation: signedIn, ...(displayName !== undefined ? { displayName } : {}) });
-      const left = signedIn.expiresAtMs - Date.now();
-      guestRenewal = setTimeout(() => { void renewGuest().catch(() => {}); }, Math.max(30_000, left - 120_000));
-      (guestRenewal as { unref?: () => void }).unref?.();
+      renewIn(Math.max(30_000, signedIn.expiresAtMs - Date.now() - 120_000));
     };
     const account = page.accountId;
     if (!app.isMember() && account && !page.invite) {
@@ -1341,7 +1348,7 @@ export async function openLogPage({
         for (let tries = 0; tries < maxAttempts && !closed(); tries++) {
           // A Home on its way is one a person is setting up now: look again sooner than for the rest
           const delayMs = Math.min(latest.homeComing ? 15_000 : 60_000, 3_000 * (2 ** Math.min(tries, 5)));
-          await new Promise(resolve => setTimeout(resolve, delayMs));
+          await new Promise(resolve => { (setTimeout(resolve, delayMs) as { unref?: () => void }).unref?.(); });
           if (closed()) break;
           // What the host said before Home had its inbox key never gets it: ask again
           if (latest.homeComing) latest = await askPage().catch(() => latest);
@@ -1354,17 +1361,6 @@ export async function openLogPage({
       })();
     };
     const linkHome = async (info: PageLogInfo): Promise<void> => { if (await linkWaits(info)) linkLater(info); };
-    // Any member moves the page to Home's latest list and its team's latest roster (the host does
-    // too, as the page's central access keyring; on a paranoid page, or with central access off,
-    // only members do)
-    const followHome = async ({ sync = true }: { readonly sync?: boolean } = {}): Promise<void> => {
-      if (sync) await app.sync().catch(() => {});
-      const [home, roster] = await Promise.allSettled([
-        followHomeDelegation(app, homeSource, { sync: false }),
-        followRosterDelegation(app, rosterSource, { sync: false }),
-      ]);
-      for (const settled of [home, roster]) if (settled.status === 'rejected') throw settled.reason;
-    };
     // Keeping the log in step with the host's page record is housekeeping, done once the device is
     // open: the agents' and the owner's roles (a refusal, say a role only the creator may change,
     // never keeps the page from opening; the next open, or `refreshRoles`, tries again), the Home
@@ -1387,7 +1383,6 @@ export async function openLogPage({
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
       await step('invited-accounts', () => nameInvitedAccounts(app));
       await step('home-link', () => linkHome(info));
-      await step('home-follow', () => followHome({ sync: false }));
       if (info.owner && !handoverDeferred) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
       // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
       await step('central-access', async () => { if (await keepCentral(info)) linkLater(info); });
@@ -1438,7 +1433,7 @@ export async function openLogPage({
       if (now.owner) await syncOwnerRole(app, now.owner);
       await nameInvitedAccounts(app);
       await linkHome(now).catch(() => null);
-      await followHome().catch(() => null);
+      await app.sync(); // Hears what Home and the team's roster say now
       if (now.owner && !handoverDeferred) await giveAwayAgentCreation(app, now.owner);
       if (await keepCentral(now).catch(() => false)) linkLater(now);
       await retireInviteKeyrings(app).catch(() => {});

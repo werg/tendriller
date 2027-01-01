@@ -472,7 +472,10 @@ export function createXtermTerminal(
     themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   }
 
-  wrap.addEventListener('pointerdown', () => term.focus());
+  wrap.addEventListener('pointerdown', ev => {
+    if ((ev.target as Element | null)?.closest?.('button, .xt-ask, .xt-hint')) return;
+    term.focus();
+  });
 
   const formatAnsiPrompt = (): string => (isLightMode(doc)
     ? `\x1b[1;38;2;22;92;67m${prompt()}\x1b[0m `
@@ -674,19 +677,23 @@ export function createXtermTerminal(
     return false;
   };
 
-  // Clipboard Copy (Ctrl+Shift+C / Cmd+C when text selected) & Paste (Ctrl+Shift+V / Cmd+V)
+  // Clipboard Copy (Ctrl+C when text selected, Ctrl+Shift+C / Cmd+C) & Paste (Ctrl+V in inline shell, Ctrl+Shift+V / Cmd+V)
   term.attachCustomKeyEventHandler(ev => {
     if (ev.type !== 'keydown') return ev.type !== 'keyup' || kitty(ev);
-    const isCopy = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'c';
-    if (isCopy && term.hasSelection()) {
+    const keyLower = ev.key.toLowerCase();
+    const isExplicitCopy = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && keyLower === 'c';
+    const isPlainCtrlCopy = ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && keyLower === 'c' && term.hasSelection();
+    if ((isExplicitCopy || isPlainCtrlCopy) && term.hasSelection()) {
       const sel = term.getSelection();
       if (sel && navigator.clipboard?.writeText) void navigator.clipboard.writeText(sel).catch(() => {});
+      if (isPlainCtrlCopy) term.clearSelection();
       return false;
     }
     // Paste is the browser's own: xterm leaves the key alone and the browser fires a paste event
     // (below), so Firefox and Safari need no clipboard permission prompt.
-    const isPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'v';
-    if (isPaste) return false;
+    const isExplicitPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && keyLower === 'v';
+    const isInlineCtrlPaste = isInlineShell && !rawKeys && ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && keyLower === 'v';
+    if (isExplicitPaste || isInlineCtrlPaste) return false;
     // The browser's own developer tools
     if (ev.ctrlKey && ev.shiftKey && /^[ij]$/iu.test(ev.key)) return false;
     return kitty(ev);
@@ -791,7 +798,12 @@ export function createXtermTerminal(
     } catch {}
   };
   requestAnimationFrame(doFit);
-  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
+  let fitRaf = 0;
+  const scheduleFit = (): void => {
+    if (fitRaf) return;
+    fitRaf = requestAnimationFrame(() => { fitRaf = 0; doFit(); });
+  };
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleFit) : null;
   ro?.observe(host);
 
   /** Clear and write the output again; a reader who scrolled up stays there. */
@@ -1142,7 +1154,24 @@ export function createXtermTerminal(
       cursor = next.length;
       redrawInlinePrompt();
     }
-    hintEl.textContent = items.join('   ');
+    hintEl.replaceChildren(...items.map(item => {
+      const chip = doc.createElement('button');
+      chip.type = 'button';
+      chip.textContent = item;
+      chip.style.cssText = 'background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:0 .35rem;border-radius:3px';
+      chip.onclick = () => {
+        const suffix = item.endsWith('/') ? '' : ' ';
+        const curPrefix = lineBuf.slice(0, cursor);
+        const space = curPrefix.lastIndexOf(' ');
+        const next = (space >= 0 ? `${curPrefix.slice(0, space + 1)}${item}` : item) + suffix;
+        lineBuf = next + lineBuf.slice(cursor);
+        cursor = next.length;
+        hintEl.hidden = true;
+        redrawInlinePrompt();
+        term.focus();
+      };
+      return chip;
+    }));
     hintEl.hidden = false;
   };
 
@@ -1255,6 +1284,27 @@ export function createXtermTerminal(
       void handleTabComplete();
       return;
     }
+    if (!hintEl.hidden) hintEl.hidden = true;
+    if (data === '\x1b') return;
+    if (data === '\x1b[1;5D' || data === '\x1b[1;3D' || data === '\x1bb') { // Ctrl+Left / Alt+Left / Alt+B (word back)
+      const before = lineBuf.slice(0, cursor);
+      const match = before.match(/(\S+\s*|\s+)$/u);
+      if (match) { cursor -= match[0].length; redrawInlinePrompt(); }
+      return;
+    }
+    if (data === '\x1b[1;5C' || data === '\x1b[1;3C' || data === '\x1bf') { // Ctrl+Right / Alt+Right / Alt+F (word forward)
+      const after = lineBuf.slice(cursor);
+      const match = after.match(/^(\s*\S+|\s+)/u);
+      if (match) { cursor += match[0].length; redrawInlinePrompt(); }
+      return;
+    }
+    if (data === '\x1b\x7f' || data === '\x1b\b') { // Alt+Backspace (delete previous word)
+      const before = lineBuf.slice(0, cursor).replace(/\S+\s*$/u, '');
+      lineBuf = before + lineBuf.slice(cursor);
+      cursor = before.length;
+      redrawInlinePrompt();
+      return;
+    }
     if (data === '\x7f' || data === '\b') {
       if (cursor > 0) {
         lineBuf = lineBuf.slice(0, cursor - 1) + lineBuf.slice(cursor);
@@ -1360,6 +1410,7 @@ export function createXtermTerminal(
       clearRunningLine();
       clearTimeout(resizeTimer);
       clearTimeout(keyTimer);
+      if (fitRaf) cancelAnimationFrame(fitRaf);
       ro?.disconnect();
       themeObserver?.disconnect();
       linkProvider?.dispose?.();

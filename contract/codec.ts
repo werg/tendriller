@@ -22,6 +22,38 @@ export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/** The SHA-256 of `bytes` in lowercase hex. */
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  return bytesToHex(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)));
+}
+
+/** Node's `Buffer`, where there is one: this file is also built without Node's types. */
+const nodeBuffer = (globalThis as unknown as { Buffer?: {
+  from(buffer: ArrayBufferLike, byteOffset: number, length: number): { toString(encoding: 'base64'): string };
+  from(text: string, encoding: 'base64'): ArrayLike<number>;
+} }).Buffer;
+
+/** Encode raw bytes as padded base64. */
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (nodeBuffer) return nodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  const native = (bytes as { toBase64?: () => string }).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** Decode padded base64. */
+export function base64ToBytes(text: string): Uint8Array<ArrayBuffer> {
+  if (nodeBuffer) return new Uint8Array(nodeBuffer.from(text, 'base64'));
+  const { fromBase64 } = Uint8Array as { fromBase64?: (input: string) => Uint8Array<ArrayBuffer> };
+  if (typeof fromBase64 === 'function') return fromBase64.call(Uint8Array, text);
+  const binary = atob(text);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
 /**
  * Encode raw bytes as unpadded base64url.
  */

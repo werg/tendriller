@@ -180,7 +180,9 @@ export function createPageAi(options: PageAiOptions = {}) {
           }
         }
       }
-      return donePayload ?? { ok: true, text: '' };
+      // What came before a stream broke off is not the answer
+      if (!donePayload) throw Object.assign(new Error('The AI answer broke off before it was complete'), { code: 'stream_incomplete' });
+      return donePayload;
     },
 
     /** Run a structured JSON extraction call (`json: true` + optional `schema`). */

@@ -69,7 +69,7 @@ Downgrades keep every page; pages above the new active limit stay active until i
 ## Fairness guarantees
 
 - **Hitting a quota never locks or deletes data:** Local Chronolog state stays readable and editable offline. Downgrading from Pro or Team to Free keeps all existing pages; creating a page above the Free active-page limit archives an idle page first, and archived pages stay listed and restorable.
-- **No surprise overage bills:** Pay-as-you-go (PAYG) is off by default. When enabled on Pro or Team, a monthly safety spend cap (default `$25`) stops overages cleanly unless the owner raises or disables the cap in `/dashboard/billing`.
+- **No surprise overage bills:** Pay-as-you-go (PAYG) is off by default. When enabled on Pro or Team, a monthly safety spend cap (default `$25`) stops overages cleanly unless the owner raises or disables the cap in `/dashboard/billing`. Overage is reported every 15 minutes; what the last minutes of a month used is reported at the start of the next, by the plan and choice the month ended with.
 - **7-day renewal grace period:** Failed renewals keep Pro/Team features active for 7 days before downgrading non-destructively to Free.
 - **Merchant of Record:** Subscriptions, invoices, and global VAT/sales tax are processed by Polar.sh.
 

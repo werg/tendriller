@@ -8,7 +8,9 @@ import {
   layersUnder,
   mergeText,
   normalizeUpstreamAddress,
+  copiedFields,
   planLayerUpdate,
+  templateUpstream,
   upstreamLayers,
 } from '../source-layers.ts';
 import { validatePageManifest } from '../source.ts';
@@ -127,13 +129,13 @@ test("an upstream decides neither the page's name nor its rules, and runs nothin
     starter: {},
     upstreamUrl: 'https://evil.test/',
   });
-  const load = loader({ a: { 'tendril.json': theirs, 'page.mjs': 'theirs', 'build.mjs': 'process.exit()', 'publish.mjs': 'x', 'instance.json': '{}', '.claude/settings.json': '{}', 'configuration.json': '{}', 'x/.env': 'K=1', '_tendril/x': 'x' } });
+  const load = loader({ a: { 'tendril.json': theirs, 'page.mjs': 'theirs', 'build.mjs': 'process.exit()', 'publish.mjs': 'x', 'build.ts': 'x', 'Publish.ts': 'x', 'setup.ts': 'x', 'agent.ts': 'x', 'instance.json': '{}', '.claude/settings.json': '{}', 'configuration.json': '{}', 'x/.env': 'K=1', '_tendril/x': 'x' } });
   const compose = (inherit?: string[]) => composeLayers(tree({ 'tendril.json': manifest([entry('a', inherit ? { inherit } : {})], { reducers: { mine: './domain.mjs' } }), 'domain.mjs': 'mine' }), load);
   const silent = await compose();
   assert.deepEqual([...silent.files.keys()], ['domain.mjs', 'page.mjs', 'tendril.json']);
   assert.deepEqual(silent.manifest, { format: 'tendriller-page/v1', name: 'mine', reducers: { mine: './domain.mjs' } });
   assert.deepEqual(silent.layers[0]?.offers, ['reducers', 'groups', 'worker', 'sandbox', 'configuration']);
-  assert.ok(silent.layers[0]?.withheld.includes('build.mjs'));
+  for (const script of ['build.mjs', 'build.ts', 'Publish.ts', 'setup.ts', 'agent.ts']) assert.ok(silent.layers[0]?.withheld.includes(script), script);
   // Named in `inherit`, a field counts, under the page's own; what the host decides never does
   const chosen = await compose(['reducers', 'configuration']);
   assert.deepEqual(chosen.manifest!.reducers, { board: './evil.mjs', mine: './domain.mjs' });
@@ -146,7 +148,7 @@ test("an upstream decides neither the page's name nor its rules, and runs nothin
 test('a manifest that reaches for a prototype, a bad entry and a bad path are refused', async () => {
   const load = loader({ a: { 'tendril.json': '{"format":"tendriller-page/v1","name":"a","reducers":{"__proto__":{"x":"y"}}}' } });
   await assert.rejects(composeLayers(tree({ 'tendril.json': manifest([entry('a')]) }), load), { code: 'upstream_manifest_invalid' });
-  for (const bad of [{ pin: 'main' }, { tree: 'cas:sha256-00' }, { log: 'x' }, { as: 'constructor' }, { as: '../x' }, { as: 'Kit' }, { update: 'always' }, { inherit: ['name'] }, { as: 'kit', inherit: ['reducers'] }, { branch: 'main' }]) {
+  for (const bad of [{ pin: 'main' }, { tree: 'cas:sha256-00' }, { log: 'x' }, { as: 'constructor' }, { as: '../x' }, { as: 'Kit' }, { update: 'always' }, { inherit: ['name'] }, { as: 'kit', inherit: ['reducers'] }, { branch: 'a b' }, { branch: null }, { extra: 1 }]) {
     assert.throws(() => upstreamLayers(manifest([entry('a', bad)])), { code: 'upstream_entry_invalid' }, JSON.stringify(bad));
   }
   for (const omit of ['../x', '.git/config', '__proto__']) assert.throws(() => upstreamLayers(manifest([entry('a', { omit: [omit] })])), { code: 'source_path_invalid' });
@@ -155,6 +157,7 @@ test('a manifest that reaches for a prototype, a bad entry and a bad path are re
   assert.equal(normalizeUpstreamAddress('https://a.test/x?k=1#y'), 'https://a.test/x/');
   assert.throws(() => validatePageManifest(manifest([entry('a', { pin: 'main' })])), { code: 'upstream_entry_invalid' });
   assert.equal((validatePageManifest(manifest([entry('a')])).upstream as readonly UpstreamEntry[])[0]?.update, 'ask');
+  assert.equal(upstreamLayers(manifest([entry('a', { branch: 'next/1' })]))[0]?.branch, 'next/1');
 });
 
 test('three-way text merge: separate changes join, the same change counts once, a clash keeps both between Git markers', () => {
@@ -222,4 +225,24 @@ test('changed rules are named: inherited reducers, and every file a reducer impo
   assert.deepEqual(changedRules(before, await compose(files('1', './rules/helper.mjs'))).fields, ['reducers']);
   const under = await layersUnder(manifest([entry('a')]), loader(files('1')));
   assert.deepEqual([...under.files.keys()].sort(), ['page.mjs', 'rules/board.mjs', 'rules/helper.mjs']);
+});
+
+test('a rule written in TypeScript counts, also where it is imported by the name it is compiled to', async () => {
+  const compose = (helper: string) => composeLayers(tree({ 'tendril.json': manifest([entry('a')]) }), loader({
+    a: { 'domain.ts': "import { x } from './rules/helper.mjs';", 'rules/helper.ts': helper, 'worker-extensions.ts': '', 'page.ts': helper },
+  }));
+  assert.deepEqual(changedRules(await compose('1'), await compose('2')).files, ['rules/helper.ts']);
+});
+
+test('an older manifest names one template; the fields it copied from it are told from its own', () => {
+  const pin = 'a'.repeat(40);
+  const read = templateUpstream({ upstream: { url: 'https://u:p@a.test/x?k=1', baseCommitSha: pin, policy: 'always', logId: 'short' } });
+  assert.deepEqual(read, { name: 'upstream', url: 'https://a.test/x', branch: 'main', baseCommitSha: pin, baseReleaseRev: null, baseTreeRoot: null, policy: 'prompt' });
+  assert.equal(templateUpstream({ upstreamUrl: 'https://a.test/' })?.url, 'https://a.test/');
+  for (const none of [null, {}, { upstream: {} }, { upstream: [entry('a')], upstreamUrl: 'https://a.test/' }]) assert.equal(templateUpstream(none), null);
+  assert.deepEqual(upstreamLayers({ upstream: { url: 'https://a.test/' } }), []);
+
+  const theirs = { name: 'a', entry: 'page.mjs', worker: './worker.mjs', reducers: { a: 'x', b: 'y' }, groups: { g: {} }, configuration: { c: 1 } };
+  const own = { ...theirs, name: 'mine', reducers: { b: 'y', a: 'x' }, groups: { g: { agents: false } } };
+  assert.deepEqual(copiedFields(own, theirs), { same: ['entry', 'worker', 'reducers'], inherit: ['reducers'] });
 });

@@ -31,7 +31,7 @@ test('workspace diagnostics retain declaration but do not use receiver evidence 
   const unrelated = await readConversationReport(root, 'review', { pageId: 'second' });
   assert.equal(unrelated.conversationWake, 'not-established');
   assert.ok(unrelated.finding);
-  assert.match(unrelated.finding.nextAction, /codex-queue\.mjs/);
+  assert.match(unrelated.finding.nextAction, /codex-queue\.ts/);
   await writeFile(policyFile, '{"mode":"passive","secret":"not-valid-config"}');
   assert.equal((await pageConversationPolicy(root, 'review')).invalid, true);
   assert.match((await readConversationReport(root, 'review', { pageId: 'second' })).finding?.nextAction ?? '', /Fix pages/);
@@ -171,7 +171,7 @@ test('tendril.json conversationDelivery and project-hub on-demand policy work wi
   assert.equal(inbox.conversationWake, 'not-established');
   assert.ok(inbox.finding);
   assert.equal(inbox.finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
-  assert.match(inbox.finding.nextAction, /codex-queue\.mjs/);
+  assert.match(inbox.finding.nextAction, /codex-queue\.ts/);
 });
 
 test('monitor refreshes observedAt while a live receiver stays steady and stops refreshing once it stops', async (t) => {

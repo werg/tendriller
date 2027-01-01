@@ -29,7 +29,7 @@ mode keeps none of what follows.
    the keyring is on the log from its first entry with the page's keys, and the seal comes along
    (`firstHomeKeyring`), so Home opens the page from its first moment. A page made before its owner
    had a Home is linked later: an administrator that holds the current key of every group it
-   belongs to (`session/log-home-keyring.mjs` `linkPageToHome`) makes a 32-byte secret, seals it to
+   belongs to (`session/log-home-keyring.ts` `linkPageToHome`) makes a 32-byte secret, seals it to
    the inbox key (`tendriller/home-keyring/v1`, bound to the log id and the keyring key), stores
    the seal at the host (`PUT _tendril/log/home-seal`) and admits the keyring the secret derives
    (`keyring:home`, sealing it the keys in the same step). A device that joined a moment ago retries
@@ -57,7 +57,7 @@ mode keeps none of what follows.
    every group it belongs to also admits a reader keyring `keyring:invite:<inviteId>`, whose keys
    derive from the token (HKDF `tendriller/invite-keyring/v1` over the log id, then the keyring
    chain), with its wrap key in the same fact (`member_wrap_key`), and seals it every epoch
-   (`session/log-invite-keyring.mjs`). The invitee's device joins with the invite, derives the same
+   (`session/log-invite-keyring.ts`). The invitee's device joins with the invite, derives the same
    keyring and adopts the keys (`admission.redeem`): nobody else need be online. The keyring is a
    reader, so it carries the groups a reader holds; a group declared for writers or owners only still
    waits for an online member. It retires (rotating the keys) when the invite is withdrawn, and when
@@ -70,7 +70,7 @@ mode keeps none of what follows.
    page). Home's Worker opens a page's log as that keyring, through Home's account route
    (`_tendril/account/t/<page>/log/<sub>`, owner only; the host's `access` summary, the page's Home
    seal, email binding, central access, and the signed log methods), with the page closed
-   (`homePages.*` in `session/log-home.mjs`): who holds access, approve or decline join requests,
+   (`homePages.*` in `session/log-home.ts`): who holds access, approve or decline join requests,
    remove a device, **Create invite link** (an invite on the page's log whose link carries the page
    keys, email-bound through the host when an address is given), and central access. A paranoid page
    has no keyring: Home lists its requests and sends the owner to the page.
@@ -92,7 +92,7 @@ mode keeps none of what follows.
 
 ## Access through Home
 
-`session/log-home-delegation.mjs`, `server/src/home-delegation.ts`, Chronolog's
+`session/log-home-delegation.ts`, `server/src/home-delegation.ts`, Chronolog's
 `chronolog-delegation-view/v1`.
 
 - **Home publishes.** Home's Worker publishes its delegation view (`delegation`, entries
@@ -175,7 +175,7 @@ mode keeps none of what follows.
   more, or that its members move it). Its alarm retries the rest, six at a time, 15 seconds after
   and each time four times later up to an hour, until every follower is current. Paranoid pages and
   pages with central access off are moved by any member device as it opens
-  (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's `refreshRoles`.
+  (a sync of the page's log hears its sources), and by an administrator's `refreshRoles`.
 - **No `@signed-in` grant.** A page that follows Home takes its `@signed-in` grant away in the
   same step: a signed-in device holds a role only from Home's list, its account's role on the page
   (the owner, agents), an organization grant (`org:<group>`), an invite or its own approval. Devices
@@ -216,10 +216,10 @@ delivers keys to new devices with nobody else online. On by default for non-para
 paranoid ones (`server/src/central-access.ts`).
 
 - The host makes a 32-byte secret per log lazily (DO key `central_access`) and offers the public
-  keys the secret derives (`contract/keyring.mjs`, account `keyring:central`) to an owner's device
+  keys the secret derives (`contract/keyring.ts`, account `keyring:central`) to an owner's device
   in `log/page` (`centralAccess`), before the page has a log too. The device that makes the log
   admits it as a **key courier** with its wrap key in the log's first fact, the first keys sealed to
-  it in the same request (`session/log-central-access.mjs` `firstCentralAccess`): the page never
+  it in the same request (`session/log-central-access.ts` `firstCentralAccess`): the page never
   exists without them. Turned on later, an administrator device admits it (`syncCentralAccess`, run
   by `openLogPage`). Members seal it every epoch's keys; owner-only groups include it like the owner's other keyrings.
 - After each authority change the host, as that keyring, seals the current keys to every member the
@@ -239,7 +239,7 @@ paranoid ones (`server/src/central-access.ts`).
 
 The account's choice (`accounts.host_keys`, `server/src/host-keys.ts`): the host keeps no key to Home
 nor to any private page, those made later included. Home carries it out (`hostKeys.leave`,
-`session/log-home.mjs`) in this order, and goes on where it stopped when it opens next:
+`session/log-home.ts`) in this order, and goes on where it stopped when it opens next:
 
 1. Home's central access goes, and its hosted recovery copy. The recovery code is a new one if the
    host ever held the old.
@@ -261,7 +261,7 @@ because nothing else opens them on a new device.
 ## Devices joined while you were away
 
 A device keeps in its own store which devices of its person's account they have seen on this page
-(`session/log-arrivals.mjs`), and names the others when it opens, with how and when each got in as
+(`session/log-arrivals.ts`), and names the others when it opens, with how and when each got in as
 the log says it, to confirm or remove. The host cannot mark one as seen. On Home a confirmation is
 also written to the access directory under the signing device's key; another device takes it only from
 a device its person already confirmed there, so a device that slipped in cannot vouch for itself. The
@@ -271,7 +271,7 @@ first opening on a device has nothing to compare with and lists all of them once
 
 A Personal Home's further recovery method, beside **Automatic** and **Only I hold the
 key**: other Tendriller accounts the owner trusts, any M of N of whom restore Home on a new device.
-It is Chronolog's guardian recovery on Home's log (`session/log-recovery.mjs`; any page log can use
+It is Chronolog's guardian recovery on Home's log (`session/log-recovery.ts`; any page log can use
 it through `tendril admission recovery-*`).
 
 - **A contact's key.** Each account that agrees to help has one guardian key, derived (Chronolog
@@ -317,7 +317,7 @@ it through `tendril admission recovery-*`).
 ## Governance
 
 Home and its pages govern by roles: an owner's device acts alone. An organization can require M of
-N approver accounts (`session/log-governance.mjs`, Chronolog's quorum): Home offers it once after an
+N approver accounts (`session/log-governance.ts`, Chronolog's quorum): Home offers it once after an
 organization Home's setup and in **Approvals for access changes**, where pending proposals are
 approved or withdrawn. While a quorum is set, a gated change (from a page, or from Home on a page)
 becomes a proposal (`governed`).
@@ -327,7 +327,7 @@ A quorum may also say that each person replaces their own key without the others
 page a new `keyring:home` in one entry that takes the old one back: after a removal, or from a device
 of the page whose Home has a new inbox key. The new key can do no more than the old one, and counts
 as the same one person. Home's private directory keeps the new secret before the entry is made
-(`proposed`), so a Home that is closed midway finishes it (`session/log-home-relink.mjs`). Whoever
+(`proposed`), so a Home that is closed midway finishes it (`session/log-home-relink.ts`). Whoever
 holds a confirmed device of the person, or the old key, can do the same, and their key stays until it
 is replaced or removed.
 
@@ -350,7 +350,7 @@ mode removes every keyring but the recovery code made with the switch.
 
 ### One of the person's own devices
 
-**Remove from Home and all pages** (`homeRemoval.*`, `session/log-home-removal.mjs`) removes a device
+**Remove from Home and all pages** (`homeRemoval.*`, `session/log-home-removal.ts`) removes a device
 of one's own everywhere. A device has another key on each page, so the host notes which browser holds
 which key (`server/src/device-browsers.ts`: a random id per browser and account, told to the
 account's person alone). The host's word only finds entries; the page's log decides. An entry without

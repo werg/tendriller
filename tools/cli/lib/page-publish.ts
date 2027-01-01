@@ -6,9 +6,11 @@ import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import type { PageBuildSession } from '@tendriller/core/sandbox-build';
 import type { SourceRepo, SourceSession } from '@tendriller/core/source';
+import type { UpstreamEntry } from '@tendriller/core/source-upstreams';
 import type * as VerifiedOwnerKit from '@tendriller/kit/helpers/verified-owner';
 import type * as PublishKit from '@tendriller/kit/publish';
 import type * as NativePageKit from '@tendriller/kit/native-page';
@@ -16,7 +18,7 @@ import type * as PrepareHostKit from '@tendriller/kit/helpers/prepare-host';
 import type * as PageDataKit from '@tendriller/kit/helpers/page-data';
 import { assertPageDomain } from './page-domain.ts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
-import { resolveEntryFile, resolveEntryPath, SOURCE_MODULE_EXT_RE } from './page-config.ts';
+import { assertPagePaths, resolveEntryFile, resolveEntryPath, SOURCE_MODULE_EXT_RE } from './page-config.ts';
 import { reportProgress } from './progress.ts';
 import { traceSpan } from './trace.ts';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.ts';
@@ -29,6 +31,7 @@ import type { BuildFiles, CollectInputs } from './page-derivation.ts';
 import type { buildPortableEncryptedPage as BuildPortableEncryptedPage, packageEncryptedPlanBuild as PackageEncryptedPlanBuild, warmPageBuilder as WarmPageBuilder } from './sandbox-build.ts';
 import type { composeWorkspacePage } from './source-layers.ts';
 import type { pageGroupDeclarations, pageGroupsCommand } from './page-groups.ts';
+// This module is the package's `@tendriller/tools/templates`; modules of the CLI import the registry itself
 export * from './template-registry.ts';
 import {
   INSTANCE_FILE,
@@ -62,7 +65,8 @@ import {
   type TemplateAccess,
 } from './template-registry.ts';
 
-const SOURCE_SEED_IGNORE = new Set(['dist', 'node_modules', '.git', '.DS_Store', 'origin.json', 'instance.json', 'template.json']);
+/** The workspace's own records of a page, by file name. */
+const SOURCE_SEED_IGNORE = new Set(['origin.json', 'instance.json', 'template.json']);
 const SOURCE_SEED_MAX_BYTES = 8 * 1024 * 1024;
 
 export type { SourceRepo };
@@ -239,7 +243,7 @@ export async function seedInitialSourceRepo(
   session: PublishSession,
   sourceDir: string | null | undefined,
   { ref = 'refs/heads/main', message = 'Initial page source' }: { ref?: string; message?: string } = {},
-): Promise<{ seeded: boolean; reason?: string; commitSha?: string | null; files?: number }> {
+): Promise<{ seeded: boolean; reason?: string; commitSha?: string | null; files?: number; skipped?: string[] }> {
   if (!session || !sourceDir || !existsSync(sourceDir)) return { seeded: false, reason: 'missing_inputs' };
   const { createSourceRepo } = await import('@tendriller/core/source');
   let repo: SourceRepo;
@@ -249,28 +253,22 @@ export async function seedInitialSourceRepo(
   if (!initialized) return { seeded: false, reason: 'source_unbound' };
   const existing = await repo.resolve(ref, { peel: true }).catch(() => null);
   if (existing) return { seeded: false, reason: 'already_seeded', commitSha: existing };
+  // What `tendril source push` would commit: the folder's .gitignore files hold here too
+  const { collectDirectorySourceFiles } = await import('./source-git.ts');
+  const found = await collectDirectorySourceFiles(sourceDir);
   const files: Record<string, Uint8Array> = {};
+  const skipped: string[] = [];
   let totalBytes = 0;
-  const walk = async (dir: string, prefix = ''): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (SOURCE_SEED_IGNORE.has(entry.name) || (entry.name.startsWith('.') && entry.name !== '.tendriller')) continue;
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) await walk(full, rel);
-      else if (entry.isFile()) {
-        const bytes = await readFile(full);
-        if (totalBytes + bytes.byteLength > SOURCE_SEED_MAX_BYTES) continue;
-        totalBytes += bytes.byteLength;
-        files[rel] = bytes;
-      }
-    }
-  };
-  await walk(sourceDir);
+  for (const [path, bytes] of Object.entries(found.files)) {
+    if (SOURCE_SEED_IGNORE.has(basename(path))) continue;
+    if (totalBytes + bytes.byteLength > SOURCE_SEED_MAX_BYTES) { skipped.push(path); continue; }
+    totalBytes += bytes.byteLength;
+    files[path] = bytes;
+  }
   if (Object.keys(files).length === 0) return { seeded: false, reason: 'empty_source' };
-  const committed = await repo.commit({ files, ref, message, skipIfUnchanged: true });
+  const committed = await repo.commit({ files, fileModes: Object.fromEntries(Object.entries(found.fileModes).filter(([path]) => path in files)), ref, message, skipIfUnchanged: true });
   const sha = committed as { commitSha?: string; sha?: string };
-  return { seeded: true, files: Object.keys(files).length, commitSha: sha.commitSha ?? sha.sha ?? null };
+  return { seeded: true, files: Object.keys(files).length, commitSha: sha.commitSha ?? sha.sha ?? null, ...(skipped.length ? { skipped } : {}) };
 }
 
 async function importEsbuild(root: string): Promise<{ build: unknown }> {
@@ -319,18 +317,27 @@ async function pageBuildPlan(
   slug: string,
   context: PageContext,
   pageDir: string = join(workspace.root, 'pages', slug),
-  { files, repo, signal }: { files?: CommitFiles; repo?: SourceRepo | null; signal?: AbortSignal } = {},
+  { files, repo, signal, confined = false }: {
+    files?: CommitFiles; repo?: SourceRepo | null; signal?: AbortSignal;
+    /** `pageDir` holds a commit: its modules may import the page's own files, shared/ and packages, nothing else of this machine. */
+    confined?: boolean;
+  } = {},
 ): Promise<BuildPlan> {
   // A page that builds on others is built from the folder that composes them (`composed`)
   const { composeWorkspacePage } = await import('./source-layers.ts');
   const composed = await composeWorkspacePage(workspace, slug, pageDir, { files, repo, signal });
-  if (!composed) return folderBuildPlan(workspace, slug, context, pageDir);
-  const plan = await folderBuildPlan(workspace, slug, context, composed.directory);
+  if (!composed) {
+    const plan = await folderBuildPlan(workspace, slug, context, pageDir);
+    // An instance's code is the workspace's own template, whatever the commit holds
+    return confined && plan.mode === 'bundle' && plan.source.kind !== 'instance' ? { ...plan, collect: { ...plan.collect, confined: true } } : plan;
+  }
+  const plan = await folderBuildPlan(workspace, slug, context, composed.directory, composed.layers.find(layer => !layer.as));
   if (plan.mode !== 'bundle') return { ...plan, composed, ownDir: pageDir };
   return { ...plan, composed, ownDir: pageDir, collect: { ...plan.collect, confined: true } };
 }
 
-async function folderBuildPlan(workspace: Workspace, slug: string, context: PageContext, pageDir: string): Promise<BuildPlan> {
+/** `base`: the upstream beneath the files of `pageDir`, where that folder is a composition. */
+async function folderBuildPlan(workspace: Workspace, slug: string, context: PageContext, pageDir: string, base?: UpstreamEntry): Promise<BuildPlan> {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
   const verified = verifiedOf(source.manifest, source.directory, source.params);
   if (verified) {
@@ -358,9 +365,23 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
       throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.ts/build.mjs, or an index.html. If the page was made on another machine, its source is still there: get it with tendril source checkout ${slug}, or copy pages/${slug} over.`);
     }
   }
+  const declaredPublication = pagePublication(source.manifest?.publication);
+  assertPagePaths(source.directory, [
+    ...(source.manifest?.entry === undefined ? [] : [source.manifest.entry]),
+    ...(typeof source.manifest?.worker === 'string' && source.manifest.worker ? [source.manifest.worker] : []),
+    ...(typeof source.manifest?.html === 'string' && source.manifest.html ? [source.manifest.html] : []),
+    ...(source.manifest?.modules ?? []),
+    ...(source.manifest?.copy ?? []),
+    ...(declaredPublication.encryptedAssets ?? []),
+    ...Object.values(declaredPublication.encryptedBlobs ?? {}),
+  ]);
   const rawParams = source.params ?? {};
   const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
-  const params = manifestUpstream && !Array.isArray(manifestUpstream) && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
+  // A page that lists its base says so in its configuration, by which its update banner is shown (session/upstream.ts)
+  const followed = base
+    ? { name: 'base', url: base.from, logId: base.log, ...(base.branch ? { branch: base.branch } : {}), baseCommitSha: base.pin, policy: 'prompt', listed: true }
+    : Array.isArray(manifestUpstream) ? null : manifestUpstream;
+  const params = followed && !rawParams.upstream ? { ...rawParams, upstream: followed } : rawParams;
   const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
   const manifestWorkerConfig = source.manifest?.worker && typeof source.manifest.worker === 'object' && !Array.isArray(source.manifest.worker)
     ? { ...source.manifest.worker }
@@ -384,7 +405,6 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
   const configuration = await pageConfiguration(context, {
     configuration: {
       ...(source.manifest?.starter ? { starter: source.manifest.starter } : {}),
-      ...(source.manifest?.upstreamUrl ? { upstreamUrl: source.manifest.upstreamUrl } : {}),
       ...(effectiveWorkerConfig ? { worker: effectiveWorkerConfig } : {}),
       ...resolveConfigTokens(source.manifest?.configuration),
     },
@@ -425,13 +445,12 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
   // One flat worker.mjs only when asked: it inlines what Chronolog loads on demand (its proof
   // kernels), which puts it past `file_bytes`, the largest file a release may hold.
   const compactWorker = !sharedRuntime && source.manifest?.compactWorker === true;
-  const publication = pagePublication(source.manifest?.publication);
   return {
     mode: 'bundle',
     source,
     pageDir,
     label: source.manifest?.title ?? source.manifest?.name ?? slug,
-    publication,
+    publication: declaredPublication,
     params: {
       entry,
       workerEntry,
@@ -503,34 +522,6 @@ export async function buildWorkspacePage(
   }
   const target = publicationTarget(plan, { branch, group, mode });
   const { usePortableBuild, buildPortablePage, buildPortableEncryptedPage } = await import('./sandbox-build.ts');
-  if (sandbox !== false && usePortableBuild(plan)) {
-    if (target.encrypted) {
-      const { writePageOutput, pageStartupReport } = await import('./page-config.ts');
-      const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, branch: target.branch, signal }));
-      await writePageOutput(plan.source.output, built.publicFiles);
-      return {
-        built: plan.source.output,
-        source: plan.source,
-        context: page,
-        build: {
-          mode: plan.mode,
-          encrypted: true,
-          engine: built.receipt.engine,
-          protocol: built.protocol,
-          authority: built.receipt.authority,
-          verifiable: true,
-          startup: pageStartupReport(built.publicFiles),
-          encryptedFileCount: built.encryptedFiles.length,
-        },
-      };
-    }
-    try {
-      const build = await traceSpan('build:portable', () => buildPortablePage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, signal }));
-      return { built: plan.source.output, source: plan.source, context: page, build };
-    } catch (err) {
-      if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes((err as { code?: string })?.code ?? '')) throw err;
-    }
-  }
   if (target.encrypted) {
     const { writePageOutput, pageStartupReport } = await import('./page-config.ts');
     const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, branch: target.branch, signal }));
@@ -550,6 +541,14 @@ export async function buildWorkspacePage(
         encryptedFileCount: built.encryptedFiles.length,
       },
     };
+  }
+  if (sandbox !== false && usePortableBuild(plan)) {
+    try {
+      const build = await traceSpan('build:portable', () => buildPortablePage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, signal }));
+      return { built: plan.source.output, source: plan.source, context: page, build };
+    } catch (err) {
+      if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes((err as { code?: string })?.code ?? '')) throw err;
+    }
   }
   const { buildPageDirectory, pageStartupReport } = await import('./page-derivation.ts');
   const { engine, files } = await traceSpan('build:directory', () => buildPageDirectory({
@@ -1197,6 +1196,8 @@ export interface PublishFromSourceOptions {
   group?: string;
   publicationMode?: string;
   skipPublicShell?: boolean;
+  /** See `pageBuildPlan`. */
+  confined?: boolean;
   signal?: AbortSignal;
 }
 
@@ -1206,10 +1207,10 @@ export interface PublishFromSourceOptions {
 export async function publishFromSource(
   workspace: Workspace,
   slug: string,
-  { session, repo, pageDir, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }: PublishFromSourceOptions,
+  { session, repo, pageDir, commitFiles, branch, group, publicationMode, skipPublicShell = false, confined, signal }: PublishFromSourceOptions,
 ): Promise<Published> {
   const context = await workspace.pageContext(slug, { signal });
-  const plan = await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, signal });
+  const plan = await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, confined, signal });
   if (plan.composed) commitFiles = plan.composed.files;
   const target = publicationTarget(plan, { branch, group, mode: publicationMode });
   if (plan.mode !== 'external') {
@@ -1291,17 +1292,23 @@ export interface PublishFromCommitOptions {
   group?: string;
   publicationMode?: string;
   skipPublicShell?: boolean;
+  /** Run the commit's own build and publish scripts on this machine, whoever sent it (`--run-commit-scripts`). */
+  runCommitScripts?: boolean;
   signal?: AbortSignal;
 }
 
+/** The scripts of a commit that publishing it runs on this machine. */
+const COMMIT_SCRIPTS = ['build', 'publish'] as const;
+
 /**
  * Build and publish an already-pushed commit from the page's self-hosted `source` repository
- * without synthesizing a new commit.
+ * without synthesizing a new commit. A build or publish script in it is code of its sender that runs
+ * here with this agent's keys in reach, so it runs only if this agent sent the commit, or if asked for.
  */
 export async function publishFromCommit(
   workspace: Workspace,
   slug: string,
-  { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, signal }: PublishFromCommitOptions,
+  { session, repo, branch, ref, commitSha, group, publicationMode, skipPublicShell, runCommitScripts = false, signal }: PublishFromCommitOptions,
 ) {
   const { mkdtemp, writeFile } = await import('node:fs/promises');
   const summary = await repo.summary();
@@ -1319,10 +1326,22 @@ export async function publishFromCommit(
       await writeFile(full, bytes);
       commitFiles.set(path, bytes);
     }
+    const scripts = COMMIT_SCRIPTS.flatMap(name => resolveEntryFile(scratch, name) ?? []);
+    if (scripts.length && !runCommitScripts) {
+      // `source mirror` sends, with this agent's key, what others pushed to the Git remote
+      const mirrored = Boolean(summary.mirror);
+      const { sentCommit } = await import('./commit-origin.ts');
+      if (mirrored || !await sentCommit(session, commit.sha, (await workspace.signer()).publicKey)) {
+        throw failure('commit_scripts_refused', `Commit ${commit.sha.slice(0, 10)} has ${scripts.join(' and ')}, which would run on this machine with your agent's keys in reach. ${mirrored
+          ? 'This page mirrors a Git remote, so the commit may be anybody\'s who can push there.'
+          : 'The page\'s log does not show that this agent sent the commit.'} Nothing ran and nothing was published. Read the commit first, then publish it with \`tendril source publish ${slug} --run-commit-scripts\` (or \`git push -o publish -o run-commit-scripts\`).`);
+      }
+    }
     const published = await publishFromSource(workspace, slug, {
       session,
       repo,
       pageDir: scratch,
+      confined: true,
       commitSha: commit.sha,
       commitFiles,
       branch: targetBranch,
@@ -1465,18 +1484,10 @@ async function publishBuildPlan(
         if (extFile && !outMap.has(extFile)) {
           outMap.set(extFile, await readFile(join(plan.source.directory, extFile)));
         }
-        const domainFile = outMap.has('domain.ts') ? 'domain.ts' : outMap.has('domain.mjs') ? 'domain.mjs' : null;
-        const outExtFile = outMap.has('worker-extensions.ts') ? 'worker-extensions.ts' : outMap.has('worker-extensions.mjs') ? 'worker-extensions.mjs' : null;
-        if (!plan.params?.workerEntry && domainFile) {
-          const workerOpts = plan.params?.worker && typeof plan.params.worker === 'object' ? plan.params.worker : null;
-          const extraLines = workerOpts
-            ? Object.entries(workerOpts).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
-            : '';
-          const workerSrc = `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './${domainFile}';\n${outExtFile ? `import registerExtensions from './${outExtFile}';\n` : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${extraLines}${outExtFile ? '  extensions: registerExtensions,\n' : ''}});\n`;
-          outMap.set('worker.mjs', Buffer.from(workerSrc, 'utf8'));
-        } else if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
-          const workerOpts = plan.params?.worker && typeof plan.params.worker === 'object' ? plan.params.worker : null;
-          outMap.set('worker.mjs', Buffer.from(`import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker(${workerOpts ? JSON.stringify(workerOpts) : ''});\n`, 'utf8'));
+        // The build makes the Worker of a page with a domain module; any other page gets the plain one
+        if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
+          const options = plan.params?.worker && typeof plan.params.worker === 'object' ? JSON.stringify(plan.params.worker) : '';
+          outMap.set('worker.mjs', Buffer.from(`import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker(${options});\n`, 'utf8'));
         }
         if (!outMap.has('configuration.json') && plan.params?.configuration) {
           const sorted = Object.fromEntries(Object.entries(plan.params.configuration).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -2051,11 +2062,25 @@ async function syncReducers(
     const changedImports = Object.keys(local).filter(specifier => live.imports[specifier] !== local[specifier]).sort();
     const sameTopic = (a: { module?: string; export?: string } | undefined, b: { module?: string; export?: string } | undefined) =>
       a?.module === b?.module && (a?.export ?? 'default') === (b?.export ?? 'default');
-    const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
+    // A declared config is bound like a changed module: every device folds with it from that binding on.
+    // Where the template declares none, one on the log was set there by somebody: it stays, and is reported.
+    const keptConfigs: string[] = [];
+    const changedConfigs: string[] = [];
+    for (const [topic, binding] of Object.entries(declaredTopics) as [string, LogBinding][]) {
+      const config = live.topics[topic]?.config;
+      if (binding.config == null) {
+        if (config != null) { declaredTopics[topic] = { ...binding, config }; keptConfigs.push(topic); }
+      } else if (live.topics[topic] && !isDeepStrictEqual(JSON.parse(JSON.stringify(binding.config)), config ?? null)) changedConfigs.push(topic);
+    }
+    const changedTopics = Object.keys(declaredTopics).filter(topic => changedImports.length > 0 || changedConfigs.includes(topic) || !sameTopic(live.topics[topic], declaredTopics[topic])).sort();
     const staleStandard = stdModules
       ? Object.keys(standard).filter(specifier => specifier in live.imports && live.imports[specifier] !== standard[specifier]).sort()
       : [];
-    const extra = staleStandard.length ? { standardModules: staleStandard } : {};
+    const extra = {
+      ...(staleStandard.length ? { standardModules: staleStandard } : {}),
+      ...(changedConfigs.length ? { configs: changedConfigs.sort() } : {}),
+      ...(keptConfigs.length ? { keptConfigs: keptConfigs.sort() } : {}),
+    };
     const topics: Record<string, LogBinding> = staleStandard.length
       ? { ...live.topics, ...declaredTopics }
       : Object.fromEntries(changedTopics.flatMap(topic => {

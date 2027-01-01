@@ -3,21 +3,21 @@
 // Short flags: -f (file), -h (help).
 //
 // A switch missing here silently takes the next argument as its value (`--from-dir --message M`
-// fails, `--from-dir dir` eats the folder). tools/cli/test/args.test.mjs keeps this set in step
+// fails, `--from-dir dir` eats the folder). tools/cli/test/args.test.ts keeps this set in step
 // with the help text: every flag written bare in a `[...]` group there, and every flag the CLI reads
 // with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
 
 const SWITCHES = [
   "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
-  "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
-  "open", "public", "latest", "pack", "verify", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
+  "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "inherit", "start-over",
+  "open", "public", "latest", "pack", "verify", "skip-dry-run", "no-dedup",
   "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hand-in", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "passive", "replay-pending", "stay", "leave", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source & os
-  "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
-  "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
+  "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "run-commit-scripts", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "cargo", "preview", "prune", "no-build", "no-lint", "require-check", "use",
   // shared browser companion (`tendril share`)
   "no-write-approval", "allow-private-net", "readable", "fast",
   // platform verification (`tendril verify`)
@@ -30,24 +30,24 @@ export const BOOLEAN: Set<string> = new Set(SWITCHES);
 export const REPEATABLE = new Set(["param"]);
 
 // The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
-const VALUES = [
-  "access", "ack", "ack-advisory", "actions", "after", "agent", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "arg", "artifacts", "as",
-  "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
-  "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
+export const VALUES = [
+  "account", "access", "ack", "ack-advisory", "actions", "after", "agent", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "arg", "artifacts", "as",
+  "attach", "audience", "author-time", "badge", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
+  "category", "cdp", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
   "custody", "cwd", "data", "default", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
-  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
-  "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
-  "kind", "kit", "label", "limit", "lines", "lock", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
-  "min-age-days", "min-entries", "name", "network", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
-  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "pattern", "payload", "peers",
-  "per-account", "per-key", "per-log", "phase", "pick", "pid", "placeholder", "playwright-path", "policies", "port", "prefix", "preset",
-  "profile", "progress", "project", "prompt", "publication", "push", "quiet-zone", "read", "read-accounts",
-  "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
-  "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scope", "scopes", "search", "seed", "server", "service",
-  "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",
+  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "folder", "for", "from", "github",
+  "goal", "group", "handle", "harness", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
+  "kind", "kit", "label", "limit", "lines", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
+  "min-age-days", "min-entries", "name", "network", "note", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
+  "out", "owner", "owner-grant", "page", "pages", "params", "path", "pattern", "payload", "peers",
+  "per-account", "per-key", "per-log", "phase", "pick", "placeholder", "playwright-path", "policies", "port", "preset",
+  "profile", "progress", "project", "prompt", "publication", "quiet-zone",
+  "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
+  "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scope", "scopes", "search", "server", "service",
+  "severity", "since", "since-core", "slug", "sort", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
-  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "until", "update", "url", "value",
-  "vfs-path", "visibility", "wait", "window", "window-id", "window-ms", "workers", "workspace",
+  "title", "to", "tool", "topic", "topics", "transport", "type", "ui-branch", "unit", "until", "update", "url", "value",
+  "visibility", "wait", "window-ms", "workers", "workspace",
 ] as const;
 
 export type ValueFlag = typeof VALUES[number];
@@ -59,6 +59,8 @@ export interface CommandLine {
   args: string[];
   flags: Flags;
 }
+
+const usageError = (message: string): Error & { exit: number } => Object.assign(new Error(message), { exit: 64 });
 
 const SHORT: Record<string, string> = { f: "file", h: "help", p: "pretty", q: "quiet" };
 
@@ -98,7 +100,7 @@ export function parseArgs(argv: string[]): CommandLine {
           if (pos[0] === 'share' && nextMissing && (name === 'profile' || name === 'cdp')) {
             value = name === 'profile' ? 'own' : 'auto';
           } else {
-            if (nextMissing || next === undefined) throw new Error(`--${name} needs a value`);
+            if (nextMissing || next === undefined) throw usageError(`--${name} needs a value`);
             value = next;
             i++;
           }
@@ -110,11 +112,11 @@ export function parseArgs(argv: string[]): CommandLine {
     if (/^-[a-zA-Z]$/.test(a)) {
       const shortKey = a[1];
       const name = shortKey !== undefined ? SHORT[shortKey] : undefined;
-      if (!name) throw new Error(`unknown flag ${a}`);
+      if (!name) throw usageError(`unknown flag ${a}`);
       if (BOOLEAN.has(name)) flags[name] = true;
       else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith("--") || /^-[a-zA-Z]$/.test(next)) throw new Error(`${a} needs a value`);
+        if (next === undefined || next.startsWith("--") || /^-[a-zA-Z]$/.test(next)) throw usageError(`${a} needs a value`);
         flags[name] = next;
         i++;
       }
@@ -132,7 +134,13 @@ export function intFlag(v: string | undefined, name: string, dflt?: number): num
   if (v === undefined) return dflt;
   const n = Number(v);
   if (String(v).trim() === "" || !Number.isSafeInteger(n)) {
-    throw Object.assign(new Error(`--${name} must be a safe integer`), { exit: 64 });
+    throw usageError(`--${name} must be a safe integer`);
   }
   return n;
+}
+
+/** A time such as `90m`, `8h` or `2d` in milliseconds; null for anything else. */
+export function durationMs(value: string): number | null {
+  const match = /^(\d{1,4})(m|h|d)$/u.exec(value);
+  return match ? Number(match[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "m" | "h" | "d"] : null;
 }

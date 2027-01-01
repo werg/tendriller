@@ -106,6 +106,8 @@ export function loadSavedPrivateWindows(storage: Pick<Storage, 'getItem'> | null
   }
 }
 
+const lastSavedByStorage = new WeakMap<object, Map<string, string>>();
+
 export function savePrivateWindows(
   windows: readonly (DesktopWindow & { app?: { id?: string } })[] | null | undefined,
   focusedId: string | null = null,
@@ -113,13 +115,23 @@ export function savePrivateWindows(
   pathname?: string,
 ) {
   try {
+    if (!storage) return;
     const key = privateWindowsKey(pathname);
     const payload = serializePrivateWindows(windows, focusedId);
-    if (!payload.windows.length) storage?.removeItem?.(key);
-    else storage?.setItem?.(key, JSON.stringify(payload));
+    const encoded = payload.windows.length ? JSON.stringify(payload) : '';
+    let seen = lastSavedByStorage.get(storage);
+    if (!seen) { seen = new Map(); lastSavedByStorage.set(storage, seen); }
+    if (seen.get(key) === encoded) return;
+    if (!encoded) storage.removeItem?.(key);
+    else storage.setItem?.(key, encoded);
+    seen.set(key, encoded);
   } catch {}
 }
 
 export function clearSavedPrivateWindows(storage: Pick<Storage, 'removeItem'> | null = globalThis.localStorage, pathname?: string) {
-  try { storage?.removeItem?.(privateWindowsKey(pathname)); } catch {}
+  try {
+    const key = privateWindowsKey(pathname);
+    if (storage) lastSavedByStorage.get(storage)?.delete(key);
+    storage?.removeItem?.(key);
+  } catch {}
 }

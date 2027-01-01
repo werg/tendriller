@@ -38,21 +38,21 @@ shared with other agents. The load at start and end is in each result's `environ
 
 | Run | Command (from `~/tendriller-perf`) | Load start -> end |
 |---|---|---|
-| ab-base-1 | `node scripts/bench/run.mjs --root ~/tendriller-perf-base --runs 5` | 13.7 -> 19.3 |
-| ab-int-1 | `node scripts/bench/run.mjs --root ~/tendriller-perf --runs 5` | 16.3 -> 16.7 |
+| ab-base-1 | `node scripts/bench/run.ts --root ~/tendriller-perf-base --runs 5` | 13.7 -> 19.3 |
+| ab-int-1 | `node scripts/bench/run.ts --root ~/tendriller-perf --runs 5` | 16.3 -> 16.7 |
 | ab-base-2 | the same with `--cpu-profile` (profiles of the first cold load, warm reload and fresh-large load) | 18.9 -> 16.2 |
 | ab-int-2 | the same on int | failed in setup: disk full (`SQLITE_FULL`) |
 | ab-int-2b, ab-base-2b | the profiled pair again, back to back when the machine was quietest | 6.4 -> 11.9, 7.4 -> 6.1 |
-| mesh-int | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
-| mesh-int-nolinks | `node scripts/bench/mesh.mjs --members 6 --no-links --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 6.1 -> 7.7 |
-| mesh-base | `node scripts/bench/mesh.mjs --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
-| mesh-int-cost | `node scripts/bench/mesh.mjs --members 2,6,12 --idle-minutes 2 --active-minutes 2` (push-counting cost model) | 6.2 -> 16.4 |
-| warm-base-3, warm-int-4 | `node scripts/bench/run.mjs [--root ...] --scenarios warm --runs 5 --cpu-profile` | 5.8 -> 6.1, 5.9 -> 8.0 |
-| desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
-| desktop-int | `node scripts/bench/desktop-os.mjs --runs 3 --commands 5` | 5.9 -> 4.6 |
+| mesh-int | `node scripts/bench/mesh.ts --members 2,6,12 --idle-minutes 3 --active-minutes 3` | 12.6 -> 54.5 |
+| mesh-int-nolinks | `node scripts/bench/mesh.ts --members 6 --no-links --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 6.1 -> 7.7 |
+| mesh-base | `node scripts/bench/mesh.ts --root ~/tendriller-perf-base --members 2,6 --idle-minutes 3 --active-minutes 3 --formation-timeout 30` | 7.7 -> 3.7 |
+| mesh-int-cost | `node scripts/bench/mesh.ts --members 2,6,12 --idle-minutes 2 --active-minutes 2` (push-counting cost model) | 6.2 -> 16.4 |
+| warm-base-3, warm-int-4 | `node scripts/bench/run.ts [--root ...] --scenarios warm --runs 5 --cpu-profile` | 5.8 -> 6.1, 5.9 -> 8.0 |
+| desktop smoke (int) | `node scripts/bench/desktop-os.ts --runs 2 --commands 1` | 13.1 -> 17.2 |
+| desktop-int | `node scripts/bench/desktop-os.ts --runs 3 --commands 5` | 5.9 -> 4.6 |
 | desktop-base | the same with `--root ~/tendriller-perf-base` | 4.6 -> 2.5 |
 | desktop-int-qw | desktop-int on a `dist` rebuilt with 64955482 and 21aba284 (int dist kept at scratchpad `dist-int-b03d1ad7`) | 4.6 -> 4.4 |
-| large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state). The first attempt failed in setup on both builds (fixture notes above the app's 2,000-character limit; fixed in 68874ce9) | failed |
+| large-base, large-int | `node scripts/bench/run.ts --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state). The first attempt failed in setup on both builds (fixture notes above the app's 2,000-character limit; fixed in 68874ce9) | failed |
 | large-base2, large-int2 | the same after the fixture fix | 2.5 -> 6.2 (base), 3.4 -> 6.0 (int; its second warm reopen timed out) |
 | bench-os | chronolog-os `node scripts/bench-os.mjs --engines wasm,interp,jit --vm` (see chronolog-os `docs/PERFORMANCE.md`) | 18-50 |
 
@@ -238,7 +238,7 @@ predates both.
   The next cut is to cache the live fold the way the settled one is cached: reuse it while the
   provisional facts keep their prefix, and keep authored writes off it. (The run warned that
   `~/tendriller-n2` was rebuilt while it ran, and load rose from 5 to 12.)
-- **Finality on N2 works: a write is final 305 s after it is made** (`mesh.mjs --members 2
+- **Finality on N2 works: a write is final 305 s after it is made** (`mesh.ts --members 2
   --finality-minutes 8` on c21e90c8, which is 28e30da5 plus the a20f857a pin). Both members listed the write
   among the log's final commands (`history({ final: true })`) 305,382 ms after it was submitted,
   which is the host settlement's slack (300 s) plus its interval (5 s). So the local stack has its
@@ -251,13 +251,13 @@ predates both.
 
 | What | Where | Gate |
 |---|---|---|
-| Peer mesh with N real browser members: join, first link, formation to the links the build's ring overlay wants, write -> visible on every member (default and links-only), group signal and presence latency | `scripts/bench/mesh.mjs` (`npm run bench:mesh`) | `budgets.mesh` at 2, 6, 12 members (counts always, times with `--enforce-times`) |
-| Server cost per page-minute, idle and active: Worker and Durable Object requests, incoming socket messages, bytes, held sockets per member, modelled DO wakeups and awake time, USD per page-month (Track R's prices) | `scripts/bench/cost-model.mjs`, socket counters in `scripts/harness/front-worker.mjs` | `budgets.mesh.*.counts` (`idle/active.requestsPerMemberMinute`, `socketsPerMember`; USD once a push-counting run refreshes them) |
-| No normal flow awaits finality: every `.finalized(` call in shipped code is listed as `opt-in` or `debt` | `scripts/bench/finality-guard.mjs` (`npm run bench:finality`) | `budgets.finalityWaits` (`maxDebt` 13; an unlisted call fails `bench:gate`) |
-| Desktop in a browser: desktop marks, sign-in until write capability, private and shared shell windows, `echo` round trips, a shared app window (process + window in one operation), a peer's view of the shared shell, warm reload; host requests and routes per step, boot timeline, screenshots of failed steps | `scripts/bench/desktop-os.mjs` (`npm run bench:desktop-os`) | `budgets.desktop` via `checkDesktop` (no failed step, host requests per step; times with `--enforce-times`); budgets to be written from the first desktop A/B |
+| Peer mesh with N real browser members: join, first link, formation to the links the build's ring overlay wants, write -> visible on every member (default and links-only), group signal and presence latency | `scripts/bench/mesh.ts` (`npm run bench:mesh`) | `budgets.mesh` at 2, 6, 12 members (counts always, times with `--enforce-times`) |
+| Server cost per page-minute, idle and active: Worker and Durable Object requests, incoming socket messages, bytes, held sockets per member, modelled DO wakeups and awake time, USD per page-month (Track R's prices) | `scripts/bench/cost-model.ts`, socket counters in `scripts/harness/front-worker.ts` | `budgets.mesh.*.counts` (`idle/active.requestsPerMemberMinute`, `socketsPerMember`; USD once a push-counting run refreshes them) |
+| No normal flow awaits finality: every `.finalized(` call in shipped code is listed as `opt-in` or `debt` | `scripts/bench/finality-guard.ts` (`npm run bench:finality`) | `budgets.finalityWaits` (`maxDebt` 13; an unlisted call fails `bench:gate`) |
+| Desktop in a browser: desktop marks, sign-in until write capability, private and shared shell windows, `echo` round trips, a shared app window (process + window in one operation), a peer's view of the shared shell, warm reload; host requests and routes per step, boot timeline, screenshots of failed steps | `scripts/bench/desktop-os.ts` (`npm run bench:desktop-os`) | `budgets.desktop` via `checkDesktop` (no failed step, host requests per step; times with `--enforce-times`); budgets to be written from the first desktop A/B |
 | Chronolog OS in process: createOs, first prompt, commands, install, window open, keystroke, RISC-V hot loop and Linux boot per engine (wasm, interp, JIT; a JIT retiring 0 instructions fails), finality waits on a log that never anchors | chronolog-os `scripts/bench-os.mjs` | chronolog-os `scripts/bench-os-budgets.json` (`--check`) |
-| `--block` / `--write-block REGEX` (fail matching host routes throughout / during writes), `--no-links` (no RTCPeerConnection) | `mesh.mjs`, `desktop-os.mjs` | |
-| `--cpu-profile` also profiles the first warm reload; the cost model counts the object's socket pushes as calls into it (one per 50 ms burst) | `run.mjs`, `cost-model.mjs`, `front-worker.mjs` | |
+| `--block` / `--write-block REGEX` (fail matching host routes throughout / during writes), `--no-links` (no RTCPeerConnection) | `mesh.ts`, `desktop-os.ts` | |
+| `--cpu-profile` also profiles the first warm reload; the cost model counts the object's socket pushes as calls into it (one per 50 ms burst) | `run.ts`, `cost-model.ts`, `front-worker.ts` | |
 
 ## Ranked findings
 
@@ -288,8 +288,8 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   the test fails. The existing mesh, fact and signal tests pass. **Not yet measured in the
   browser:** that needs a Tendriller pin bump. **Still to do:** (a) a page with no
   `RTCPeerConnection` should not send or answer hellos at all. The tab knows; the worker opens
-  `peers: { endpoint }` regardless (`docs/tutorial/shared/helpers/page-worker.mjs`,
-  `session/worker.mjs`). (b) Track the bench's `--no-links` request rate in `budgets.mesh`.
+  `peers: { endpoint }` regardless (`docs/tutorial/shared/helpers/page-worker.ts`,
+  `session/worker.ts`). (b) Track the bench's `--no-links` request rate in `budgets.mesh`.
 - **Gain.** With the chronolog fix, the redial backoff bounds rendezvous: 54 signals per
   member-minute at the test fixture's 1-8 s backoff, fewer at the 1-60 s default. With (a), an
   idle WebRTC-less page drops from $35.50 to about $0.05 per month. Writes go back to the relay's
@@ -315,7 +315,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   publish every 256 facts but at most every 5 minutes, and nothing is final without anchors),
   every reopen refolds and re-verifies the whole history. (2) The tab gives the worker 30 s to
   open (`browser-tab-owner.ts`, `timeoutMs ?? 30_000`). `BOOT_TIMEOUT` counts as transient
-  (`session/browser.mjs` `TRANSIENT_CODES`), so `openBrowserOwner` starts a new worker, which
+  (`session/browser.ts` `TRANSIENT_CODES`), so `openBrowserOwner` starts a new worker, which
   starts the fold again from zero and dials every peer again. Once a reopen needs more than 30 s
   (int's rendezvous adds a few seconds to base's 25 s), the page loops forever. On base it
   happens a little later, at roughly 2,400 operations.
@@ -405,11 +405,11 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   notary (the `chronolog-no-notary` candidate) each of these hangs forever.
 - **Fixed here.** VFS file writes and removes (64955482), shared app window open
   (`submitProcessWindow`, 21aba284).
-- **Left, by cost to users:** derived commands (`derived-command.mjs:45`), virtual HTTP effects in
-  the desktop (`process-views.mjs:222`), VM runs with deferred attestation
-  (`sandbox-tools.mjs:203`), CLI proc timers (`proc-timers.mjs:99`), Home links and unlinks
-  (`log-home.mjs`, `log-home-guardians.mjs`, `connect-arrival.mjs`), private publication
-  (`private-publication.mjs:207, 310`), fork seed (`log-forks.mjs:355`). In Chronolog: key
+- **Left, by cost to users:** derived commands (`derived-command.ts:45`), virtual HTTP effects in
+  the desktop (`process-views.ts:222`), VM runs with deferred attestation
+  (`sandbox-tools.ts:203`), CLI proc timers (`proc-timers.ts:99`), Home links and unlinks
+  (`log-home.ts`, `log-home-guardians.ts`, `connect-arrival.ts`), private publication
+  (`private-publication.ts:207, 310`), fork seed (`log-forks.ts:355`). In Chronolog: key
   delivery to a newly admitted member waits for its admission to be final (~10 minutes with the
   default slack) and `history()` lists final commands only (chronolog findings 5-6).
 - **Fix.** Resolve on `materialized()`; keep `finalized()` behind an explicit `settle` option.
@@ -558,7 +558,7 @@ uses); add a counter there.
 
 | Commit | Change | Before -> after | Test |
 |---|---|---|---|
-| 64955482 | Desktop file writes and removes (`os-bridge.mjs` `file.write`, `remove`) resolve on the local fold; `{settle: true}` still waits | every file save waited for the notary's anchor (never, with no notary) -> resolves when the local fold accepts it; finality debt 16 -> 14 call sites | `os-bridge-and-view.test.mjs` "file writes and removes resolve on the local fold": the operation never finalizes, `finalized()` is not called; settle still waits |
+| 64955482 | Desktop file writes and removes (`os-bridge.ts` `file.write`, `remove`) resolve on the local fold; `{settle: true}` still waits | every file save waited for the notary's anchor (never, with no notary) -> resolves when the local fold accepts it; finality debt 16 -> 14 call sites | `os-bridge-and-view.test.mjs` "file writes and removes resolve on the local fold": the operation never finalizes, `finalized()` is not called; settle still waits |
 | 21aba284 | A shared app's window (`submitProcessWindow`: launch, fork, share) opens on `materialized()` | opening a shared app waited for finality (hung with no notary) -> opens on the local fold; debt 14 -> 13 | `os-bridge-and-view.test.mjs` "... never waits for finality": fails with the old `await ref.finalized()` (pending promise), passes after; refusals still reject |
 
 Chronolog (`~/chronolog-worktrees/perf`, `perf-harness`; none in Tendriller's pin yet):
@@ -593,7 +593,7 @@ extensions".
 - **Source-level profile names.** The page worker bundle is minified, so profiles name
   categories and functions (`reduce`, `decode`, `sign`), not source lines.
 - **The chronolog mesh fix in the browser.** 48a973ba is measured in-process only. The browser
-  numbers need a Tendriller pin bump; then rerun `mesh.mjs --no-links`.
+  numbers need a Tendriller pin bump; then rerun `mesh.ts --no-links`.
 - **Chronolog checks ran on Node 22** (the agent's environment), not Node 24. The `peers`
   mutation group could not run as a whole: a pre-existing entry's find string is ambiguous since
   13e216d9. The new mutation was applied by hand.

@@ -14,17 +14,22 @@ template, page) and record it in their `tendril.json`.
 
 1. A page that has not diverged upgrades in place in the browser, with no agent and no bundler, by
    reusing the files an independently pinned upstream release names.
-2. A diverged fork (local commits exist) hands off to an agent or the CLI for a real three-way Git
-   merge, published to a preview branch (`P~upgrade-upstream/`) so the human inspects the merged UI
-   over live state before landing it on `main`.
+2. A diverged fork (local commits exist) hands off to an agent or the CLI for a three-way merge
+   (`tendril source upstreams <slug> update`), published to a preview branch (`P~upgrade-upstream/`) so the
+   human inspects the merged UI over live state before landing it on `main`.
 3. How a page learns that another log moved is untrusted transport. What it then believes comes
    only from verification.
 
 ## On-log upstream tracking
 
-A page records an `upstream` object in its `tendril.json` (read with `repo.upstream()`): `url`,
-`logId` (the upstream log's id, obtained independently), `branch`, `baseCommitSha`,
-`baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`).
+A page that takes an upstream's source lists it in its `tendril.json` (`"upstream": [ … ]`,
+`contract/source-layers.ts`). `inspectUpstream` asks the page's owner whether a listed upstream has a newer
+version and never offers a fast-forward for one: the page builds its own files over it.
+
+A page that takes an upstream's releases, built and signed, names it in its published configuration
+(`params.upstream`): `url`, `logId` (the upstream log's id, obtained independently), `branch`, `baseCommitSha`,
+`baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`). An older
+`tendril.json` holds the same object in `upstream` (`templateUpstream`); its first source update lists the template.
 
 `policy` is `prompt` (show the banner and wait for a click), `manual` (check only when asked),
 `auto-ff` or `auto` (apply a verified fast-forward without asking, for trusted official templates).
@@ -61,12 +66,12 @@ nothing is offered automatically (`artifact_pin_required`).
    `baseTreeRoot`) and publish the release. Restore private releases through the same encrypted
    publication path.
 
-A diverged fork that builds on other pages' source uses `tendril source upstreams <slug> update`
-(`contract/source-upstreams.ts`) for three-way source merges.
+A diverged fork uses `tendril source upstreams <slug> update` (`contract/source-upstreams.ts`) for three-way
+source merges, whether it lists its upstreams or still holds a copy of one template.
 
 ## Cross-log awareness
 
-A watcher (`session/upstream.mjs`) runs in one of three modes. `hint-driven` lets a host hint wake
+A watcher (`session/upstream.ts`) runs in one of three modes. `hint-driven` lets a host hint wake
 an immediate verification pass, `poll` checks on an interval, and `manual` checks when asked. A
 hint is only a wake-up: it names a revision or digest, and a hint for a revision already verified
 wakes nothing.

@@ -326,3 +326,15 @@ for (const [engine, esbuildOf] of engines) test(`a module with its declarations 
   const loaded = ['page.mjs', ...staticMjsImportsOf(built, 'page.mjs').closure].map(path => new TextDecoder().decode(built.get(path))).join('\n');
   for (const text of ['sub module', 'plain module', 'local module']) assert.ok(loaded.includes(text), `${text} is in the page`);
 });
+
+test('no build reads the keys of the workspace, whatever a module imports', async () => {
+  const root = ownedTempDir('tendril-build-s-');
+  try {
+    const page = workspace(root);
+    mkdirSync(join(root, '.tendriller/agent'), { recursive: true });
+    writeFileSync(join(root, '.tendriller/agent/credential.json'), '{"token":"secret"}');
+    writeFileSync(join(page, 'page.mjs'), "import key from '../../.tendriller/agent/credential.json';\nconsole.log(key);\n");
+    await assert.rejects(collectPageBuild({ esbuild: builder.esbuild, workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') }),
+      /private record of this workspace/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

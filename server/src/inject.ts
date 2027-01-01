@@ -7,6 +7,7 @@ export { landingPage } from "./landing";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon, type PageBranding } from "./pwa";
 import { REMOVAL_GATE_SCRIPT } from "./removal-gate";
 import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
+import { escapeHtml } from "./escape";
 
 // Start the page Worker, `_tendril/log/page` fetch, and preloaded WASM compilation as soon as
 // `<head>` parses, overlapping them with `tendril.js` download instead of waiting 1-2 s for
@@ -221,10 +222,6 @@ export function injectRuntime(html: string, cfg: InjectConfig): string {
   if (!m) return tags + html;
   const at = m.index + m[0].length;
   return html.slice(0, at) + tags + html.slice(at);
-}
-
-export function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function holdingPage(name: string): string {

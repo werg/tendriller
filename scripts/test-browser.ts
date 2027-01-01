@@ -3,6 +3,8 @@
 // Supports `--part 1` (runtime/preview Playwright + node browser suites) and `--part 2`
 // (test/e2e Playwright suite) so CI can run both halves in parallel; default runs all.
 import { spawn } from "node:child_process";
+import { globSync } from "node:fs";
+import { VARIANTS } from "./desktop-e2e-ci.ts";
 
 const partIndex = process.argv.indexOf("--part");
 const part = (partIndex >= 0 ? process.argv[partIndex + 1] : "all") ?? "all";
@@ -37,48 +39,19 @@ for (const [config, ...files] of suites) {
   if (code) failed.push(config);
 }
 if (part === "all" || part === "1") {
-  const starterTests = [
-    'scripts/test/browser/refused-writes.test.ts',
-    'scripts/test/browser/page-addresses.test.ts',
-    'scripts/test/browser/merge-approval.test.ts',
-    'scripts/test/browser/agent-connect.test.ts',
-    'scripts/test/browser/starter-submission.test.ts',
-    'scripts/test/browser/ui-patterns.test.ts',
-    'scripts/test/browser/desktop-http-egress.test.ts',
-    'scripts/test/browser/design-foundation.test.ts',
-    'scripts/test/browser/device-linking.test.ts',
-    'scripts/test/browser/session-template.test.ts',
-    'scripts/test/browser/project-hub.test.ts',
-    'scripts/test/browser/release-routing.test.ts',
-    'scripts/test/browser/page-boot-prestart.test.ts',
-    'scripts/test/browser/builtin-loading.test.ts',
-    'scripts/test/browser/page-reload.test.ts',
-    'scripts/test/browser/notes-log-smoke.test.ts',
-    'scripts/test/browser/use-app.test.ts',
-    'scripts/test/browser/commons-template.test.ts',
-    'scripts/test/browser/commons-processes.test.ts',
-    'scripts/test/browser/passkey-unlock.test.ts',
-    'scripts/test/browser/home-template.test.ts',
-    'scripts/test/browser/home-chaos.browser.test.ts',
-    'scripts/test/browser/home-setup.test.ts',
-    'scripts/test/browser/home-access.test.ts',
-    'scripts/test/browser/home-recovery.test.ts',
-    'scripts/test/browser/home-recovery-retry.test.ts',
-    'scripts/test/browser/branch-views.test.ts',
-    'scripts/test/browser/gui-runtime.test.ts',
-    'scripts/test/browser/names-ui.test.ts',
-    'scripts/test/browser/private-publication.test.ts',
-    'scripts/test/browser/unified-worker-and-shell.test.ts',
-    'scripts/test/browser/sandbox-build-e2e.test.ts',
-    'scripts/test/browser/trusted-contacts.test.ts',
-    'scripts/test/browser/update-recovery.test.ts',
-  ];
+  // Every browser test file runs here except those the Desktop matrix (desktop-e2e.yml) runs, so
+  // a new file needs no registration to be run.
+  const matrix = new Set(Object.values(VARIANTS).map(variant => variant.file));
+  const starterTests = globSync('scripts/test/browser/*.test.ts')
+    .map(file => file.replaceAll('\\', '/'))
+    .filter(file => !matrix.has(file))
+    .sort();
   const starterCode = await new Promise<number>((resolveRun, reject) => {
     const child = spawn(process.execPath, ['--test', ...starterTests], { stdio: 'inherit' });
     child.once('error', reject);
     child.once('exit', code => resolveRun(code ?? 1));
   });
-  if (starterCode) failed.push('starter submission lifecycle and domain UI patterns');
+  if (starterCode) failed.push('scripts/test/browser');
 }
 if (failed.length) {
   console.error(`Browser suites requiring attention: ${failed.join(", ")}`);

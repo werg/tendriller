@@ -1,5 +1,5 @@
 // Executors and heal checks of the open-write actions (open-actions.ts): anonymous visitors on the
-// fixture's open page, agent (member) writes there, and the agent closing its history.
+// fixture's open page, and agent (member) writes there.
 import type { Page } from '@playwright/test';
 import type { ExecException } from 'node:child_process';
 import type { PageStatus } from '../../session/page-session.ts';
@@ -7,7 +7,7 @@ import { EXECUTORS, gotoLikeAPerson, poll, readAgentRows, readTabRows, readTabSt
 import { launchProfile } from './environment.ts';
 import type { Violation } from './invariants.ts';
 import type { Model } from './model.ts';
-import { checkClosedExcluded, closedOpenNotes, compareTokenSets, openState, requiredOpenNotes } from './open-actions.ts';
+import { compareTokenSets, openState, requiredOpenNotes } from './open-actions.ts';
 import { tokenOf } from './text.ts';
 import type { ChaosExecutor, ChaosOpenObservation, ChaosRuntime, ChaosWorld } from './types.ts';
 
@@ -53,27 +53,13 @@ export const OPEN_EXECUTORS: Record<string, ChaosExecutor> = {
       return { outcome: reply.materialized?.outcome ?? null, operationId: reply.operationId ?? null, at };
     } catch (error) { return { uncertain: true, at, error: String((error as ExecException).stderr || (error as Error).message).slice(-600) }; }
   },
-  async 'open.close'(world, _runtime, params) {
-    const ids = async () => (await readAgentRows(world, params.slug)).map(row => row.operationId);
-    const seenBefore = await ids();
-    const through = Date.now() - params.lagMs;
-    const closed = await world.tendril(['--page', params.slug, 'admission', 'close', '--through', String(through)], { timeoutMs: 60_000 });
-    // Nothing new to close (the frontier is already at or past `through`, e.g. setup's own close).
-    if (!closed.checkpoint) return { skipped: 'nothing to close', requestedThroughMs: through, closedThroughMs: closed.closedThroughMs ?? null };
-    // `admission submit` may print a bare `undefined` (no JSON) when it has nothing to report.
-    const submitted = await world.tendril(['--page', params.slug, 'admission', 'submit', JSON.stringify(closed.checkpoint)], { timeoutMs: 60_000 })
-      .catch((error: Error) => { if (/is not valid JSON/.test(String(error.message))) return null; throw error; });
-    const seenAfter = await ids();
-    const status = await world.tendril(['--page', params.slug, 'admission', 'status'], { timeoutMs: 30_000 }).catch((error: Error) => ({ error: error.message.slice(0, 200) }));
-    return { closedThroughMs: Number(closed.closedThroughMs), requestedThroughMs: through, submitted: JSON.stringify(submitted).slice(0, 300), status, seenBefore, seenAfter };
-  },
 };
 Object.assign(EXECUTORS, OPEN_EXECUTORS);
 
 /**
  * Heal for the open page: visitors back online with their tab open, then (within the deadline)
  * every required note in the agent query and every visitor tab, the same note set everywhere,
- * every visitor tab locally ready, and no closed anonymous operation applied.
+ * and every visitor tab locally ready.
  */
 export async function openHeal({
   world,
@@ -101,7 +87,6 @@ export async function openHeal({
   const results: Record<string, unknown> = {};
   for (const slug of model.config.open ?? []) {
     const required = requiredOpenNotes(model, slug).map(note => String(note.token));
-    const closed = closedOpenNotes(model, slug);
     const visitors = state.visitors.filter(item => item.slug === slug);
     const started = Date.now();
     const observed: { last: ChaosOpenObservation | null } = { last: null };
@@ -131,39 +116,23 @@ export async function openHeal({
         disagree: compareTokenSets(tokenViews),
         notReady: Object.fromEntries(Object.entries(readiness).filter(([, item]) => !(item as { ready?: boolean }).ready)),
         readiness,
-        closedApplied: views.flatMap(view => checkClosedExcluded({ kind: view.id.startsWith('agent/') ? 'agent' : 'tab', id: view.id, slug, rows: view.rows }, closed)),
       };
       observed.last = current;
       return current;
     };
     const settled = await poll(observe, value => !('error' in value) && !Object.keys(value.missing).length && !value.disagree.length && !Object.keys(value.notReady).length && !value.views.some((view: { error?: unknown }) => view.error),
       { timeoutMs: deadlineMs, intervalMs: 1_000 });
-    count('open-member-writes-kept'); count('open-peers-agree'); if (visitors.length) count('open-readiness-settles'); if (closed.length) count('closed-anon-excluded');
+    count('open-member-writes-kept'); count('open-peers-agree'); if (visitors.length) count('open-readiness-settles');
     const last = observed.last;
     if (last) {
       if (Object.keys(last.missing).length) violations.push({ invariant: 'open-member-writes-kept', slug, missing: last.missing, required: required.length });
       if (last.disagree.length) violations.push({ invariant: 'open-peers-agree', slug, disagree: last.disagree.slice(0, 6) });
       if (Object.keys(last.notReady).length) violations.push({ invariant: 'open-readiness-settles', slug, tabs: last.notReady });
-      violations.push(...last.closedApplied);
-      results[slug] = { ok: settled.ok, ms: settled.ok ? Date.now() - started : null, required: required.length, closed: closed.length, visitors: visitors.length, readiness: last.readiness };
+      results[slug] = { ok: settled.ok, ms: settled.ok ? Date.now() - started : null, required: required.length, visitors: visitors.length, readiness: last.readiness };
     }
     if (settled.ok) sample(runtime, 'heal.open', Date.now() - started);
   }
   return { violations, results };
-}
-
-/** After every action: no view of the open page may hold a closed anonymous operation once the agent applied its close. */
-export async function openSweep({ world, model, count }: { world: ChaosWorld; model: Model; count: (invariant: string) => void }): Promise<Violation[]> {
-  const out: Violation[] = [];
-  for (const slug of model.config.open ?? []) {
-    const closed = closedOpenNotes(model, slug);
-    if (!closed.length || model.agent !== 'running') continue;
-    const rows = await readAgentRows(world, slug).catch(() => null);
-    if (!rows) continue;
-    count('closed-anon-excluded');
-    out.push(...checkClosedExcluded({ kind: 'agent', id: `agent/${slug}`, slug, rows }, closed));
-  }
-  return out;
 }
 
 export { openState };

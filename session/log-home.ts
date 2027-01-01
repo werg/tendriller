@@ -771,7 +771,7 @@ export function homeExtensions(
           store: new MemoryBytesStore(),
           syncIntervalMs: 0,
           ...(builtins ? { builtins } : {}),
-        });
+        }).catch(error => { wipeKey(); throw error; });
         // Home holds a page's keys only while it runs: what comes in as this keyring later (a new
         // device, with nobody else there) needs those Home made itself from the service too
         const kept = new Map<string, string>();

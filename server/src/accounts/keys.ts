@@ -17,6 +17,7 @@ import { dashboardPagesForm, removeOwnedPage } from "./pages-api";
 import { bulkLifecycle, listAccountPages } from "../page-lifecycle";
 import { clearHomeTendril, getAccountHomes, listVerifiedOrgs, setHomeTendril, type AccountHomes } from "../home-tendrils";
 import { provisionHomeWithSteward } from "../steward";
+import { escapeHtml as escape } from "../escape";
 
 export interface DashboardPageSummary {
   name: string;
@@ -46,10 +47,6 @@ export interface DashboardPageSummary {
   archived_at?: number | null;
   host_data_deleted_at?: number | null;
   lifetime?: "ad_hoc" | "resident";
-}
-
-function escape(s: string): string {
-  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
 export function renderPageActivityBody(options: {

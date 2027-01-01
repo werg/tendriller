@@ -5,7 +5,7 @@
  */
 import { servicePage } from './accounts/ui';
 import { brand } from './brand';
-import { escapeHtml } from './inject';
+import { escapeHtml } from './escape';
 
 const EXAMPLES: readonly (readonly [string, string])[] = [
   ['List my pages, and tell me which ones nobody has used in the last month.', 'Works as soon as you have signed in.'],

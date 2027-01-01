@@ -9,6 +9,7 @@ import {
   notebookSandboxOp,
   desktopDrawExcalidraw,
   pageFsOp,
+  readVfsBinary,
   runSandboxPageBuild,
   runSourceCheck,
   searchSandboxCode,
@@ -194,6 +195,17 @@ test('execOsSandbox, editVfsFile, searchSandboxCode and notebookSandboxOp work c
     (err: Error & { code?: string }) => err.code === 'edit_ambiguous',
   );
 
+  // Bytes that are no text stay as they are, and an empty file is a file
+  const readingBytes = (bytes: Uint8Array) => partialSession({
+    query: async (_topic: string, { query }: { query: string }) => query === 'stat' ? { kind: 'file', version: 1, size: bytes.byteLength } : { base64: Buffer.from(bytes).toString('base64'), eof: true },
+    submit: async () => { throw new Error('nothing may be written'); },
+  });
+  await assert.rejects(
+    editVfsFile(readingBytes(new Uint8Array([0x61, 0xff, 0x62])), { path: '/mnt/work/data.bin', oldText: 'a', newText: 'c' }),
+    (err: Error & { code?: string }) => err.code === 'edit_not_text',
+  );
+  assert.equal((await readVfsBinary(readingBytes(new Uint8Array()), 'vfs', '/mnt/work/empty.css')).byteLength, 0);
+
   // 3. Code search (rg) and direct symbol outline
   const syms = await searchSandboxCode(session, { symbolsPath: '/mnt/work/app.js' });
   assert.equal(syms.mode, 'symbols');
@@ -315,7 +327,7 @@ test('a page build stops when its source files are refused on the drive', async 
 
 test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of replacing it', async () => {
   const { gzipSync } = await import('node:zlib');
-  const scene = { type: 'excalidraw', version: 2, elements: [{ id: 'user-box', type: 'rectangle' }], appState: { viewBackgroundColor: '#fff' }, files: [] };
+  const scene = { type: 'excalidraw', version: 2, elements: [{ id: 'user-box', type: 'rectangle' }], appState: { viewBackgroundColor: '#fff' }, files: { img: { id: 'img', dataURL: 'data:,' } } };
   const stored = new Map<string, Uint8Array>([['prev', new Uint8Array(gzipSync(JSON.stringify(scene)))]]);
   const head = { id: 'p1', content: 'prev', gzip: true };
   let saved: Record<string, unknown> | null = null;
@@ -333,8 +345,9 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   };
   const out = await desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse', id: 'agent-oval' }] });
   assert.equal(out.elementCount, 2);
-  const next = JSON.parse(new TextDecoder().decode(stored.get('next'))) as { elements: { id: string }[] };
+  const next = JSON.parse(new TextDecoder().decode(stored.get('next'))) as { elements: { id: string }[]; files: { id: string }[] };
   assert.deepEqual(next.elements.map(e => e.id), ['user-box', 'agent-oval']);
+  assert.deepEqual(next.files.map(file => file.id), ['img'], 'the images of a scene Excalidraw wrote itself stay');
   assert.equal((saved as Record<string, unknown> | null)?.base, 'p1');
   // A scene it cannot read is refused rather than replaced
   stored.set('prev', new Uint8Array([1, 2, 3]));
@@ -460,7 +473,14 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
   // edit reads and passes the version itself
   const edited = await pageFsOp(partialSession(session), { op: 'edit', path: '/src/app.js', oldText: '2', newText: '4' });
   assert.equal(edited.op, 'edit');
+  assert.equal(edited.replacements, 1);
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 4\n');
+  // As on the shared drive, an edit names one place or all of them
+  fsFiles.set('/src/app.js', 'a a\n');
+  const edit = (replaceAll: boolean) => pageFsOp(partialSession(session), { op: 'edit', path: '/src/app.js', oldText: 'a', newText: 'b', replaceAll });
+  await assert.rejects(edit(false), (err: Error & { code?: string }) => err.code === 'edit_ambiguous');
+  assert.equal((await edit(true)).replacements, 2);
+  assert.equal(fsFiles.get('/src/app.js'), 'b b\n');
 });
 
 test('page_fs_write writes a file with expectedVersion null only where there is none', async () => {

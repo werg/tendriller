@@ -6,7 +6,7 @@ import { loadCachedPrivateMeta, saveCachedPrivateMeta } from './appearance.ts';
 import type { DesktopMeta, mountAppearance } from './appearance.ts';
 import { closeDesktopDock } from './dock.ts';
 import { minimizeWelcome } from './desktop-shell.ts';
-import { copyWithFeedback, toast } from './desktop-design.ts';
+import { copyWithFeedback, openDialog, toast } from './desktop-design.ts';
 import { clearSavedPrivateWindows } from './private-windows.ts';
 import type { RoomRequest, mountSharedRooms } from './shared-rooms.ts';
 import type { DesktopContext, DesktopSession } from './page.ts';
@@ -232,7 +232,17 @@ export function createVmHubController(ctx: VmHubContext) {
   const resetPrivateBtn = $('instance-reset-private');
   if (resetPrivateBtn) {
     resetPrivateBtn.addEventListener('click', async () => {
-      if (!confirm('Reset your Personal desktop? This clears your browser-local files, terminal state, and customizations.')) return;
+      const msg = document.createElement('p');
+      msg.textContent = 'Reset your Personal desktop? This clears your browser-local files, terminal state, and customizations.';
+      const { closed } = openDialog({
+        title: 'Reset Personal desktop?',
+        body: [msg],
+        actions: [
+          { text: 'Cancel', value: 'cancel' },
+          { text: 'Reset desktop', variant: 'danger', value: 'confirm' },
+        ],
+      });
+      if ((await closed) !== 'confirm') return;
       resetPrivateBtn.disabled = true;
       try {
         await activity.track('Personal desktop', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting your personal desktop…' });

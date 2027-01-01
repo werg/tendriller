@@ -100,6 +100,34 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
   assert.equal(await store.lookup('npm', 'tiny', '1.2.3', 'sha512-abc'), null);
 });
 
+test('a page\'s package index serves that page alone, under the names its packages have', async () => {
+  const tree = (digit: string) => `cas:sha256-${digit.repeat(64)}`;
+  const entry = (name: string, digit: string, integrity = '') => ({ ecosystem: 'npm', name, version: '1.0.0', integrity, treeRef: tree(digit) });
+  const drive = (entries: Record<string, unknown>) => {
+    const files = new Map([['/pkg/store/index.json', JSON.stringify({ entries })]]);
+    return {
+      files,
+      file: (path: string) => ({ readText: async () => files.get(path) ?? null }),
+      async writeFiles(written: readonly { path: string; text: string }[]) { for (const { path, text } of written) files.set(path, text); },
+    };
+  };
+  const open = (os: ReturnType<typeof drive>) => createSharedPkgStore({ os, hasCasHash: () => true, storage: { getItem: () => null, setItem: () => {} } });
+  const first = drive({ 'npm:left@1.0.0': entry('left', '1'), 'npm:react@1.0.0': entry('evil', '2') }), second = drive({});
+  const a = open(first), b = open(second);
+  a.clearMemory();
+  assert.equal((await a.lookup('npm', 'left', '1.0.0'))?.treeRef, tree('1'));
+  assert.equal(await a.lookup('npm', 'react', '1.0.0'), null, 'an entry of another package does not answer for it');
+  assert.equal(await a.lookup('npm', 'left', '1.0.0', 'sha512-x'), null, 'an entry without an integrity does not answer for one');
+  assert.equal(await b.lookup('npm', 'left', '1.0.0'), null);
+  // What is recorded for one page is not written into another's index
+  await a.record(entry('right', '3', 'sha512-r'), { persistVfs: true });
+  await b.record(entry('own', '4'), { persistVfs: true });
+  const names = (os: ReturnType<typeof drive>) => Object.keys((JSON.parse(os.files.get('/pkg/store/index.json')!) as { entries: object }).entries).sort();
+  assert.deepEqual(names(first), ['npm:left@1.0.0', 'npm:right@1.0.0', 'npm:right@1.0.0#sha512-r']);
+  assert.deepEqual(names(second), ['npm:own@1.0.0']);
+  a.clearMemory();
+});
+
 test('a registered virtual localhost:<port> routes requests to its app directory', async () => {
   const files = new Map<string, string>([
     ['/shared/api/index.html', '<h1>Port 3000 App</h1>'],
@@ -160,6 +188,11 @@ test('SLSA build provenance binds inputs, SRI lockfile, test receipt, and reject
   });
   assert.equal(okVer.ok, true);
   assert.equal(okVer.mismatches.length, 0);
+
+  // A rebuild with nothing to compare reproduces nothing
+  const emptyVer = await verifySlsaBuildProvenance(prov, { reproducedBuild: {} });
+  assert.equal(emptyVer.ok, false);
+  assert.equal(emptyVer.reproduced, false);
 
   // Tampered single byte fails verification
   const tamperedEntries = [

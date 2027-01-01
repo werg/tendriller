@@ -130,7 +130,7 @@ export function mergeUtterances<T extends Utterance>(
 
 /**
  * Read one coherent materialized snapshot of persisted utterances and shared notes. Each carries its
- * author's key; label it with the page's member names (`helpers/member-names.mjs`).
+ * author's key; label it with the page's member names (`helpers/member-names.ts`).
  */
 export function readCallState(
   view: { query: (topic: string, request: { query: string; arguments: unknown }) => unknown },

@@ -17,6 +17,10 @@ export interface ParamSpec {
   maxLength?: number;
 }
 
+/** A value for a `{{name}}` place in a page's HTML. Recorded builds and Home releases are remade with it: the bytes stay as they are. */
+export const escapeTemplateText = (value: unknown): string =>
+  String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 /** Resolved param values, by name. */
 export type TemplateParams = Record<string, unknown>;
 

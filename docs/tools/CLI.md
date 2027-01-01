@@ -248,7 +248,7 @@ tendril page archive <slug>                      # free an active slot; host and
 tendril page restore <slug>                      # active again; a deleted host copy is re-seeded by tendril agent run
 tendril page pin <slug> | unpin <slug>           # pinned pages are never archived or deleted automatically
 tendril page devices notes                       # members, pending sign-ins, invites, paranoid
-tendril page approve notes PUBLIC_KEY [--writer] [--admin]
+tendril page approve notes PUBLIC_KEY [--role reader|writer|admin | --inherit] [--account ID]
 tendril page remove-device notes PUBLIC_KEY      # revoke and rotate the page key
 tendril page access notes [private|read|write|write-anonymous]   # who reads and writes without an invite; change any time
 tendril page guests notes --topics entries --per-account 20       # where guests write and how much per window
@@ -258,7 +258,7 @@ tendril page withdraw notes --by account:acct_123                # withdraw ever
 tendril page retention notes [all|auto] [--min-age-days 30]      # how much history the page's service keeps
 tendril page paranoid notes [on|off]             # off only from one of your own signed-in devices
 tendril page owner-grant notes admin|writer|reader   # rights your own signed-in devices get
-tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS] [--role reader|writer|admin]
+tendril page invite notes --email friend@example.com | --open | --public [--max N] [--expires DAYS|30m|12h] [--role reader|writer|admin]
 tendril page revoke-invite notes INVITE_ID
 tendril page passkey notes [status|account|page|off|remove] [--no-publish]   # passkey unlock for your new devices (default account)
 tendril connection providers [--server https://YOUR_HOST]
@@ -328,8 +328,9 @@ who anchors the new log, fixed once it exists). An instance's
 `agent.mjs`, `setup.mjs` and `build.mjs` are its template's (with `tendril page init|build|publish`
 providing the standard defaults when shims are omitted).
 `sync-template` republishes instances whose template digest changed and, through
-the running agent program, binds the template's topics whose module or imports changed
-to the new modules on the page's log (`log.bind`, after a dry run). Template topics the log
+the running agent program, binds the template's topics whose module, imports or `config` changed
+on the page's log (`log.bind`, after a dry run of changed modules). `reducers.configs` lists the topics whose config it changed.
+Where the log has a config and the template declares none, the log's stays, and `reducers.keptConfigs` lists the topic. Template topics the log
 does not have yet are bound into its default domain. Pass `--std-modules` to also diff and upgrade pinned `chronolog/*` standard
 modules.
 `eject` copies the source into `pages/<slug>/` (recorded in `origin.json`).
@@ -379,7 +380,7 @@ tendril hub say "…" [--room main|agents|<id>] [--handle H] [--to @h1,@h2] [--d
 tendril hub inbox [--handle H] | reply --to ID "…" [--handle H] | wait [--handle H]
 tendril hub review [TARGET] [--harness codex|claude-code|antigravity] [--handle H]
 tendril hub search <query> | show | end [--handle H] [--summary S]
-tendril hub runner [--actions .tendriller/hub-actions.mjs] [--scan-interval 30] [--once]
+tendril hub runner [--actions .tendriller/hub-actions.ts] [--scan-interval 30] [--once]
 ```
 
 Resolves the project's hub from `--page`, `TENDRIL_HUB_PAGE`, or the nearest
@@ -416,7 +417,8 @@ page creator is an administrator (the agent that ran `init`). The host attests a
 agent granted to the page as account `agent:<id>`; the owner's device gives it the log's
 `admin` role (admit, bind) and removes the devices of agents whose grant is gone. `approve`
 lets a waiting device in with its account's role (paranoid mode), or admits another device
-as a writer; `--writer` or `--admin` give it that role instead. `owner-grant` sets the role
+as a writer; `--role` gives it that role instead, and changes the role of a device that is a
+member. `--account` says whose a device is that did not ask to join by itself. `owner-grant` sets the role
 the owner account's signed-in devices get when they join on the host's attestation (default
 `admin`; in that mode a compromised host or login could therefore admit an administrator
 device, visible and revocable by the other administrators). `remove-device` removes the
@@ -515,13 +517,15 @@ tendril chat read
 tendril chat send [--from-handle atlas] [--in-reply-to <author:opId>] "Hello!"
 tendril os chat receipt --reply-to <author:opId> --state thinking|seen|done
 tendril listen <slug>
-tendril os fs list /shared
-tendril os fs read /shared/app/page.tsx
-tendril os fs write /shared/notes.txt --text "hello"
-tendril os fs delete /shared/notes.txt
+tendril file list /shared
+tendril file read /shared/app/page.tsx
+tendril file write /shared/notes.txt "hello"
+tendril file write /shared/notes.txt - < notes.txt
+tendril file remove /shared/notes.txt
 tendril os env add nixpkgs:figlet pypi:rich
 tendril os open excalidraw|notebook|terminal
-tendril os app install ./clock.wasm --title Clock
+tendril os install ./clock.wasm --title Clock
+tendril os install clock --remove
 ```
 
 ### Set up what a page has installed
@@ -781,16 +785,11 @@ writers as their commands arrive. Private pages' copies are independent. See
 
 ## Admission, key groups, live SQL evolution, reducers & portable blueprints
 
-Session commands manage the page log's members and invites, its key groups and the topic bindings of its reducers, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner:
+Session commands name this member, manage the page's key groups and the topic bindings of its reducers, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner:
 
 ```sh
-# Membership: roster and invites, admit (role admin|writer|reader), remove (always rotates)
-tendril --page notes admission members
+# This member's name for the others. Members and invites: tendril page devices|approve|remove-device|invite|revoke-invite
 tendril --page notes admission name "Ada Lovelace"
-tendril --page notes admission set-member '{"publicKey":"<3904-hex>","role":"writer"}'
-tendril --page notes admission remove-member <3904-hex>
-tendril --page notes admission invite '{"role":"writer","maxUses":1,"expiresInMs":604800000}'
-tendril --page notes admission revoke-invite <invite-id>
 
 # Key groups: declared in tendril.json "groups" and fixed when the page log is created
 tendril --page notes groups list
@@ -829,14 +828,10 @@ Command reference (`tendril help`):
 
 | Command | Effect |
 | --- | --- |
-| `admission [members\|status]` | The log's members and invites, and this device's key |
-| `admission set-member <member-json>` | Admit a device as a member with `{publicKey, role: admin\|writer\|reader, accountId?}`; online admitters seal it the key groups' keys |
-| `admission name [name]` | Name this member for the others (the log's `display_name`: any member, only for itself, kept per account); `members` lists it as `displayName`; no name clears it |
-| `admission remove-member <pk>` | Remove the member; always rotates every key group the member held |
-| `admission invite [json]`, `admission revoke-invite <id>` | Create a log invite (`{role?, maxUses?, expiresInMs?}`; returns the token as `fragment: invite=<token>`) or withdraw one |
+| `admission name [name]` | Name this member for the others (the log's `display_name`: any member, only for itself, kept per account); `page devices` lists it as `displayName`; no name clears it |
 | `admission recovery-*` | Guardian recovery of an account's devices (see `tendril help`) |
 | `groups [list]`, `groups status`, `groups get <label\|id>`, `groups of <topic>` | The page's key groups (`{id, group, label, topics, held, exists, stale, policy}`); one group by label or id; a topic's group and who can read it (`visibility`) |
-| `groups add-member <label> <member>`, `groups remove-member <label> <member>` | Change a declared group's members (`owner`, `agents`, `role:…`, `account:<id>` or `pk:<key>`); a member that leaves rotates the group's key. The page's own group is every member's: use `admission set-member\|remove-member`. Groups are fixed when the page log is created: declare them in `tendril.json` "groups" before `tendril page init` |
+| `groups add-member <label> <member>`, `groups remove-member <label> <member>` | Change a declared group's members (`owner`, `agents`, `role:…`, `account:<id>` or `pk:<key>`); a member that leaves rotates the group's key. The page's own group is every member's: use `tendril page approve\|remove-device`. Groups are fixed when the page log is created: declare them in `tendril.json` "groups" before `tendril page init` |
 | `seals [inspect]` | The log's sealed actions and the program hash each topic is bound to |
 | `reducers [inspect]`, `reducers publish <specifier> <file> [--bind topic=spec[:export]] [--pack] [--verify] [--skip-dry-run]` | Read the log's bindings (each topic's module and program hash, and any sealed action), or store a module (or a packed package) as content and bind topics to it by content address; binding needs the log's `bind` capability. An unpacked module is loaded in the reducer sandbox first and refused (`reducer_dry_run_failed`) when it does not load |
 | `forks [status]` | The page's lineage; copies, following and merges are `tendril page` commands (see [Page forks, following and merges](#page-forks-following-and-merges)) |
@@ -996,8 +991,8 @@ stores or introduce an old-format reader as troubleshooting; see
 
 `watch --events` reports retained observations; its stdout cursor does not
 acknowledge application work or start a Codex/ChatGPT turn. The first-app kit
-ships `consumers/request-worker.mjs` for actual declared request handling and
-`consumers/codex-queue.mjs` for admitting reference-only notices from several
+ships `consumers/request-worker.ts` for actual declared request handling and
+`consumers/codex-queue.ts` for admitting reference-only notices from several
 pages to one exact existing Codex thread: it inspects thread state, steers a
 running turn and uses queue/resume while idle or unloaded. Plain `codex queue`
 waits for a running turn to finish and does not provide active injection. Both

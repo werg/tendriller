@@ -21,6 +21,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path';
 import type { HistoryEvent } from '@tendriller/core/history-events';
 import type { AttachedSession } from './agent.ts';
+import { agentHost } from './agent-host.ts';
 import type { Flags } from './args.ts';
 import { pageConversationPolicy } from './conversation-delivery.ts';
 import { reportProgress } from './progress.ts';
@@ -133,9 +134,10 @@ export const quoted = (value: string): string => /^[A-Za-z0-9_@%+=:,./-]+$/u.tes
  */
 export function listeningHost(env: Record<string, string | undefined> = process.env): ListeningHost {
   if (env.CLAUDE_CODE_REMOTE === 'true') return { host: 'claude-cloud', holds: 'turn', route: 'mcp-task' };
-  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE) return { host: 'claude-code', holds: 'background', route: 'background-command' };
-  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CODEX_SANDBOX) return { host: 'codex', holds: 'turn', route: 'codex-queue' };
-  if (env.ANTIGRAVITY_CONVERSATION_ID || env.ANTIGRAVITY_LS_ADDRESS) return { host: 'antigravity', holds: 'turn', route: 'antigravity-bridge' };
+  const host = agentHost(env);
+  if (host === 'claude-code') return { host, holds: 'background', route: 'background-command' };
+  if (host === 'codex') return { host, holds: 'turn', route: 'codex-queue' };
+  if (host === 'antigravity') return { host, holds: 'turn', route: 'antigravity-bridge' };
   return { host: env.TENDRIL_SESSION_HOST || 'unknown', holds: 'turn', route: 'listen-loop' };
 }
 
@@ -160,8 +162,8 @@ export function listeningSteps(
   const wakes: Record<string, string> = {
     'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}), without timeoutSeconds, once the person has opened the page. If you have no such tool, ask the person once to add ${service}/mcp as a custom connector and sign in. Where the call answers with a task, end your turn: a message on the page can start the session again, as observed once in Claude Duet (docs/CONVERSATION_DELIVERY.md#what-was-observed-in-claude-duet). Wait again after every wake. Where it answers without a task, stay on the page.`,
     'claude-code': `Its exit starts this conversation again with what the person wrote.`,
-    codex: 'To be woken instead of staying, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
-    antigravity: 'To be woken instead of staying, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
+    codex: 'To be woken instead of staying, supervise consumers/codex-queue.ts (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
+    antigravity: 'To be woken instead of staying, supervise consumers/antigravity-bridge.ts (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
   };
   const wake = wakes[host] ?? `To be woken instead of staying, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
   const now = holds === 'background'

@@ -81,12 +81,12 @@ this chat**. It is not a background listener.
 
    ```sh
    mkdir -p .tendriller
-   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" init
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.ts "$PAGE_SLUG" init
    # Inside the scheduled turn:
    bash consumers/scheduled-listener.sh "$SCHEDULED_AT_UTC" "$CADENCE_SECONDS" \
-     -- node consumers/owner-chat-inbox.mjs "$PAGE_SLUG"
+     -- node consumers/owner-chat-inbox.ts "$PAGE_SLUG"
    # Only after the agreed private destination accepts the notification:
-   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.mjs "$PAGE_SLUG" ack "$RECEIPT"
+   flock -n .tendriller/scheduled-listener.lock node consumers/owner-chat-inbox.ts "$PAGE_SLUG" ack "$RECEIPT"
    ```
 
    Transport defaults to `auto`: use direct WebRTC where available with the
@@ -122,7 +122,7 @@ this chat**. It is not a background listener.
    ambiguous delivery before retrying. Pending work from the gap between
    runs stays retrievable. See [delivery checkpoints](CONVERSATION_DELIVERY.md#keep-delivery-and-handling-checkpoints-distinct).
 4. The Dot owns scheduling, not the listener. For inactivity, the supplied
-   `node consumers/listener-cadence.mjs 300 1800 EMPTY_RUNS` suggests 5, 10,
+   `node consumers/listener-cadence.ts 300 1800 EMPTY_RUNS` suggests 5, 10,
    20, and at most 30 minutes as the number of successful empty checks grows
    (one step per three consecutive empty runs). Treat these as defaults:
    choose the starting cadence and ceiling from the user's latency budget,
@@ -345,7 +345,7 @@ workspace plugin do not create a directory listing.
    owner can submit, or can assign Apps Management Write in
    [Organization roles](https://platform.openai.com/settings/organization/people/roles).
 2. From the repository root, run
-   `node plugin/build.mjs` with Node 24 or newer and
+   `node plugin/build.ts` with Node 24 or newer and
    `zip` installed. Upload `dist/tendriller-chatgpt-plugin.zip` at
    [OpenAI Platform Plugins](https://platform.openai.com/plugins) through
    **Upload new or existing plugin**. Select the verified **Developer identity**

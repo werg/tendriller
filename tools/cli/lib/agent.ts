@@ -489,8 +489,12 @@ export async function runAgent(
   }
 
   const hub = client.hub;
-  const stopEvents = hub.events((event: HubEvent) => void onHubEvent(event).catch(() => {}));
-  const stopBroadcasts = hub.broadcasts?.((batch: HubBroadcastBatch) => void onHubBroadcasts(batch).catch(() => {})) ?? (() => {});
+  /** The program goes on; its log says what was missed. */
+  const unhandled = (what: string) => (error: unknown) => {
+    if (!stopping) report({ unhandled: what, error: error instanceof Error ? error.message : String(error) });
+  };
+  const stopEvents = hub.events((event: HubEvent) => void onHubEvent(event).catch(unhandled('hub_event')));
+  const stopBroadcasts = hub.broadcasts?.((batch: HubBroadcastBatch) => void onHubBroadcasts(batch).catch(unhandled('broadcasts'))) ?? (() => {});
   hub.sendHello?.({ versions, lastBroadcastSeq: broadcastCache.lastSeq });
   // Periodically check `/api/broadcasts` with ETag (`304 Not Modified` when unchanged)
   // so long-lived sessions pick up manual operator advisories without waiting for a reconnect.
@@ -911,7 +915,6 @@ export async function runAgent(
     mode: onDemand ? 'on-demand' : 'standing', ...(onDemand ? { idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000) } : {}),
     terminal: 'tendril --page <slug> self',
     processLifetime: onDemand ? 'Runs while at least one session lease is active, then stops automatically after the idle grace period.' : 'Until this process stops; pages keep their local data when it is not running.' });
-  /** @type {(import('@chronolog/peer-session').ReducerHost & { start?: () => void }) | null} */
   let reducerHost = null;
   try {
     // Run page reducers on dedicated worker threads so long-running folds never stall the

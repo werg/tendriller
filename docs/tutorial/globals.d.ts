@@ -3,11 +3,11 @@ import type {} from '@tendriller/core/browser';
 import type { PageConfiguration as ShippedPageConfiguration } from './shared/helpers/boot-fetch.ts';
 
 declare global {
-  /** The page's public `configuration.json` (helpers/boot-fetch.mjs states it). */
+  /** The page's public `configuration.json` (helpers/boot-fetch.ts states it). */
   interface PageConfiguration extends ShippedPageConfiguration {}
 
   /**
-   * What the private-app loader (helpers/private-app-loader.mjs) exposes as `window.tendril.privateApp`
+   * What the private-app loader (helpers/private-app-loader.ts) exposes as `window.tendril.privateApp`
    * while an encrypted branch of the page runs: that branch, its tree and its assets.
    */
   interface PrivateAppApi {

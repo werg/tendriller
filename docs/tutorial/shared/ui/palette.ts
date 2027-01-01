@@ -142,6 +142,51 @@ export function scorePaletteMatch(query: string, item: PaletteItem): number {
   return qi === q.length ? score : 0;
 }
 
+/** How many choices a list shows; the keys move through these, and typing finds the others. */
+const SHOWN = 60;
+
+/** The choices that `query` finds, best first, as many as are shown. */
+function matching(items: readonly PaletteItem[], query: string): { shown: PaletteItem[]; total: number } {
+  const found = query.trim()
+    ? items.map(item => ({ item, score: scorePaletteMatch(query, item) }))
+      .filter(entry => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map(entry => entry.item)
+    : items;
+  return { shown: found.slice(0, SHOWN), total: found.length };
+}
+
+const moreNote = (shown: number, total: number) =>
+  total > shown ? [el('p.tp-empty', `Showing ${shown} of ${total}. Type to find the others.`)] : [];
+
+let listCount = 0;
+/** An id for a list, which its field names in `aria-controls`. */
+const nextListId = () => `tp-list-${++listCount}`;
+
+/** Mark row `active` of `list` without drawing it again, and tell the field's reader which it is. */
+function markActive(input: HTMLElement, list: HTMLElement, active: number, { selects = true, scroll = true } = {}): void {
+  input.removeAttribute('aria-activedescendant');
+  for (const [idx, row] of [...list.querySelectorAll<HTMLElement>('.tp-item')].entries()) {
+    const on = idx === active;
+    row.classList.toggle('is-active', on);
+    if (selects) row.setAttribute('aria-selected', String(on));
+    if (!on) continue;
+    input.setAttribute('aria-activedescendant', row.id);
+    if (scroll) row.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/** Keep Tab inside an open dialog: what is behind it takes no keys. */
+function trapTab(ev: KeyboardEvent, dialog: HTMLElement): void {
+  const stops = [...dialog.querySelectorAll<HTMLElement>('input, button:not([tabindex="-1"]):not([disabled])')];
+  const first = stops[0], last = stops[stops.length - 1];
+  const at = document.activeElement;
+  const leaves = !dialog.contains(at) || (ev.shiftKey ? at === first : at === last);
+  if (!leaves) return;
+  ev.preventDefault();
+  (ev.shiftKey ? last : first)?.focus();
+}
+
 function normalizePickItems(raw: readonly (string | PaletteItem)[]): PaletteItem[] {
   return raw.slice(0, 2000).map(entry =>
     typeof entry === 'string'
@@ -189,8 +234,11 @@ export function promptInput(options: PromptInputOptions): Promise<string | null>
     updateConfirm();
 
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing) return;
       if (ev.key === 'Escape') { ev.preventDefault(); finish(null); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
+      else if (ev.key === 'Tab') trapTab(ev, dialog);
+      // Enter on a focused button presses that button
+      else if (ev.key === 'Enter' && ev.target === input) { ev.preventDefault(); submit(); }
     };
 
     closeBtn.addEventListener('click', () => finish(null));
@@ -235,20 +283,22 @@ export function promptPick(options: PromptPickOptions): Promise<string | string[
   return new Promise(resolve => {
     let settled = false;
     let activeIdx = 0;
-    let filtered: PaletteItem[] = items;
+    let filtered: PaletteItem[] = [];
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
+    const listId = nextListId();
     const backdrop = el('div.tp-backdrop', { role: 'presentation' });
     const input = el('input.tp-input', {
       type: 'text',
       role: 'combobox',
       'aria-autocomplete': 'list',
       'aria-expanded': 'true',
+      'aria-controls': listId,
       placeholder: options.placeholder ?? 'Filter choices…',
       value: options.value ?? '',
       'aria-label': options.title,
     }) as HTMLInputElement;
-    const list = el('div.tp-list', { role: 'listbox', 'aria-multiselectable': multiple ? 'true' : 'false' });
+    const list = el('div.tp-list', { id: listId, role: 'listbox', 'aria-label': options.title, 'aria-multiselectable': multiple ? 'true' : 'false' });
     const closeBtn = el('button.tp-esc', { type: 'button', 'aria-label': 'Cancel' }, 'Esc') as HTMLButtonElement;
     const confirmBtn = el('button.tp-confirm', { type: 'button' }, options.confirm ?? 'Confirm') as HTMLButtonElement;
 
@@ -273,35 +323,35 @@ export function promptPick(options: PromptPickOptions): Promise<string | string[
       }
     };
 
+    const mark = (scroll = true) => markActive(input, list, activeIdx, { selects: !multiple, scroll });
+    const move = (by: number) => { activeIdx = Math.max(0, Math.min(filtered.length - 1, activeIdx + by)); mark(); };
+
     const render = () => {
       const q = input.value;
-      filtered = q.trim()
-        ? items
-            .map(item => ({ item, score: scorePaletteMatch(q, item) }))
-            .filter(entry => entry.score > 0)
-            .sort((a, b) => b.score - a.score)
-            .map(entry => entry.item)
-        : items;
+      const { shown, total } = matching(items, q);
+      filtered = shown;
       activeIdx = Math.max(0, Math.min(activeIdx, Math.max(0, filtered.length - 1)));
 
       if (filtered.length === 0) {
         list.replaceChildren(el('p.tp-empty', `No choices match “${q.trim()}”.`));
+        input.removeAttribute('aria-activedescendant');
         return;
       }
 
       const nodes: HTMLElement[] = [];
       let lastSection: string | undefined;
-      filtered.slice(0, 60).forEach((item, idx) => {
+      filtered.forEach((item, idx) => {
         if (item.section && item.section !== lastSection) {
           lastSection = item.section;
           nodes.push(el('div.tp-sec', item.section));
         }
         const isTicked = selected.has(item.id);
         const btn = el('button.tp-item', {
+          id: `${listId}-${idx}`,
           type: 'button',
           role: 'option',
-          class: `tp-item${idx === activeIdx ? ' is-active' : ''}`,
-          'aria-selected': multiple ? (isTicked ? 'true' : 'false') : (idx === activeIdx ? 'true' : 'false'),
+          tabindex: '-1',
+          'aria-selected': String(isTicked),
           'data-tone': item.tone ?? 'default',
           onclick: () => {
             if (multiple) {
@@ -314,7 +364,7 @@ export function promptPick(options: PromptPickOptions): Promise<string | string[
               finish(item.id);
             }
           },
-          onmouseenter: () => { activeIdx = idx; },
+          onmousemove: () => { if (activeIdx !== idx) { activeIdx = idx; mark(false); } },
         },
           multiple ? el('span.tp-check', isTicked ? '✓' : '') : null,
           item.icon ? el('span.tp-icon', ICONS[item.icon] ?? item.icon) : null,
@@ -326,16 +376,19 @@ export function promptPick(options: PromptPickOptions): Promise<string | string[
         );
         nodes.push(btn);
       });
-      list.replaceChildren(...nodes);
-      list.querySelector('.tp-item.is-active')?.scrollIntoView({ block: 'nearest' });
+      list.replaceChildren(...nodes, ...moreNote(shown.length, total));
+      mark();
     };
 
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing) return;
       if (ev.key === 'Escape') { ev.preventDefault(); finish(null); return; }
-      if (ev.key === 'ArrowDown') { ev.preventDefault(); activeIdx = Math.min(filtered.length - 1, activeIdx + 1); render(); return; }
-      if (ev.key === 'ArrowUp') { ev.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); render(); return; }
+      if (ev.key === 'Tab') { trapTab(ev, dialog); return; }
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); move(1); return; }
+      if (ev.key === 'ArrowUp') { ev.preventDefault(); move(-1); return; }
       if (multiple && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); confirmMulti(); return; }
-      if (ev.key === 'Enter') {
+      // Enter on a focused button presses that button
+      if (ev.key === 'Enter' && ev.target === input) {
         ev.preventDefault();
         const cur = filtered[activeIdx];
         if (!cur) return;
@@ -392,16 +445,18 @@ export function createCommandPalette(options: CommandPaletteOptions): CommandPal
   let filtered: PaletteItem[] = [];
   let prevFocus: HTMLElement | null = null;
 
+  const listId = nextListId();
   const backdrop = el('div.tp-backdrop', { hidden: true, role: 'presentation' });
   const input = el('input.tp-input', {
     type: 'text',
     role: 'combobox',
     'aria-autocomplete': 'list',
     'aria-expanded': 'false',
+    'aria-controls': listId,
     placeholder: options.placeholder ?? 'Jump to agent, plan, tool, channel, or action…',
     'aria-label': 'Command palette',
   }) as HTMLInputElement;
-  const list = el('div.tp-list', { role: 'listbox' });
+  const list = el('div.tp-list', { id: listId, role: 'listbox', 'aria-label': 'Commands' });
   const closeBtn = el('button.tp-esc', { type: 'button', 'aria-label': 'Close command palette' }, 'Esc') as HTMLButtonElement;
 
   const dialog = el('div.tp-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' },
@@ -421,35 +476,34 @@ export function createCommandPalette(options: CommandPaletteOptions): CommandPal
     options.onClose?.();
   };
 
+  const mark = (scroll = true) => markActive(input, list, activeIdx, { scroll });
+  const move = (by: number) => { activeIdx = Math.max(0, Math.min(filtered.length - 1, activeIdx + by)); mark(); };
+
   const render = () => {
     const q = input.value;
-    filtered = q.trim()
-      ? currentItems
-          .map(item => ({ item, score: scorePaletteMatch(q, item) }))
-          .filter(entry => entry.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .map(entry => entry.item)
-      : currentItems;
+    const { shown, total } = matching(currentItems, q);
+    filtered = shown;
     activeIdx = Math.max(0, Math.min(activeIdx, Math.max(0, filtered.length - 1)));
     if (filtered.length === 0) {
       list.replaceChildren(el('p.tp-empty', `No results for “${q.trim()}”.`));
+      input.removeAttribute('aria-activedescendant');
       return;
     }
     const nodes: HTMLElement[] = [];
     let lastSec: string | undefined;
-    filtered.slice(0, 48).forEach((item, idx) => {
+    filtered.forEach((item, idx) => {
       if (item.section && item.section !== lastSec) {
         lastSec = item.section;
         nodes.push(el('div.tp-sec', item.section));
       }
       nodes.push(el('button.tp-item', {
+        id: `${listId}-${idx}`,
         type: 'button',
         role: 'option',
-        class: `tp-item${idx === activeIdx ? ' is-active' : ''}`,
-        'aria-selected': idx === activeIdx ? 'true' : 'false',
+        tabindex: '-1',
         'data-tone': item.tone ?? 'default',
         onclick: () => { close(); item.run?.(); },
-        onmouseenter: () => { activeIdx = idx; },
+        onmousemove: () => { if (activeIdx !== idx) { activeIdx = idx; mark(false); } },
       },
         item.icon ? el('span.tp-icon', ICONS[item.icon] ?? item.icon) : null,
         el('span.tp-main',
@@ -459,12 +513,12 @@ export function createCommandPalette(options: CommandPaletteOptions): CommandPal
         item.detail ? el('span.tp-detail', item.detail) : null,
       ));
     });
-    list.replaceChildren(...nodes);
-    list.querySelector('.tp-item.is-active')?.scrollIntoView({ block: 'nearest' });
+    list.replaceChildren(...nodes, ...moreNote(shown.length, total));
+    mark();
   };
 
   const open = (initialQuery = '') => {
-    prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!openState) prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     currentItems = [...options.items()];
     input.value = initialQuery;
     activeIdx = 0;
@@ -483,11 +537,13 @@ export function createCommandPalette(options: CommandPaletteOptions): CommandPal
       else open();
       return;
     }
-    if (!openState) return;
+    if (!openState || ev.isComposing) return;
     if (ev.key === 'Escape') { ev.preventDefault(); close(); }
-    else if (ev.key === 'ArrowDown') { ev.preventDefault(); activeIdx = Math.min(filtered.length - 1, activeIdx + 1); render(); }
-    else if (ev.key === 'ArrowUp') { ev.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); render(); }
-    else if (ev.key === 'Enter') {
+    else if (ev.key === 'Tab') trapTab(ev, dialog);
+    else if (ev.key === 'ArrowDown') { ev.preventDefault(); move(1); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); move(-1); }
+    // Enter on a focused button presses that button
+    else if (ev.key === 'Enter' && ev.target === input) {
       ev.preventDefault();
       const target = filtered[activeIdx];
       if (target) { close(); target.run?.(); }

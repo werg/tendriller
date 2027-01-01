@@ -391,22 +391,17 @@ export class BargeInMonitor {
     try {
       const ctx = this.context = new AudioCtx({ latencyHint: "interactive" });
       await ctx.resume().catch(() => {});
-      if (!this.active || gen !== this.generation || ctx.state !== "running" || !ctx.audioWorklet) {
-        this.stop();
-        return false;
-      }
+      // stop() already tore this graph down; whatever is active now belongs to a newer start.
+      if (gen !== this.generation) return false;
+      if (ctx.state !== "running" || !ctx.audioWorklet) { this.stop(); return false; }
       await ctx.audioWorklet.addModule(workletUrl);
-      if (!this.active || gen !== this.generation) {
-        this.stop();
-        return false;
-      }
+      if (gen !== this.generation) return false;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false,
       });
-      if (!this.active || gen !== this.generation) {
+      if (gen !== this.generation) {
         stream.getTracks().forEach(t => t.stop());
-        this.stop();
         return false;
       }
       this.stream = stream;
@@ -443,7 +438,7 @@ export class BargeInMonitor {
       worklet.port.postMessage({ type: "capture", enabled: true, sequence: seq });
       return true;
     } catch {
-      this.stop();
+      if (gen === this.generation) this.stop();
       return false;
     }
   }

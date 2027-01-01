@@ -33,7 +33,7 @@ import {
   type CloudAgentAttachmentTarget,
   type CloudAgentToolContext,
 } from "./extension";
-import type { CloudAgentProviderId } from "./types";
+import { turnReply, type CloudAgentProviderId } from "./types";
 
 export interface CloudAgentInvokePayload {
   readonly agentId: string;
@@ -57,6 +57,8 @@ export interface CloudAgentInvokePayload {
   readonly requestId?: string;
   readonly senderLabel?: string;
   readonly attachments: readonly CloudAgentAttachmentTarget[];
+  /** Somebody other than the agent's owner asks: nothing of the account is offered, and the conversation is another one than the owner's. */
+  readonly forVisitor?: boolean;
   readonly postReplyToChat?: boolean;
   readonly stream?: boolean;
 }
@@ -95,6 +97,14 @@ const SCOPE_TABLE_SQL = `
 `;
 
 const MAX_INVOKE_TIMEOUT_MS = 110_000;
+/** How long a run that was stopped may take to say what it used. */
+const STOPPED_RUN_MS = 5_000;
+
+/**
+ * The conversation a turn belongs to. The owner's holds what the agent read on their other pages, so
+ * the people of a page talk to the agent in one of their own.
+ */
+const scopeKeyOf = (pageId: string, room: string, forVisitor: boolean): string => `${forVisitor ? "visitors:" : ""}${pageId}:${room}`;
 
 function extractAssistantText(msg: AssistantMessage): string {
   const parts: string[] = [];
@@ -253,9 +263,6 @@ export class CloudAgent extends DurableObject<Env> {
       if (req.method === "POST" && url.pathname === "/reset") {
         return await this.handleReset(req);
       }
-      if (req.method === "POST" && url.pathname === "/abort") {
-        return await this.handleAbort(req);
-      }
       if (req.method === "DELETE" && url.pathname === "/destroy") {
         return await this.handleDestroy();
       }
@@ -321,13 +328,16 @@ export class CloudAgent extends DurableObject<Env> {
       activePageId: payload.activePageId,
       room: typeof payload.room === "string" && payload.room.trim() ? payload.room.trim() : "main",
       attachments: Array.isArray(payload.attachments) ? payload.attachments : [],
+      forVisitor: payload.forVisitor === true,
     };
 
-    const tendrillerExt = createTendrillerExtension(toolCtx);
+    // Turns run side by side, and a running one looks its tools up by the extension's name at each
+    // step: every conversation has its own, or one turn would act with another's pages
+    const scopeKey = scopeKeyOf(toolCtx.activePageId, toolCtx.room, toolCtx.forVisitor);
+    const tendrillerExt = createTendrillerExtension(toolCtx, `tendriller:${scopeKey}`);
     this.registry.install(tendrillerExt);
 
     const harness = await this.ensureHarness();
-    const scopeKey = `${toolCtx.activePageId}:${toolCtx.room}`;
     const agentConfig = {
       model: { provider: payload.provider, modelId: payload.modelId },
       thinkingLevel: (payload.thinkingLevel ?? "low") as ModelThinkingLevel,
@@ -367,7 +377,15 @@ export class CloudAgent extends DurableObject<Env> {
         turnCtx,
       );
       onSubmitted?.({ conversationId: String(conv.id), submissionId: String(submission.id) });
-      const settled = await submission.wait(turnCtx);
+      const settled = await submission.wait(turnCtx).catch(async (err: unknown) => {
+        // Only the wait ended: the run goes on, and is paid for, until it is stopped
+        const stopping = withAbortSignal(AbortSignal.timeout(STOPPED_RUN_MS), BACKGROUND_CONTEXT);
+        if (await submission.abort(stopping).catch(() => "already_placed") === "already_placed") await conv.abort(stopping).catch(() => {});
+        if (req.signal?.aborted) throw err;
+        const stopped = await submission.wait(stopping).catch(() => null);
+        if (stopped?.status === "done") return stopped;
+        return { status: "unanswered" as const, reason: "timed_out" };
+      });
 
       const afterPage = await conv.entries(
         { order: "ascending", ...(beforeLastId !== undefined ? { minEntryId: beforeLastId } : {}) },
@@ -512,12 +530,7 @@ export class CloudAgent extends DurableObject<Env> {
             safeEnqueue("delta", { delta, text: result.reply, seq: ++seq });
           }
 
-          safeEnqueue("done", {
-            ...result,
-            ...(payload.requestId ? { requestId: payload.requestId } : {}),
-            model: result.modelId,
-            answer: result.reply,
-          });
+          safeEnqueue("done", payload.requestId ? turnReply(result, payload.requestId) : result);
         } catch (err) {
           if (req.signal?.aborted) {
             safeEnqueue("interrupted", { text: emittedText, reason: "client_aborted" });
@@ -556,7 +569,7 @@ export class CloudAgent extends DurableObject<Env> {
     const pageId = url.searchParams.get("pageId") || "";
     const room = url.searchParams.get("room") || "main";
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 40));
-    const scopeKey = `${pageId}:${room}`;
+    const scopeKey = scopeKeyOf(pageId, room, url.searchParams.get("visitors") === "1");
     const convId = this.getScopeConversationId(scopeKey);
     if (!convId) {
       return json({ conversationId: null, entries: [], usage: null });
@@ -602,28 +615,20 @@ export class CloudAgent extends DurableObject<Env> {
     return json({ conversationId: String(convId), entries, usage });
   }
 
+  /** The owner's conversation in a room and its visitors': both are forgotten together. */
   private async handleReset(req: Request): Promise<Response> {
     const body = await readJson(req, 16 * 1024).catch(() => ({})) as { pageId?: string; room?: string; handoff?: string };
-    const scopeKey = `${body.pageId ?? ""}:${body.room || "main"}`;
-    const convId = this.getScopeConversationId(scopeKey);
-    if (!convId) return json({ ok: true, reset: false });
-    const harness = await this.ensureHarness();
-    const conv = await harness.conversation(convId, BACKGROUND_CONTEXT);
-    if (!conv) return json({ ok: true, reset: false });
-    await conv.reset(typeof body.handoff === "string" && body.handoff.trim() ? body.handoff.trim() : undefined, BACKGROUND_CONTEXT);
-    return json({ ok: true, reset: true, conversationId: convId });
-  }
-
-  private async handleAbort(req: Request): Promise<Response> {
-    const body = await readJson(req, 16 * 1024).catch(() => ({})) as { pageId?: string; room?: string };
-    const scopeKey = `${body.pageId ?? ""}:${body.room || "main"}`;
-    const convId = this.getScopeConversationId(scopeKey);
-    if (!convId) return json({ ok: true, aborted: false });
-    const harness = await this.ensureHarness();
-    const conv = await harness.conversation(convId, BACKGROUND_CONTEXT);
-    if (!conv) return json({ ok: true, aborted: false });
-    await conv.abort(BACKGROUND_CONTEXT);
-    return json({ ok: true, aborted: true, conversationId: convId });
+    const handoff = typeof body.handoff === "string" && body.handoff.trim() ? body.handoff.trim() : undefined;
+    let conversationId: ConversationId | null = null;
+    for (const forVisitor of [true, false]) {
+      const id = this.getScopeConversationId(scopeKeyOf(body.pageId ?? "", body.room || "main", forVisitor));
+      const conv = id ? await (await this.ensureHarness()).conversation(id, BACKGROUND_CONTEXT) : undefined;
+      if (!conv) continue;
+      // What the owner hands on is for their own conversation
+      await conv.reset(forVisitor ? undefined : handoff, BACKGROUND_CONTEXT);
+      conversationId = id;
+    }
+    return json(conversationId === null ? { ok: true, reset: false } : { ok: true, reset: true, conversationId });
   }
 
   private async handleDestroy(): Promise<Response> {

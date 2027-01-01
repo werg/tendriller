@@ -18,7 +18,7 @@ import { HttpError, isPlainObject, json, readBody, readJson } from '../http';
 import { AGENT_ID_RE, randomB32, safeEqual, sha256Hex, TENDRIL_ID_RE } from '../ids';
 import { publicBase } from '../urls';
 import { base64url } from '../accounts/oauth-support';
-import { escapeHtml } from '../inject';
+import { escapeHtml } from '../escape';
 import { servicePage } from '../accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from '../site-copy';
 import {

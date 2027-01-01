@@ -107,10 +107,11 @@ export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ 
     if (!inbox) throw refused('HOME_REMOVAL_FIRST', 'The device leaves Home first.');
     entry = await fresh(inbox);
   }
-  const sponsors = (at: ProposedKeyring): Promise<LogPrincipalIdentity>[] => [
-    keyringOf(at.secret, logId),
-    ...options.sponsors.map(secret => homeKeyringIdentity(secret, logId)),
-    ...at.before.map(async secret => homeProposer(secret, logId)),
+  /** Each derived only when its turn comes, so that none is left unwiped. */
+  const sponsors = (at: ProposedKeyring): (() => LogPrincipalIdentity | Promise<LogPrincipalIdentity>)[] => [
+    () => keyringOf(at.secret, logId),
+    ...options.sponsors.map(secret => () => homeKeyringIdentity(secret, logId)),
+    ...at.before.map(secret => () => homeProposer(secret, logId)),
   ];
 
   /** The proposer's session, on the log and confirmed. */
@@ -121,8 +122,8 @@ export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ 
     try {
       if (opened) await opened.page.sync();
       if (opened && confirmed(opened.page)) return opened;
-      for (const pending of sponsors(at)) {
-        const sponsor = await open(await pending).catch(error => { failed = error; return null; });
+      for (const identity of sponsors(at)) {
+        const sponsor = await open(await identity()).catch(error => { failed = error; return null; });
         if (!sponsor) continue;
         try {
           await sponsor.page.sync();

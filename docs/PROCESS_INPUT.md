@@ -66,7 +66,7 @@ A text longer than a process takes at once goes in pieces, each a batch of its o
 process has changed.
 
 A device that steps a program counts its steps in a row of which nothing shows
-(`silent-steps.mjs`). After 2,000 it stops and the window asks, with what
+(`silent-steps.ts`). After 2,000 it stops and the window asks, with what
 the program took so far. *Keep running* goes on from the last step. The count is the device's own: another device that shows the window, or a reload, begins anew.
 
 Live previews expire and can be superseded. A preview dependent on a refused

@@ -21,6 +21,8 @@ export type WorkspaceHome = NonNullable<HostHomes['account']> & { url: string | 
 export interface WorkspaceHomes {
   account: WorkspaceHome | null;
   orgs: (WorkspaceHome & { scope: string; display_name: string })[];
+  /** Why the service did not say, when it did not: a missing Home is then unknown, not absent. */
+  unavailable?: string;
 }
 
 interface ApiErrorBody {
@@ -51,11 +53,15 @@ export async function resolveWorkspaceHomes(
     if (entry?.id) localById.set(entry.id, slug);
   }
   let remote: HostHomes = { account: null, orgs: [] };
+  let unavailable: string | undefined;
   try {
     const client = await workspace.client();
     const res = await client.home.get({ signal });
     if (res?.home) remote = res.home;
-  } catch { /* offline: fall back to workspace pointers */ }
+  } catch (error) {
+    signal?.throwIfAborted();
+    unavailable = error instanceof Error ? error.message : String(error);
+  }
 
   const decorate = <T extends NonNullable<HostHomes['account']> & { url?: string }>(entry: T) => ({
     ...entry,
@@ -66,7 +72,14 @@ export async function resolveWorkspaceHomes(
   return {
     account: remote.account ? decorate(remote.account) : null,
     orgs: (remote.orgs ?? []).map(decorate),
+    ...(unavailable === undefined ? {} : { unavailable }),
   };
+}
+
+/** No Home is listed: the service said so, or could not be asked. */
+function noHome(homes: WorkspaceHomes, code: string, message: string) {
+  return homes.unavailable === undefined ? failure(code, message)
+    : failure('home_unavailable', `The service could not say which Homes are configured: ${homes.unavailable}`, 1);
 }
 
 async function resolveLibrarySlug(workspace: Workspace, target: LibraryTarget): Promise<string> {
@@ -75,7 +88,7 @@ async function resolveLibrarySlug(workspace: Workspace, target: LibraryTarget): 
     for (const [slug, entry] of Object.entries(workspace.config?.pages ?? {})) {
       if (entry?.id === target.id) return slug;
     }
-    throw failure('home_not_in_workspace', `Home Tendril ${target.id} is not registered in this workspace yet. Run \`tendril page register ${target.id} <slug>\` first.`);
+    throw failure('home_not_in_workspace', `Home Tendril ${target.id} is not registered in this workspace yet. Run \`tendril page grant <slug> ${target.id}\` first.`);
   }
   throw failure('home_not_configured', 'No Home Tendril configured for this source.');
 }
@@ -92,7 +105,7 @@ function makeSourceLibraryOpener(workspace: Workspace, signal: AbortSignal | und
 
 function resolveTendrilTargetFromSpecifier(spec: string, homeInfo: WorkspaceHomes): { label: string; target: LibraryTarget } {
   if (spec === 'account') {
-    if (!homeInfo.account) throw failure('home_not_configured', 'No Personal Home Tendril is configured yet. Run `tendril home init` for the setup link.');
+    if (!homeInfo.account) throw noHome(homeInfo, 'home_not_configured', 'No Personal Home Tendril is configured yet. Run `tendril home init` for the setup link.');
     return { label: 'account', target: homeInfo.account };
   }
   if (spec.startsWith('org:')) {
@@ -102,7 +115,7 @@ function resolveTendrilTargetFromSpecifier(spec: string, homeInfo: WorkspaceHome
     const matches = exact ? [exact] : orgs.filter(org => org.scope.toLowerCase().endsWith(`:${orgQuery}`));
     if (matches.length > 1) throw failure('ambiguous_org_scope', 'Use the full verified organization scope.');
     const [match] = matches;
-    if (!match) throw failure('org_home_not_configured', `No Org Home Tendril found for "${orgQuery}". Run \`tendril home init --org ${orgQuery}\` first.`);
+    if (!match) throw noHome(homeInfo, 'org_home_not_configured', `No Org Home Tendril found for "${orgQuery}". Run \`tendril home init --org ${orgQuery}\` first.`);
     return { label: `org:${match.scope}`, target: match };
   }
   if (spec.startsWith('tendril://')) {
@@ -215,7 +228,7 @@ export async function templateLibraryCommand(
   throw failure('template_action_unknown', 'Use template list | show | new | sources | search | install | update | publish');
 }
 
-/** Run `tendril home show|init|set|clear|link`. */
+/** Run `tendril home show|init|set|clear`. */
 export async function homeCommand(
   workspace: Workspace,
   args: string[],
@@ -249,12 +262,31 @@ export async function homeCommand(
     const client = await workspace.client();
     return client.home.clear({ ...(flags.org ? { org: flags.org } : {}) }, { signal });
   }
-  if (action === 'link' || action === 'rotate') {
-    // Home's access group holds the owner's devices and recovery code, never an agent: a page
-    // links itself from its administrator's browser tab ("Connect to Home")
-    throw failure('home_link_in_browser', 'Connect a page to Home from the page itself: open it in the owner\'s browser and choose “Connect to Home”. Agents never hold Home\'s access keys.');
+  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] | set <slug> [--org SCOPE] | clear [--org SCOPE]`. Pages connect to Home from the page in the owner\'s browser.');
+}
+
+/** Requests to this agent's own API on the workspace's service. */
+async function agentApi(workspace: Workspace, signal: AbortSignal | undefined) {
+  const { token } = await workspace.credential();
+  const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
+  if (!token || !serviceOrigin) {
+    throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
   }
-  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] | set <slug> [--org SCOPE] | clear [--org SCOPE] `. Pages connect to Home from the page in the owner\'s browser.');
+  return async (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<unknown> => {
+    const res = await fetch(`${serviceOrigin}/api/agent/${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
+    if (!res.ok) throw failure(data?.error?.code || 'agent_api_failed', data?.error?.message || `The service answered ${res.status} to ${method} ${path}`, 1);
+    return data;
+  };
 }
 
 /** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) with owner review for mutations. */
@@ -273,36 +305,11 @@ export async function teamCommand(
 
   if (flags.check && ['actions', 'request', 'list', 'show'].includes(action)) throw failure('invalid_arguments', 'Use --check with a team change.');
   const readHome = action === 'list' || action === 'show';
-  const homeId = readHome ? (await resolveWorkspaceHomes(workspace, { signal })).account?.id : undefined;
-  if (readHome && !homeId) throw failure('home_not_configured', 'Team reads need host:read on Personal Home. Owner review requests work without that grant.');
+  const homes = readHome ? await resolveWorkspaceHomes(workspace, { signal }) : undefined;
+  const homeId = homes?.account?.id;
+  if (homes && !homeId) throw noHome(homes, 'home_not_configured', 'Team reads need host:read on Personal Home. Owner review requests work without that grant.');
   if (action === 'request' && (!slug || !/^[a-f0-9-]{36}$/.test(slug))) throw failure('invalid_arguments', usage);
-  const token = (await workspace.credential()).token;
-  const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
-  if (!token || !serviceOrigin) {
-    throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
-  }
-
-  async function callTeamApi(subPath: string, body?: unknown): Promise<unknown> {
-    const method = body ? 'POST' : 'GET';
-    const res = await fetch(`${serviceOrigin}/api/agent/${subPath}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal,
-    });
-    const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
-    if (!res.ok) {
-      if (!readHome && res.status === 404 && data?.error?.message === 'No such API route') {
-        throw failure('owner_review_unavailable', 'This service has not installed owner review yet. No request was created.');
-      }
-      throw failure(data?.error?.code || 'team_api_failed', data?.error?.message || `Team request failed (${res.status})`, 1);
-    }
-    return data;
-  }
+  const api = await agentApi(workspace, signal);
 
   async function resolvePageId(ref: string): Promise<string> {
     if (/^[a-z2-7]{12}$/u.test(ref || '')) return ref;
@@ -310,11 +317,11 @@ export async function teamCommand(
     return p.id;
   }
 
-  if (readHome) return callTeamApi(`pages/${encodeURIComponent(homeId as string)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug ?? '') : ''));
-  if (action === 'actions') return callTeamApi('actions');
-  if (action === 'request') return callTeamApi('actions/' + slug);
+  if (readHome) return api(`pages/${encodeURIComponent(homeId as string)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug ?? '') : ''));
+  if (action === 'actions') return api('actions');
+  if (action === 'request') return api('actions/' + slug);
   if (!slug) throw failure('invalid_arguments', usage);
-  const runAction = (name: string, params: Record<string, unknown>) => callTeamApi(flags.check ? 'actions/check' : 'actions', { action: name, params });
+  const runAction = (name: string, params: Record<string, unknown>) => api(flags.check ? 'actions/check' : 'actions', { action: name, params });
   if (action === 'setup-releases') return runAction('team.releases', { slug, op: 'setup' });
   if (action === 'create') return runAction('team.create', { slug, ...(flags.name !== undefined ? { name: flags.name } : {}), ...(flags.description !== undefined ? { description: flags.description } : {}) });
   if (action === 'invite') return runAction('team.invite', { slug, role: flags.role ?? 'member', ...(flags.email !== undefined ? { email: flags.email } : {}), ...(flags.label !== undefined ? { label: flags.label } : {}) });
@@ -357,28 +364,9 @@ export async function actionCommand(
       params = parsed as Record<string, unknown>;
     }
   }
-  const token = (await workspace.credential()).token;
-  const serviceOrigin = String(workspace.config?.service || '').replace(/\/+$/u, '');
-  if (!token || !serviceOrigin) {
-    throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
-  }
-  async function callApi(path: string, method = 'GET', body?: unknown): Promise<unknown> {
-    const res = await fetch(`${serviceOrigin}/api/agent/${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal,
-    });
-    const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
-    if (!res.ok) throw failure(data?.error?.code || 'action_api_failed', data?.error?.message || `Action request failed (${res.status})`, 1);
-    return data;
-  }
-  if (sub === 'list') return callApi('actions');
-  if (sub === 'delegation') return target ? callApi('delegation', 'PATCH', { delegation: target }) : callApi('delegation');
-  if (sub === 'status') return callApi(`actions/${target}`);
-  return callApi(sub === 'check' ? 'actions/check' : 'actions', 'POST', { action: target, params });
+  const api = await agentApi(workspace, signal);
+  if (sub === 'list') return api('actions');
+  if (sub === 'delegation') return target ? api('delegation', { delegation: target }, 'PATCH') : api('delegation');
+  if (sub === 'status') return api(`actions/${target}`);
+  return api(sub === 'check' ? 'actions/check' : 'actions', { action: target, params });
 }

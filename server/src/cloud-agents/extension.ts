@@ -8,7 +8,7 @@
  * external OAuth connections.
  */
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
-import { PUBLIC_SANDBOX_TOOLS } from "../../../contract/page-mcp.ts";
+import { PUBLIC_SANDBOX_TOOLS } from "../../../contract/page-tools.ts";
 import { DEVBOX_MCP_TOOL_SPECS } from "../../../contract/sandbox-mcp.ts";
 import { sourceTool, sourceToolDescriptors } from "../../../contract/source-tools.ts";
 import type { Env } from "../env";
@@ -40,6 +40,8 @@ export interface CloudAgentToolContext {
   readonly activePageId: string;
   readonly room: string;
   readonly attachments: readonly CloudAgentAttachmentTarget[];
+  /** Somebody other than the agent's owner asks: the tools of the owner's account are not offered. */
+  readonly forVisitor: boolean;
 }
 
 interface SharedTool {
@@ -57,8 +59,7 @@ const SOURCE_TOOLS: ReadonlySet<string> = new Set([
 
 /** The tools every agent of a server has. */
 const SHARED_TOOLS: readonly SharedTool[] = [
-  ...PUBLIC_SANDBOX_TOOLS.map(({ name, description, inputSchema, annotations }) =>
-    ({ name, description, properties: inputSchema.properties, required: inputSchema.required, readOnly: annotations.readOnlyHint })),
+  ...PUBLIC_SANDBOX_TOOLS.map(({ name, description, properties, required, access }) => ({ name, description, properties, required, readOnly: access === "read" })),
   ...DEVBOX_MCP_TOOL_SPECS.filter(({ name }) => name === "page_env_read" || name === "page_env_write"),
   ...sourceToolDescriptors({}).filter(({ name }) => SOURCE_TOOLS.has(name)).map(({ name, description, inputSchema }) =>
     ({ name, description, properties: inputSchema.properties, required: inputSchema.required ?? [], readOnly: sourceTool(name)?.scope !== "write" })),
@@ -152,9 +153,9 @@ const pageIdProp = {
 
 /**
  * Create a `pi-durable` extension binding all Tendriller & Chronolog OS tools
- * for the current Cloud Agent turn.
+ * for the current Cloud Agent turn. `name` tells it from the extensions of the agent's other conversations.
  */
-export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension {
+export function createTendrillerExtension(ctx: CloudAgentToolContext, name = "tendriller"): Extension {
   const runPageTool = async (
     method: string,
     args: Record<string, unknown>,
@@ -170,7 +171,7 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
     }
   };
 
-  const canCreatePages = Boolean(ctx.accountId) && ctx.attachments.some(a => a.capabilities.createPages);
+  const ownAccount = ctx.forVisitor ? null : ctx.accountId;
 
   const pageTool = (
     name: string,
@@ -294,7 +295,7 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
     ),
 
     // The page's files, notebooks, packages and Desktop, and its source: named and described once
-    // for every agent that comes through a server (contract/page-mcp.ts, contract/source-tools.ts)
+    // for every agent that comes through a server (contract/page-tools.ts, contract/source-tools.ts)
     ...SHARED_TOOLS.map(tool => pageTool(tool.name, tool.description, tool.name, tool.properties, tool.required, tool.readOnly ? "safe" : "unsafe")),
     pageTool(
       "page_tool_run",
@@ -311,8 +312,8 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
     ),
   ];
 
-  if (canCreatePages && ctx.accountId) {
-    const accountId = ctx.accountId;
+  if (ownAccount && ctx.attachments.some(a => a.capabilities.createPages)) {
+    const accountId = ownAccount;
     tools.push(defineTool({
       name: "create_page",
       description: "Create a new Tendriller page owned by the account and optionally attach this Cloud Agent to it.",
@@ -358,8 +359,8 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
     }));
   }
 
-  if (ctx.accountId) {
-    const accountId = ctx.accountId;
+  if (ownAccount) {
+    const accountId = ownAccount;
     tools.push(defineTool({
       name: "list_external_connections",
       description: "List third-party OAuth connections (GitHub, Google, Slack, etc.) linked to this account.",
@@ -400,7 +401,7 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
   });
 
   return defineExtension({
-    name: "tendriller",
+    name,
     tools,
     sections: [workspaceSection],
   });

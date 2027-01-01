@@ -1,6 +1,6 @@
 # Develop and verify Tendriller
 
-Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too large for git, `test/artifacts/external.json`, verified by SHA-256 and cached in `~/.cache/tendriller-artifacts`) and then `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
+Use Node 24 or newer, `node scripts/fetch-artifacts.ts` (the artifacts too large for git, `test/artifacts/external.json`, verified by SHA-256 and cached in `~/.cache/tendriller-artifacts`) and then `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
 
 | Command | Result |
 | --- | --- |
@@ -8,17 +8,17 @@ Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too larg
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
 | `npm run build:sea` | Build the self-contained single-file executable for this platform from the verified `build:artifacts` output and the pinned Node (`dist/sea/tendriller-sea-<os>-<arch>-<version>.tgz` and the unpacked `tendril-<os>-<arch>`; multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` at runtime). Releases carry one per platform as the `sea-<os>-<arch>` role; see [tools artifacts](tools/ARTIFACTS.md) |
 | `npm run build:artifacts` | Build all public archives |
-| `node scripts/desktop-e2e-ci.mjs run --variant <name> --out <dir>` | One [Desktop browser scenario](DESKTOP_PEERS.md) with a packed service, real direct channels and signed shared edits |
+| `node scripts/desktop-e2e-ci.ts run --variant <name> --out <dir>` | One [Desktop browser scenario](DESKTOP_PEERS.md) with a packed service, real direct channels and signed shared edits |
 | `npm install --save-dev --save-exact --ignore-scripts @chronolog/peer-session@<version> @chronolog/pack@<version>` | Move to a published Chronolog; `node scripts/session-pin.ts` checks that it was built from a clean commit |
 | `node ../chronolog/tools/local.ts .` | Try this repository on the Chronolog beside it, as its files are now (`--from ../chronolog-os` for the OS's packages). Only `node_modules` changes; `npm ci --ignore-scripts` ends it |
 | `npm run dev` | Build assets and run the local account/page host |
 | `npm run dev:host -- --release FULL_SOURCE_SHA --open` | Run a verified release's packed host and assets with retained local storage and a synthetic owner; see [local release testing](LOCAL_HOST.md) |
-| `node scripts/test-dev-host.mjs --artifacts /absolute/release-assets` | After sealing a release: verify local-host startup, synthetic browser sign-in, owner claim, assets and retained state across restart |
-| `npm run test:onboarding` | After a build: validate the discovery documentation graph, generated combined guide and safe tutorial archive. Any edit to an onboarding document (`llms.txt`, the guides listed in `scripts/onboarding.mjs`, the tutorial files) makes the generated `server/public/llms-full.txt` and starter archive stale until `npm run build` regenerates them; the test fails on that staleness rather than passing silently |
+| `node scripts/test-dev-host.ts --artifacts /absolute/release-assets` | After sealing a release: verify local-host startup, synthetic browser sign-in, owner claim, assets and retained state across restart |
+| `npm run test:onboarding` | After a build: validate the discovery documentation graph, generated combined guide and safe tutorial archive. Any edit to an onboarding document (`llms.txt`, the guides listed in `scripts/onboarding.ts`, the tutorial files) makes the generated `server/public/llms-full.txt` and starter archive stale until `npm run build` regenerates them; the test fails on that staleness rather than passing silently |
 | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | After `build:artifacts`: run the downloaded first-app tutorial against an isolated packed host and real Chromium |
 | `npm run test:first-app:feedback -- --first-app-archive /absolute/tendriller-first-app-VERSION.tgz` | Qualify resident signed publication, explicit enrollment recovery and signal freshness on the selected public composition |
 | `npm run test:chaos -- --seed N --steps 80` | After `release:artifacts`: seeded monkey testing of the first-app workspace (agent kills/pauses, offline browsers, reloads, publications) with replay and shrinking; see [chaos testing](CHAOS_TESTING.md) |
-| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools. Test files whose recorded inputs are unchanged since they passed are reused, not rerun; see [incremental checks](#incremental-checks) |
+| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.ts`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.ts` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools. Test files whose recorded inputs are unchanged since they passed are reused, not rerun; see [incremental checks](#incremental-checks) |
 | `npm run check:build` | The build and static part of `check` (everything before the Node test suites), which CI runs once and shares with the test shards and the artifact job |
 | `npm run test:sea` | The real-build executable tests (`scripts/test/sea/`): download the pinned Node, build the linux/darwin executables, run the host's one and verify the darwin signatures. Network-bound and minutes long, so outside `npm run check`; run by `check:release` and by the CI artifacts job before `release:artifacts` |
 | `npm run check:release` | Core checks, the real-build executable tests (`test:sea`) and browser qualification |
@@ -46,7 +46,7 @@ owner. Heavy builtins (SQLite-CAS, the Linux machine) load the first time a prog
 
 `@tendriller/core` publishes host/participant and browser contracts. The runtime archive contains exact code/assets plus kernel and voice declarations. The engine exports the generic Worker, its Durable Object classes (`Page`, `AgentRoom`), account schema and public test fixture. Tools are a separate self-contained Node archive with `tendril` and `tendril-preview` executables and preview/pack/session exports.
 
-Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (passkey keyring derivation and the Git source repository client) lives in `contract/`. The page's log service is `server/src/log-service.ts` (Chronolog's `LogService`, one per page; `test/log-service.mjs` is an in-memory one for tests); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation key and signing live in `server/src/host-attestation.ts`. The host has no control engine of its own: membership, roles and publication are decided by the log's on-log authority. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
+Run `contract:generate` after executable metadata-schema edits. `contract:check` rejects stale generated files. `check:boundaries` examines source imports and built dependency graphs. It also enforces layering: `contract/` is the lowest layer, `server/` sits above it, and `session/` sits above both, so `server/src` and `contract/` never import `session/` (and `contract/` never imports `server/` or `runtime/`), and the built Worker graph contains no `session/` file. Pure code the host and the participant owners share (passkey keyring derivation and the Git source repository client) lives in `contract/`. The page's log service is `server/src/log-service.ts` (Chronolog's `LogService`, one per page; `test/log-service.ts` is an in-memory one for tests); the anonymous-creation gate Durable Object is `server/src/creation-gate.ts` and the host attestation key and signing live in `server/src/host-attestation.ts`. The host has no control engine of its own: membership, roles and publication are decided by the log's on-log authority. `test:consumer` installs only public archives in an independent directory and checks runtime imports and strict declarations.
 
 Each Tendriller tab owns its dedicated Worker attachment. Same-profile Workers
 share IndexedDB and observe retained fact changes. The network-specific Web Lock
@@ -57,10 +57,10 @@ remain bounded independently of transport discovery.
 
 Use `test:contract` for wire filters and SDK semantics; `test:runtime-unit` for inert composition, capability/sensor lifecycle and immutable publication caching; `test:server` for real workerd authorization, controls, signed releases, storage CAS and restart. `test:tools` exercises public-session tooling and extracted artifacts. Browser tests cover actual runtime behavior, owner claim/origin boundaries, signed code serving and explicit speech use.
 
-Suites size their worker pools by the memory the process may still use (`scripts/lib/test-workers.mjs`: the server suite up to 4 workers at 1.5 GiB each, the runtime browser suite up to 2 at 1 GiB), so a `systemd-run --user --scope -p MemoryMax=…` cap shrinks them; `TENDRILLER_TEST_WORKERS=<n>` sets the count. On a shared host run one heavy suite at a time.
+Suites size their worker pools by the memory the process may still use (`scripts/lib/test-workers.ts`: the server suite up to 4 workers at 1.5 GiB each, the runtime browser suite up to 2 at 1 GiB), so a `systemd-run --user --scope -p MemoryMax=…` cap shrinks them; `TENDRILLER_TEST_WORKERS=<n>` sets the count. On a shared host run one heavy suite at a time.
 
 The optional wake-word pipeline has separate real-model, PCM/AudioWorklet, consent,
-and cross-tab lifetime checks. `scripts/qualify-speech-node.mjs` can run the exact
+and cross-tab lifetime checks. `scripts/qualify-speech-node.ts` can run the exact
 pinned WASM and fixtures without a browser; it cannot establish browser microphone
 or Safari/iOS behavior. Keep the [physical-device matrix](WAKE_WORD_QUALIFICATION.md)
 explicitly pending until actual devices have been exercised. Browser startup
@@ -155,7 +155,7 @@ MCP discovery identifies its canonical origin; optional public
 without guessing which custom hosts are production. An absent source checkpoint
 is reported as null; core release and runtime identity remain explicit.
 
-`scripts/onboarding.mjs` generates `llms-full.txt` from maintained guides and
+`scripts/onboarding.ts` generates `llms-full.txt` from maintained guides and
 packages the explicitly enumerated tutorial source files into a download.
 Generated agent credentials, signers, device stores, epoch keys and build output must never
 enter that archive. Tutorial HTML is available inside the download, not as an
@@ -198,7 +198,7 @@ The separate `test:first-app:feedback` gate uses that same package composition
 with private fixture clock controls in the downloaded page Worker and a private
 qualification page module written over `pages/notes/agent.mjs`; the agent program
 opens it like any page and it answers evidence requests on a private socket
-(`scripts/first-app-peer.mjs`). It exercises attached signed publication while an independent
+(`scripts/first-app-peer.ts`). It exercises attached signed publication while an independent
 event consumer and browser stay active, exact and stale publication retries, the
 2000 ms signal-freshness boundary over the real connection, and enrollment while
 direct, attached and forwarding consumers hold work. Recovery checks require
@@ -240,11 +240,11 @@ inventory page in the browser against the same kit; `--native-only`,
 
 ## Keep guidance synchronized
 
-`contract/onboarding.mjs` owns the public navigation and lifecycle descriptor.
+`contract/onboarding.ts` owns the public navigation and lifecycle descriptor.
 The host, account-linked MCP guide catalog and packaged CLI consume that same
 public module (`@tendriller/core/onboarding`). Edit the maintained Markdown guides
 for procedures; MCP reads those deployed assets rather than a copied manual.
-`scripts/onboarding.mjs` builds the combined text from those documents, and the
+`scripts/onboarding.ts` builds the combined text from those documents, and the
 plugin builder packages the maintained skill directly.
 
 When changing the lifecycle or supported setup routes, update its primary guide,
@@ -333,7 +333,7 @@ on Linux a short directory-descriptor alias avoids Unix socket path limits.
 
 `npm run check` reuses work only where the reused result is provably the one a fresh run would give.
 
-**Test files.** The Node suites (`test:ci`, `test:contract`, `test:collaboration`, `test:runtime-unit`, `test:tools`) run through `scripts/test-cache/run.mjs`, with the flags and files they had before (`scripts/test-cache/suites.mjs`). Each test file's process, every worker thread and every Node process it starts load `scripts/test-cache/tracer.mjs` (through `NODE_OPTIONS`), which records what the test actually depended on: every module it loaded (a `module.registerHooks` hook), every file it read, directory it listed and path it probed through `fs` and `fs/promises`, every glob it expanded, and, for esbuild (whose service binary reads files itself), each build's metafile inputs plus the package.json, tsconfig.json and sibling listings that decided resolution. A passing file is stored in `.cache/test-results/` under a key of the Node version, OS, both lockfiles, the suite's runner flags and working directory, the tracer version and the values of an allowlist of environment variables (`ENV_EXACT` and `ENV_PREFIXES` in `scripts/test-cache/store.mjs`: `TENDRIL*`, `CHRONOLOG*`, `E2E_*`, `FIRST_APP_*`, `PLAYWRIGHT_*`, `LC_*`, `VITEST*`, `CI`, `TZ`, `LANG`, `NODE_ENV` and a few more; add a name there when a test starts to read one). A later run reuses the pass only when the key is equal and every recorded input hashes as it did; otherwise the file runs.
+**Test files.** The Node suites (`test:ci`, `test:contract`, `test:collaboration`, `test:runtime-unit`, `test:tools`) run through `scripts/test-cache/run.ts`, with the flags and files they had before (`scripts/test-cache/suites.ts`). Each test file's process, every worker thread and every Node process it starts load `scripts/test-cache/tracer.ts` (through `NODE_OPTIONS`), which records what the test actually depended on: every module it loaded (a `module.registerHooks` hook), every file it read, directory it listed and path it probed through `fs` and `fs/promises`, every glob it expanded, and, for esbuild (whose service binary reads files itself), each build's metafile inputs plus the package.json, tsconfig.json and sibling listings that decided resolution. A passing file is stored in `.cache/test-results/` under a key of the Node version, OS, both lockfiles, the suite's runner flags and working directory, the tracer version and the values of an allowlist of environment variables (`ENV_EXACT` and `ENV_PREFIXES` in `scripts/test-cache/store.ts`: `TENDRIL*`, `CHRONOLOG*`, `E2E_*`, `FIRST_APP_*`, `PLAYWRIGHT_*`, `LC_*`, `VITEST*`, `CI`, `TZ`, `LANG`, `NODE_ENV` and a few more; add a name there when a test starts to read one). A later run reuses the pass only when the key is equal and every recorded input hashes as it did; otherwise the file runs.
 
 A file always runs, and is never stored, when:
 
@@ -346,27 +346,31 @@ The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) alw
 
 **Evidence.** A reused result is evidence only because its recorded inputs are byte-identical now; it is never a skip. Every run prints, per file, `ran` or `reused from <commit> (inputs <digest>)`, and CI's step summary lists every unit. A file that was neither run nor validly reused fails the run, as does an empty suite. `TENDRILLER_TEST_CACHE=0` runs every file exactly as `node --test` would (no tracer, no reuse); `TENDRILLER_TEST_CACHE_FULL=1` runs every file and reports any whose cached pass would have differed (a failure it would have hidden is an error; different input sets are warnings); `TENDRILLER_TEST_CACHE_DIR` moves the store.
 
-**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
+**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.ts`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to six shards by measured duration (`run.ts --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence.
+
+**Heavy gates.** The SEA, self-host, browser, first-app, native-owner, SQL starter and performance jobs skip when `scripts/ci-gate-cache.ts` holds a pass, at most seven days old, for the same digest: every git-tracked file except the paths `GATES` names for that gate, plus the Node version and platform. A new directory is therefore an input as soon as it is tracked. Add an exclusion only when nothing the gate builds or runs reads the path.
+
+**Which runner has a test.** A test file has to belong to a suite or a CI job (`scripts/test/test-coverage.test.ts`). `scripts/test-browser.ts` runs every `scripts/test/browser/*.test.ts` the Desktop matrix does not.
 
 ## Temporary directories
 
 Tests, scripts, benches and fixtures make temporary directories one way: owned by their process,
 named for it (`<prefix><pid>-XXXXXX`) and removed however it ends. `ownedTempDir(prefix)` from
-`scripts/lib/owned-temp-dir.mjs` goes on exit, on an uncaught error and on SIGINT, SIGTERM or
+`scripts/lib/owned-temp-dir.ts` goes on exit, on an uncaught error and on SIGINT, SIGTERM or
 SIGHUP; a process killed outright (SIGKILL, an OOM kill, a crashed parent) cannot clean up, so the
 next one to ask for the same prefix sweeps the directories of processes that are gone. A test uses
-`tempDir(t, prefix)` from `scripts/test/helpers/temp-dir.mjs`, built on it, which also removes the
+`tempDir(t, prefix)` from `scripts/test/helpers/temp-dir.ts`, built on it, which also removes the
 directory when the test ends (the helper re-exports `ownedTempDir` for a suite's `before`/`after`).
 `ownedTempDir(prefix, { keep: true })` is for a run someone wants to inspect (`--keep`): it is named
 for no process and lands outside any run's private `TMPDIR`. `npm run check:boundaries`
-(`scripts/lib/temp-dir-guard.mjs`) fails on a raw `mkdtemp(join(tmpdir(), …))` outside shipped code.
+(`scripts/lib/temp-dir-guard.ts`) fails on a raw `mkdtemp(join(tmpdir(), …))` outside shipped code.
 
 Every test, e2e and bench entry point (`npm test`, `test:ci` and the other suites of
-`scripts/test-cache/run.mjs`, the `test:*` and `bench*` scripts, `tools/`'s tests) runs under
-`scripts/private-tmp.mjs`, which points `TMPDIR` (`TMP`, `TEMP`) at a `tendriller-run-<pid>-XXXXXX`
+`scripts/test-cache/run.ts`, the `test:*` and `bench*` scripts, `tools/`'s tests) runs under
+`scripts/private-tmp.ts`, which points `TMPDIR` (`TMP`, `TEMP`) at a `tendriller-run-<pid>-XXXXXX`
 directory owned the same way, so what Miniflare, Chrome, workerd or a killed test leave there goes
 with the run. With `--strict` (the Node suites) anything left there also fails the run, naming each
 entry. Caches meant to outlive a run stay outside it: `NODE_COMPILE_CACHE` (turned on for every
 process of the run) and Playwright's transform cache point into the system's temporary directory
 (`OUTER_TMPDIR`), and `.cache/` lives in the checkout. Test workspaces copy the starter's templates without the desktop's
-content packs (`tools/cli/test/support/starter-templates.mjs`): they are about 60 MB.
+content packs (`tools/cli/test/support/starter-templates.ts`): they are about 60 MB.

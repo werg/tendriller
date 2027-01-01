@@ -475,10 +475,17 @@ export function desktopMetrics(result: BenchResult): { counts: Record<string, nu
     'shared shell window.hostRequests': median('shared shell window', 'hostRequests'),
     'shared app window.hostRequests': median('shared app window', 'hostRequests'),
     'warm reload.hostRequests': median('warm reload', 'hostRequests'),
+    'cold load.cls': median('cold load', 'cls'),
+    'warm reload.cls': median('warm reload', 'cls'),
   };
   const times: Record<string, number | undefined> = {
     'cold load.desktop.interactive': median('cold load', 'desktop.interactive'),
+    'cold load.desktop.session-ready': median('cold load', 'desktop.session-ready'),
     'sign in to shared.canWrite': median('sign in to shared', 'canWrite'),
+    'time to first keystroke.roundTripMs': median('time to first keystroke', 'roundTripMs'),
+    'command palette.ms': median('command palette', 'ms'),
+    'files app.ms': median('files app', 'ms'),
+    'split drag smoothness.frameP95Ms': median('split drag smoothness', 'frameP95Ms'),
     'local echo.roundTripMs': median('local echo', 'roundTripMs'),
     'shared echo.roundTripMs': median('shared echo', 'roundTripMs'),
     'shared app window.ms': median('shared app window', 'ms'),

@@ -12,10 +12,10 @@ import { LOGIN_PROVIDERS } from "./providers";
 import { authFormAction, configuredAuthProviders, pageSessionCookieHeader, readLastProvider, renderAuthControls } from "./local-auth";
 import { renderShell, servicePage } from "./ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
+import { escapeHtml as escape } from "../escape";
 
 const randomToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
   .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 function stub(env: Env, id: string): DurableObjectStub { return env.TENDRIL.get(env.TENDRIL.idFromName(id)); }
 function claimRequest(id: string, key: string, path: string, init: RequestInit = {}, bare = false): Request {

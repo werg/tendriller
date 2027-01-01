@@ -120,25 +120,8 @@ export interface PageManifest {
   readonly themeColor?: string;
   readonly kit?: string;
   readonly starter?: object;
-  readonly upstreamUrl?: string;
-  /** A list: the public pages this one builds on (source-upstreams.mjs). An object: a template it follows. */
-  readonly upstream?: readonly import('./source-upstreams-types.mjs').UpstreamEntry[] | TemplateUpstream;
-}
-/** As written: only its being an object is checked here; `SourceRepo.upstream` checks each field it reads. */
-export interface TemplateUpstream {
-  readonly name?: string;
-  readonly url: string;
-  readonly logId?: string;
-  readonly manifestHash?: string;
-  readonly kind?: 'home-bundle' | 'tendril';
-  readonly releaseKey?: string;
-  readonly releaseChannel?: Record<string, unknown>;
-  readonly branch?: string;
-  readonly baseCommitSha?: string | null;
-  readonly baseReleaseRev?: number | null;
-  readonly baseTreeRoot?: string | null;
-  readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
-  readonly trustedSigners?: readonly string[];
+  /** The public pages this one builds on (source-upstreams.mjs). */
+  readonly upstream?: readonly import('./source-upstreams-types.mjs').UpstreamEntry[];
 }
 export type GitObjectType = 'blob' | 'tree' | 'commit' | 'tag';
 /** One entry of a stored directory: `ref` is a file's content, a folder's content list (`cas:sha256-…`), or null for a submodule. */
@@ -189,6 +172,8 @@ export interface SourcePushResult {
   readonly conflictRef?: string | null;
   readonly stored?: number;
   readonly replayed?: true;
+  /** What a push would answer; nothing was stored. */
+  readonly dryRun?: true;
 }
 export interface MergeReview {
   readonly topic: string;
@@ -259,6 +244,8 @@ export interface SourceRepo {
     readonly force?: boolean;
     readonly cas?: boolean;
     readonly allowUnignored?: boolean;
+    /** Check as a push does, without storing anything. */
+    readonly dryRun?: boolean;
     readonly operationId?: string;
     /** Read a commit's trees and files; needed only for `commits` the repository lacks. */
     loadTree?(sha: string): Promise<readonly GitTreeEntry[]>;
@@ -283,7 +270,7 @@ export interface SourceRepo {
   }): Promise<SourcePushResult>;
   /** The recorded outcome of an earlier request by this author. */
   request(operationId: string): Promise<SourcePushResult | null>;
-  deleteRef(options: { readonly ref: string; readonly expectedOldSha?: string; readonly operationId?: string }): Promise<{ readonly ref: string; readonly deleted: true }>;
+  deleteRef(options: { readonly ref: string; readonly expectedOldSha?: string; readonly dryRun?: boolean; readonly operationId?: string }): Promise<{ readonly ref: string; readonly deleted: true }>;
   /** Set who the host serves a published branch to (administrators). */
   configureBranch(branch: string, policy: object): Promise<object & { readonly accepted: true }>;
   /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address; null clears it. */
@@ -292,23 +279,8 @@ export interface SourceRepo {
   /** Give visitors `branch` at the page address, if it has a release; whether it had. */
   serveDefault(branch: string): Promise<boolean>;
   setMirror(options: { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }): Promise<void>;
-  upstream(options?: { readonly ref?: string }): Promise<{
-    readonly name: string;
-    readonly url: string;
-    readonly logId?: string;
-    readonly manifestHash?: string;
-    readonly kind?: 'home-bundle';
-    readonly releaseKey?: string;
-    readonly releaseChannel?: Record<string, unknown>;
-    readonly branch: string;
-    readonly baseCommitSha: string | null;
-    readonly baseReleaseRev: number | null;
-    readonly baseTreeRoot: string | null;
-    readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
-    readonly trustedSigners?: readonly string[];
-  } | null>;
-  isAncestor(ancestorSha: string, descendantSha: string, options?: { readonly maxDepth?: number }): Promise<boolean>;
-  divergence(options?: { readonly branch?: string; readonly baseSha?: string | null; readonly upstreamSha?: string | null; readonly maxDepth?: number }): Promise<{
+  /** Where a branch stands beside its upstream: `ahead` counts at most 256 commits, `behind` is 1 once the upstream moved. */
+  divergence(options?: { readonly branch?: string; readonly baseSha?: string | null; readonly upstreamSha?: string | null }): Promise<{
     readonly status: 'up-to-date' | 'fast-forward' | 'diverged' | 'untracked';
     readonly localSha: string | null;
     readonly baseSha: string | null;

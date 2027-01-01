@@ -187,7 +187,12 @@ that build's derivation and this agent's signed `publication` claim (a release's
 
 - **Pinned, re-derivable builds** (`verifiable: true`). A declarative `tendril.json` page (all shipped templates use declarative `tendril.json` — no boilerplate `build.mjs`/`worker.mjs`/`publish.mjs`) or a static page with a committed `index.html`. In-log Oxc Wasm builds (`tendriller-page-build/v3-wasm`) run inside the page's own Chronolog OS (`os/dev`) over `/src` or staged source files; compatibility pinned builds (`tendriller-page-build/v10`) run `@chronolog/pack`'s `esbuild-wasm` over a virtual file system holding only committed inputs. Standalone hot-swappable modules and copied files are declared in `tendril.json` (`"modules": ["facets", "slots"], "copy": ["facets.json"]`), not coded.
 - **External builds** (`verifiable: false`, `tendriller/page-build@1`). A custom `build.mjs`
-  exporting `buildPage` (no shipped template has one) is trusted on its claim only. `source publish` reports
+  exporting `buildPage` (no shipped template has one) is trusted on its claim only. A commit's `build.*` and
+  `publish.*` scripts run on the publishing agent's machine, so by default they run only if the page's log
+  shows that this agent's key sent the commit (the commit's Git author proves nothing), and not on a page with
+  a Git mirror. Otherwise `source publish` refuses with `commit_scripts_refused`: read the commit, then pass
+  `--run-commit-scripts` (`git push -o publish -o run-commit-scripts`). Sending a commit vouches for all of it,
+  what you merged or built on included. `source publish` reports
   `build.reason: 'custom_build'`, and `source status` shows `publication.published.build` with
   `verifiable: false` and a note. `$builders.requireVerifiable.publications` refuses such
   releases.
@@ -234,6 +239,7 @@ A page's source can hold only its own changes and build on public pages it lists
 - **Without `as`**, the upstream's files lie under the page's own. Later entries cover earlier ones,
   and the page's own files cover them all. To change an upstream file, commit your version at its path.
   `omit` drops upstream paths you do not want.
+- `branch` names the upstream's branch to follow, where it is not its default one.
 - **With `as`**, the upstream is a library: its files are at `upstreams/<as>/`, and JavaScript and
   TypeScript import it by name (`import { button } from 'widgets'`, `'widgets/menu.mjs'`). Its entry
   points are `exports`, `module` or `main` in its `package.json`, else its `index.mjs`, `index.js`,
@@ -241,7 +247,7 @@ A page's source can hold only its own changes and build on public pages it lists
 - **Taken silently**: files, and the build fields `entry`, `html`, `modules`, `copy`, `sharedRuntime`,
   `compactPage`, `kit` and a `worker` path. **Taken only if `inherit` names it**: `reducers`, `groups`,
   `worker` options, `sandbox` and `configuration`. **Never taken**: the page's name, title, icon,
-  publication and membership, and the upstream's `build.mjs`, `publish.mjs`, `setup.mjs`, `agent.mjs`,
+  publication and membership, and the upstream's `build`, `publish`, `setup` and `agent` scripts (`.ts` or `.mjs`),
   lockfile, dot-files and paths outside the page.
 - An upstream's own upstreams come with it, at the versions it pins.
 - `log` is the upstream's identity and `from` says where to find it. The same log may move to a new
@@ -280,7 +286,19 @@ call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
 
-A single object in `upstream` (`{ "url": … }`) is the template/Home release-tracking form (`session/upstream.ts`). A page uses one form or the other.
+An older page may name one template as an object in `upstream` (`{ "url": … }`) and hold a copy of all its files. The
+first `update` (or `add`) turns that into a list entry, in the same commit as the newer version:
+
+- The old version is the newest commit the page and the template share, or a later one in `baseCommitSha`. With
+  neither, record the template's commit the page was made from as `baseCommitSha` (`upstream_base_unknown`).
+- Files the page did not change leave its source and follow the template. Files it deleted go to `omit`. Build fields
+  and rules it copied unchanged follow the template too, with the rules named in `inherit`.
+- The template's build scripts, dot-files and lockfile are never taken: the page's own stay as they are.
+- A private template cannot be listed. Merge it in a checkout: `git pull upstream main`.
+- A Home release holds no source: update a changed Home in a checkout.
+
+To review an update before visitors get it, publish the updated source to a preview branch with `tendril source publish <slug>
+--ref main --branch upgrade-upstream`, and land it from the preview bar.
 
 ### Two-way GitHub mirroring
 

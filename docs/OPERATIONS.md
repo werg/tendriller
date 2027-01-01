@@ -22,7 +22,7 @@ inside them.
 | Page logs, releases, files | the file bucket (`FILES`) | Chronolog's own formats, which stay readable |
 | An agent's live connections | Durable Object class `AgentRoom` | Rebuilt when the agent reconnects |
 
-`node scripts/storage-schema.mjs` prints the page database revision of this checkout. The class
+`node scripts/storage-schema.ts` prints the page database revision of this checkout. The class
 names never change: stored pages belong to them.
 
 ### Change a page's database
@@ -56,7 +56,7 @@ the release the message names.
 
 ## Provision a new host
 
-`scripts/provision.mjs` plans and provisions the Worker, D1, R2 and domain resources of a new host and writes a complete
+`scripts/provision.ts` plans and provisions the Worker, D1, R2 and domain resources of a new host and writes a complete
 Wrangler config. Review resource names and page-domain isolation before deploying. Apply the account migrations with
 `npx wrangler d1 migrations apply ACCOUNTS --remote --config <selected-config>`, not as raw SQL: Wrangler keeps the
 journal that later upgrades continue from.
@@ -65,18 +65,18 @@ journal that later upgrades continue from.
 - Optional managed billing secrets (Polar.sh MoR): `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER` (`production` or `sandbox`), `POLAR_PRODUCTS_JSON`, `POLAR_METERS_JSON`.
 - Optional Cloudflare Realtime secrets: TURN (`CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`), served to every direct link by `peers/ice`, and the call SFU (`CF_REALTIME_APP_ID`, `CF_REALTIME_API_TOKEN`), which call rooms move to once a call outgrows its direct mesh. TURN is metered from Cloudflare's TURN analytics by the cron (`billing/turn-usage.ts`), which needs `CLOUDFLARE_ACCOUNT_ID` and `CF_ANALYTICS_API_TOKEN` (an API token with Account Analytics read). Without them, `peers/ice` hands out TURN only to owners whose media allowance is unlimited and answers everyone else STUN only (`turnUnavailable.reason: "turn_unmetered"`). See [How media is metered](PRICING.md#how-media-is-metered). Leave them unset on private/self-hosted hosts if unused: without SFU credentials, calls stay a direct mesh and participants past the video cap join audio-only. See [Self-hosting](SELF_HOSTING.md) and [WebRTC media](WEBRTC_MEDIA.md).
 - Optional `MCP_EVENT_CALLBACK_ORIGINS` (HTTPS origins, space or comma separated) turns on MCP Events: a connected assistant can subscribe to page messages and is woken by a webhook ([design](design/MCP_EVENTS.md)). ChatGPT receives them at `https://connectors.api.openai.com`, as others report it (OpenAI does not document the origin). A subscription from another origin is refused and logged as `MCP event callback origin refused <origin>`, so add the origin you recognize. Unset, events are not offered.
-- Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.mjs` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
+- Optional Worker secrets for outbound OAuth & instant org offboarding: `OUTBOUND_OAUTH_CLIENTS_JSON` (JSON map of provider client credentials), `OAUTH_CONFIG_KEY` (envelope-encrypts BYO client secrets and HMAC webhook secrets at rest in D1; falls back to `HOST_ATTESTATION_KEY`), and `GITHUB_ORG_WEBHOOK_SECRET` (HMAC-SHA256 secret for `/api/webhooks/github-org`). Use `node scripts/setup-oauth.ts` to validate and upload these secrets cleanly. See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
 
 ## Configuration and secrets
 
 - **Origin isolation:** keep `PUBLIC_BASE` (service origin) strictly separate from page hostnames (`*.pages.example`). Configure wildcard page routes/certificates so every page gets its own browser origin and storage boundary.
 - **Secrets:** store `HOST_ATTESTATION_KEY` (see above), OAuth provider secrets, `OAUTH_SIGNING_JWK` (which also wraps hosted MCP grant keys inside access and refresh tokens), optional `BROADCAST_SIGNING_KEY` / `BROADCAST_PUBLIC_KEYS`, and anti-abuse secrets in the platform secret store. Never embed secrets in logs, source, or published assets.
 - **Optional OAuth & `/mcp`:** disabled when `OAUTH_CONFIG_JSON` is absent. Configure exact `resource` (`<PUBLIC_BASE>/mcp`), registered clients, and `OAUTH_SIGNING_JWK`. There is no event-callback or webhook configuration. See [OAuth setup](INTEGRATION_OAUTH.md) and [hosted MCP participant](CLOUDFLARE_ASSISTANT.md).
-- **Initial mode:** fresh deployments start in `creation_paused`, a deliberate safety default. Verify sign-in, page claim, origin isolation, and signed publication before opening creation. The deploy workflow opens a fresh accounts database itself, once its checks pass (`scripts/open-creation.mjs`): staging before its acceptance, which verifies these and needs creation open, and production only after staging's acceptance and MCP qualification of the same build. It opens only a fresh database (paused, no account, no recorded service-mode change) and records an `audit_log` row (actor `deploy`), so a pause made since, by the budget webhook or an operator, is never undone by a deploy, and `read_only` is never touched.
+- **Initial mode:** fresh deployments start in `creation_paused`, a deliberate safety default. Verify sign-in, page claim, origin isolation, and signed publication before opening creation. The deploy workflow opens a fresh accounts database itself, once its checks pass (`scripts/open-creation.ts`): staging before its acceptance, which verifies these and needs creation open, and production only after staging's acceptance and MCP qualification of the same build. It opens only a fresh database (paused, no account, no recorded service-mode change) and records an `audit_log` row (actor `deploy`), so a pause made since, by the budget webhook or an operator, is never undone by a deploy, and `read_only` is never touched.
 - **Agent ledger integrity:** `agents`, `agent_grants` and `agent_join_codes` hold only SHA-256 hashes of agent tokens and join codes, public keys and per-page grants. Never delete grant rows by hand to clear a limit; revoke the agent or remove the grant through the dashboard so page objects close its sockets. Restore a verified backup if storage is inconsistent.
 
 System broadcasts use ML-DSA-65 with Chronolog's fixed signing context and the
-`tendriller.broadcast.v1` payload domain. `node scripts/broadcast.mjs keygen`
+`tendriller.broadcast.v1` payload domain. `node scripts/broadcast.ts keygen`
 creates a signing record for `BROADCAST_SIGNING_KEY`: `{kid, alg: "ML-DSA-65",
 publicKey, seed}`. `publicKey` is 3,904 lowercase hex characters; `seed` is 64
 lowercase hex characters and is secret. `BROADCAST_PUBLIC_KEYS` contains only
@@ -96,8 +96,8 @@ Set it once per environment, before opening creation:
 ```sh
 # Generate and install in one step. The generator writes the secret JSON to stdout (piped straight
 # into Wrangler, never to disk or logs) and prints the public key to stderr. Record that public key.
-node scripts/attestation-key.mjs | npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.staging.jsonc
-node scripts/attestation-key.mjs | npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.production.jsonc
+node scripts/attestation-key.ts | npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.staging.jsonc
+node scripts/attestation-key.ts | npx wrangler secret put HOST_ATTESTATION_KEY --config server/wrangler.production.jsonc
 ```
 
 Staging and production are separate Wrangler configs (`server/wrangler.staging.jsonc` → Worker `tendriller-staging-s11`, `server/wrangler.production.jsonc` → `tendriller-production-s11`), not `--env` sections of one file. Use `--config` with the matching file, or `--name <worker>` for generated `server/*.deploy.jsonc` configs. Each environment gets its own independent key.
@@ -128,7 +128,7 @@ All three must show the same 3904-hex public key the generator printed.
 - **Open-write pages:** anonymous writes on an open page are bounded by the page's request budgets and the log storage limit above, and a write the log's rules refuse is refused with the log's own error. Closing history is not on the page log yet. See [History closing on open-write pages](LOCAL_FIRST.md#history-closing-on-open-write-pages).
 - **History archive:** removed. There is no separate history-segment manifest or snapshot endpoint for page logs ([History archive](PROTOCOL.md#history-archive)); `history_segments`/`history_cas` and the R2 objects of pages that predate the page log are never read.
 - **Log history:** signed facts remain in R2; checkpoint-driven retention may prune old bodies a checkpoint covers. See [retention and replay](VERIFIED_CHECKPOINTS.md#how-much-history-the-service-keeps).
-- **Request and upload sizes:** a request body with a Content-Length is read into one exact buffer (`readBody`), so a large upload is held once. Log service requests (`_tendril/log/<method>`) up to 4 MiB (`LOG_SERVICE_MAX_BODY_BYTES`). Code releases: files up to 8 MiB each, up to 256 MiB and 2,048 files per release (`RESOURCE_LIMITS` in `contract/limits.mjs`), within the account's storage; the files go to `log/assets` before the signed `release` fact. Hosted MCP requests up to 8 MiB (`REQUEST_LIMIT`). There are no app snapshot bundles, control snapshot bundles, sync-v3 requests or genesis-initialization uploads any more.
+- **Request and upload sizes:** a request body with a Content-Length is read into one exact buffer (`readBody`), so a large upload is held once. Log service requests (`_tendril/log/<method>`) up to 4 MiB (`LOG_SERVICE_MAX_BODY_BYTES`). Code releases: files up to 8 MiB each, up to 256 MiB and 2,048 files per release (`RESOURCE_LIMITS` in `contract/limits.ts`), within the account's storage; the files go to `log/assets` before the signed `release` fact. Hosted MCP requests up to 8 MiB (`REQUEST_LIMIT`). There are no app snapshot bundles, control snapshot bundles, sync-v3 requests or genesis-initialization uploads any more.
 - **Fuel tier:** the page log has no fuel tier setting, so nothing meters a page's own reducer code by default ([Fuel tier](SECURITY_SCENARIOS.md#fuel-tier)). Hosted MCP: a run the Worker CPU limit ends leaves a durable marker; the next call on the same history fails with `hosted_cpu_budget` (never a diverged result) until the history changes or an hour passes.
 - **Relay & hibernation:** relay data packets use explicit credit/byte bounds rather than HTTP request limits; idle relays do not renew authorization until traffic resumes (30s revalidation bound). Inbound page sockets use Durable Object hibernation with no idle keepalives or polling.
 - **Free-tier sharing:** Cloudflare rate limits are approximate per-location counters, while daily Durable Object SQL row allowances are shared across namespaces in one account. See [Free-tier guide](FREE_TIER.md).
@@ -145,7 +145,7 @@ A deployment is two Workers: the service, and `<service Worker>-shell`, which ru
 
 ## Isolated branch previews
 
-`scripts/branch-preview.mjs plan --branch <branch>` computes an isolated Worker/D1/R2 plan for one passing branch head. The free-tier preview slot holds one branch at a time and deletes previous preview resources before deploying another. Previews start in `creation_paused` with scheduled reconciliation disabled.
+`scripts/branch-preview.ts plan --branch <branch>` computes an isolated Worker/D1/R2 plan for one passing branch head. The free-tier preview slot holds one branch at a time and deletes previous preview resources before deploying another. Previews start in `creation_paused` with scheduled reconciliation disabled.
 
 ## Service readiness and operational modes
 
@@ -181,11 +181,11 @@ node node_modules/wrangler/bin/wrangler.js d1 execute ACCOUNTS --remote \
   --command "UPDATE service_state SET mode='open' WHERE id=1 AND mode='creation_paused'"
 ```
 
-Require exactly 1 changed row and re-read `/api/readiness`. To re-pause after a bounded qualification window, run the inverse conditional update (`WHERE id=1 AND mode='open'`). Automated qualification runners never mutate service mode; the deploy opens only a fresh accounts database (`scripts/open-creation.mjs`, see Initial mode).
+Require exactly 1 changed row and re-read `/api/readiness`. To re-pause after a bounded qualification window, run the inverse conditional update (`WHERE id=1 AND mode='open'`). Automated qualification runners never mutate service mode; the deploy opens only a fresh accounts database (`scripts/open-creation.ts`, see Initial mode).
 
 ## Headless staging validation and MCP qualification
 
 - **Staging E2E (`npm run test:e2e:public`):** targets `https://staging.tendriller.dev`, requires open readiness and matching build identity, provisions a short-lived synthetic owner via `ACCOUNTS`, exercises claim, signed publication, and live invitations, and cleans up its own pages/account. Optional `E2E_CHRONOLOG_CONSUMER` and `E2E_CHRONOLOG_WASM` add native and browser SQL scenarios.
-- **Full staging acceptance (`node scripts/run-staging-acceptance.mjs`):** checks readiness first, runs browser SQL opening checks and live scenarios.
+- **Full staging acceptance (`node scripts/run-staging-acceptance.ts`):** checks readiness first, runs browser SQL opening checks and live scenarios.
 - **Live MCP qualification (`npm run test:plugin:live`):** requires clean `build:artifacts` + `release:artifacts` matching the deployed build, runs real Codex MCP tool checks against an isolated synthetic app, and removes only its own fixture. If a fixture fails before saving its handle, retain the private directory and reconcile manually instead of bulk-deleting pages. `npm run test:plugin:local` runs the same qualifier against a local Worker built from the checkout (see `plugin/REVIEW.md`); run it before pushing a change to the product or the qualifier.
 - **Storage reconciliation:** retained signed releases keep immutable R2 references; orphan cleanup must preserve them. Page/account deletion removes hosted resources while peer-retained Chronolog data follows application policy.

@@ -8,11 +8,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { WireContracts } from '@tendriller/core/contract';
-import { announceAgentPresence, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
+import { announceAgentPresence } from '@tendriller/kit/helpers/agent-requests';
 import type { AgentFeed, AgentMessage, AgentPresenceSession, AgentRoster } from '@tendriller/kit/helpers/agent-requests';
 import { consumeNativeEvents, conversationTopic, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
 import type { ConsumerCheckpoint, ConsumerExtensions, ConsumerSession, RetainedEvent } from '@tendriller/kit/helpers/agent-consumer';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
+import { shouldAnswerEvent } from './queue-core.ts';
 
 const review = (): Error & { code: string } => Object.assign(
   Error('AGENT_CONSUMER_REVIEW_REQUIRED: reconcile the retained in-progress handler result before resuming.'),
@@ -153,7 +154,7 @@ export async function runRequestWorker(
         const currentRoster = candidates.length ? await roster({ signal: batchSignal }) : null;
         batchSignal.throwIfAborted();
         const rows: WorkRow[] = batch.events.filter(event => previous.has(event.id) || (candidates.includes(event)
-          && shouldAgentRespond(messageOf(event), { selfPublicKey: self, roster: currentRoster as AgentRoster | null }))).map(event => {
+          && shouldAnswerEvent(event, { selfPublicKey: self, roster: currentRoster as AgentRoster | null }))).map(event => {
           const request = messageOf(event);
           const saved = previous.get(event.id);
           if (saved) {

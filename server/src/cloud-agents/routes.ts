@@ -8,10 +8,10 @@ import { accountNav, icon, servicePage } from "../accounts/ui";
 import { getAccountEntitlements } from "../billing/entitlements";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
-import { escapeHtml } from "../inject";
+import { escapeHtml } from "../escape";
 import { listAccountPages } from "../page-lifecycle";
 import { listAccountPageAiConfigs } from "../page-ai/service";
-import { publicBase } from "../urls";
+import { requireServiceOrigin } from "../urls";
 import {
   deleteAccountLlmKey,
   listAccountLlmKeys,
@@ -38,15 +38,9 @@ import {
   type CloudAgentRecord,
 } from "./types";
 
-function sameOrigin(req: Request, env: Env): void {
-  const origin = req.headers.get("Origin");
-  if (!origin || origin !== publicBase(env)) {
-    throw new HttpError(403, "bad_origin", "Request must originate from this service.");
-  }
-}
-
-async function requireAccount(req: Request, env: Env, mutating: boolean): Promise<{ accountId: string; email: string | null }> {
-  if (mutating) sameOrigin(req, env);
+/** The signed-in account of a dashboard request; one that changes something comes from this service's own pages. */
+export async function requireAccount(req: Request, env: Env, mutating: boolean): Promise<{ accountId: string; email: string | null }> {
+  if (mutating) requireServiceOrigin(req, env);
   const session = await serviceSession(req, env, true, !mutating);
   if (!session) throw new HttpError(401, "auth_required", "Sign in to manage Cloud Agents.");
   return { accountId: session.accountId, email: session.email };
@@ -250,6 +244,7 @@ export async function routeAccountCloudAgents(req: Request, env: Env, url: URL):
     const prompt = typeof body.prompt === "string" ? body.prompt : typeof body.text === "string" ? body.text : "";
     const result = await invokeAccountCloudAgent(env, row, {
       pageId,
+      caller: "owner",
       room: typeof body.room === "string" ? body.room : "main",
       prompt,
       requestId: typeof body.requestId === "string" ? body.requestId : undefined,
@@ -264,7 +259,7 @@ export async function routeAccountCloudAgents(req: Request, env: Env, url: URL):
     const pageId = url.searchParams.get("pageId") || "";
     const room = url.searchParams.get("room") || "main";
     const limit = Number(url.searchParams.get("limit")) || 40;
-    return json(await getCloudAgentHistory(env, accountId, historyMatch[1]!, pageId, room, limit));
+    return json(await getCloudAgentHistory(env, accountId, historyMatch[1]!, pageId, room, limit, url.searchParams.get("visitors") === "1"));
   }
 
   const resetMatch = path.match(/^\/api\/account\/cloud-agents\/(ca_[a-z2-7]+)\/reset$/);

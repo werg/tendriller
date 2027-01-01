@@ -2,10 +2,13 @@
 // (helpers/log-page-host.ts): pins fetched by hash, copies kept, updates merged, refusals.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { base64ToBytes, bytesToBase64 } from '../../contract/source.ts';
+import { base64ToBytes, bytesToBase64 } from '../../contract/codec.ts';
+import { decodeGitTree } from '../../contract/source.ts';
 import { addUpstream, fetchPinnedSource, listUpstreams, readBuildFiles, removeUpstream, startOnUpstream, updateUpstreams } from '../../contract/source-upstreams.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
-import { network } from './helpers/page-network.ts';
+import type { SourceSession } from '../../contract/source-types.d.mts';
+import { inspectUpstream } from '../../session/upstream.ts';
+import { network, type NetworkPage } from './helpers/page-network.ts';
 import type { Thrown } from './helpers/present.ts';
 
 const decoder = new TextDecoder();
@@ -15,6 +18,90 @@ const texts = (files: ReadonlyMap<string, { bytes: Uint8Array }>): Record<string
 
 const RULES = 'export default { reduce(state) { return { ok: true, state }; } };\n';
 const APP: Record<string, string> = { 'tendril.json': manifest('app', { title: 'App', entry: 'page.mjs', reducers: { board: './rules.mjs' } }), 'page.mjs': 'one\ntwo\nthree\nfour\nfive\n', 'style.css': 'body {}\n', 'rules.mjs': RULES, 'docs/a.md': 'a\n' };
+
+/** `to` starts with the commits of `from`, as a page cloned from a template does. */
+async function clonePage(from: NetworkPage, to: NetworkPage): Promise<string> {
+  const head = await from.repo.getCommit();
+  assert.ok(head);
+  const objects = new Map<string, Uint8Array>(), commits: { sha: string; raw: Uint8Array }[] = [];
+  await from.repo.exportGit({ tips: [head.sha], write: (type, sha, body) => { if (type === 'commit') commits.push({ sha, raw: body }); else objects.set(sha, body); } });
+  const object = (sha: string) => { const body = objects.get(sha); assert.ok(body); return body; };
+  await to.repo.importGit({ ref: 'refs/heads/main', newSha: head.sha, commits, loadTree: async sha => decodeGitTree(object(sha)), loadBlob: async sha => object(sha) });
+  await to.page.app.sync();
+  return head.sha;
+}
+const manifestOf = async (page: NetworkPage, ref?: string) =>
+  JSON.parse(texts((await page.repo.readAllFiles(ref)).files)['tendril.json']) as Record<string, unknown> & { upstream?: Record<string, unknown>[] };
+
+test('a page that holds a copy of its template lists it with the first newer version it takes', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine');
+  await app.push(APP);
+  const base = await clonePage(app, mine);
+  const fields = { title: 'Mine', entry: 'page.mjs', reducers: { board: './rules.mjs' } };
+  await mine.push({ 'tendril.json': manifest('mine', { ...fields, upstream: { url: app.address, name: 'starter' } }), 'page.mjs': 'ONE\ntwo\nthree\nfour\nfive\n', 'docs/a.md': null });
+  const before = await listUpstreams(mine.repo, {}, net.context);
+  assert.deepEqual(before.upstreams, []);
+  assert.match(before.template ?? '', /source upstreams <slug> update/u);
+  // Nothing newer: the page stays as it is
+  assert.deepEqual((await updateUpstreams(mine.repo, {}, net.context)).upstreams.map(u => [u.status, u.previous]), [['current', base]]);
+  assert.ok(!Array.isArray((await manifestOf(mine)).upstream));
+
+  await app.push({ 'page.mjs': 'one\ntwo\nthree\nfour\nFIVE\n', 'style.css': 'body { color: red }\n', 'docs/b.md': 'b\n' });
+  const checked = await listUpstreams(mine.repo, { check: true, name: 'starter' }, net.context);
+  assert.deepEqual(checked.upstreams.map(u => [u.name, u.status, u.pin]), [['base', 'available', base]]);
+  const updated = await updateUpstreams(mine.repo, {}, net.context);
+  assert.equal(updated.adopted, true);
+  assert.deepEqual(updated.upstreams.map(u => [u.status, u.merged, [...u.dropped ?? []].sort()]), [['updated', ['page.mjs'], ['rules.mjs', 'style.css']]]);
+  assert.deepEqual([...(await mine.repo.readAllFiles()).files.keys()].sort(), ['page.mjs', 'tendril.json'], 'the page holds its own files only');
+  const { upstream, ...own } = await manifestOf(mine);
+  assert.deepEqual(own, { format: 'tendriller-page/v1', name: 'mine', title: 'Mine' });
+  const head = await app.repo.getCommit();
+  assert.ok(head);
+  assert.deepEqual(upstream, [{ from: app.address, log: app.log, pin: head.sha, tree: head.treeHash, inherit: ['reducers'], omit: ['docs/a.md'] }]);
+  const built = await readBuildFiles(mine.repo), { 'tendril.json': _, ...files } = texts(built.files);
+  assert.deepEqual(files, { 'docs/b.md': 'b\n', 'page.mjs': 'ONE\ntwo\nthree\nfour\nFIVE\n', 'rules.mjs': RULES, 'style.css': 'body { color: red }\n' });
+  assert.deepEqual([built.manifest?.entry, built.manifest?.reducers], [fields.entry, fields.reducers]);
+  // From here on it is a page with a list
+  assert.equal((await listUpstreams(mine.repo, {}, net.context)).template, undefined);
+  assert.equal((await updateUpstreams(mine.repo, {}, net.context)).upstreams[0].status, 'current');
+});
+
+test('a template: a conflict leaves the page as it was, a base must be known, a Home has no source, adding and removing', { timeout: 240_000 }, async t => {
+  const net = network();
+  t.after(() => net.close());
+  const app = await net.page('app'), mine = await net.page('mine'), apart = await net.page('apart'), kit = await net.page('kit');
+  await app.push(APP);
+  const base = await clonePage(app, mine);
+  await mine.push({ 'tendril.json': manifest('mine', { upstream: { url: app.address } }), 'page.mjs': 'one\nmine\nthree\nfour\nfive\n' });
+  await apart.push({ ...APP, 'tendril.json': manifest('apart', { upstream: { url: app.address } }) });
+  await app.push({ 'page.mjs': 'one\ntheirs\nthree\nfour\nfive\n' });
+
+  const { upstreams: [conflict], adopted } = await updateUpstreams(mine.repo, {}, net.context);
+  assert.deepEqual([conflict.status, conflict.conflicts?.map(c => c.path), adopted], ['conflict', ['page.mjs'], undefined]);
+  assert.ok(!Array.isArray((await manifestOf(mine)).upstream));
+  const merged = await mine.repo.resolve(`refs/heads/${conflict.branch}`);
+  assert.ok(merged);
+  assert.equal((await manifestOf(mine, merged)).upstream?.length, 1);
+
+  // A library beside the template: the template is listed too, at the version the page has
+  await kit.push({ 'index.mjs': 'kit\n' });
+  await addUpstream(mine.repo, { from: kit.address, as: 'kit' }, net.context);
+  assert.deepEqual((await listUpstreams(mine.repo)).upstreams.map(u => [u.name, u.kept]), [['base', true], ['kit', true]]);
+  assert.equal((await manifestOf(mine)).upstream?.[0].pin, base);
+
+  // No commit in common: only what tendril.json records says what changed
+  await assert.rejects(updateUpstreams(apart.repo, {}, net.context), { code: 'upstream_base_unknown' });
+  assert.equal((await listUpstreams(apart.repo, { check: true }, net.context)).problem?.code, 'upstream_base_unknown');
+  await apart.push({ 'tendril.json': manifest('apart', { upstream: { url: app.address, baseCommitSha: base } }) });
+  assert.equal((await updateUpstreams(apart.repo, { name: 'base' }, net.context)).upstreams[0].status, 'updated');
+
+  await apart.push({ 'tendril.json': manifest('apart', { upstream: { url: 'https://host.test/_tendril/home-bundle/manifest.json', kind: 'home-bundle' } }) });
+  await assert.rejects(updateUpstreams(apart.repo, {}, net.context), { code: 'upstream_without_source' });
+  await removeUpstream(apart.repo, { name: 'base' });
+  assert.equal((await manifestOf(apart)).upstream, undefined);
+});
 
 for (const privateLog of [false, true]) test(`"use this app", an override, updates and a gone upstream on a ${privateLog ? 'private, encrypted' : 'public'} page`, { timeout: 240_000 }, async t => {
   const net = network();
@@ -241,8 +328,13 @@ test('the page session starts, lists and updates upstreams (`upstreams.*`), as a
   await app.push({ 'style.css': 'body { color: red }\n' });
   const listResult = await methods['upstreams.list']({ check: true }) as { upstreams: { status: string }[] };
   assert.equal(listResult.upstreams[0].status, 'available');
+  // What the update banner asks: a listed upstream is merged, never fast-forwarded
+  const session = { ...mine.session, extensions: { call: async (name: string, args: unknown[] = []) => methods[name](...args) } } as unknown as SourceSession;
+  const inspected = await inspectUpstream(session);
+  assert.deepEqual([inspected.status, inspected.fastForwardEligible, inspected.behind, inspected.upstream?.logId], ['diverged', false, 1, app.log]);
   const updateResult = await methods['upstreams.update']() as { upstreams: { status: string }[] };
   assert.equal(updateResult.upstreams[0].status, 'updated');
+  assert.equal((await inspectUpstream(session)).status, 'up-to-date');
   assert.equal(texts((await readBuildFiles(mine.repo)).files)['style.css'], 'body { color: red }\n');
   const accessMap = access as Record<string, string>;
   assert.deepEqual([accessMap['upstreams.list'], accessMap['upstreams.update'], accessMap['upstreams.start']], ['read', 'write', 'write']);

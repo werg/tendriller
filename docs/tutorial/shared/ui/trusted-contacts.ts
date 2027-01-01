@@ -11,8 +11,8 @@
 //   (`tendril admission recovery-setup`): the contacts, requests with Cancel, or this device's request.
 //
 // `call(name, ...args)` calls the page owner (`session.extensions.call(name, args)`): Home's
-// `homeGuardians.*` / `homeGuardian.*` (session/log-home-guardians.mjs) and the page owner's
-// `recovery.*` (session/log-recovery.mjs).
+// `homeGuardians.*` / `homeGuardian.*` (session/log-home-guardians.ts) and the page owner's
+// `recovery.*` (session/log-recovery.ts).
 import { branded } from '../helpers/brand.ts';
 import { adoptDesign, badge, confirmInPlace, copyButton, el, icon, toast, whatsThis } from './design.ts';
 import { useStyle } from './foundation.ts';

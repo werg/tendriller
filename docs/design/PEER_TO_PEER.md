@@ -6,10 +6,10 @@ are built to; it is not a plan.
 
 What it means in Tendriller:
 
-- One ICE policy (`session/ice-policy.mjs` over `peers/ice`) for every link, call media and the SFU.
+- One ICE policy (`session/ice-policy.ts` over `peers/ice`) for every link, call media and the SFU.
 - One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
   window viewers, call participants and agent cards.
-- Shared windows are signal groups (`docs/tutorial/shared/helpers/window-group.mjs`); drafts,
+- Shared windows are signal groups (`docs/tutorial/shared/helpers/window-group.ts`); drafts,
   cursors, previews and the inputs of live games run on group signals.
 - Calls start as a mesh over held links and move to the SFU past six video senders or after a
   failed direct link, when the host has one; otherwise later joiners send audio only.
@@ -87,7 +87,7 @@ the end-to-end tests run both browsers on one machine.
 ## Chronolog OS root
 
 There is no uid 0; privilege is the log's administrator capability. A Desktop's `sudo` is a vote
-among the members present: `DESKTOP_SUDO` (`docs/tutorial/templates/desktop/setup.mjs`) sets
+among the members present: `DESKTOP_SUDO` (`docs/tutorial/templates/desktop/setup.ts`) sets
 `voters: 'members'` and `minQuorum: 2`, so guests' ballots never carry it and two members must agree.
 
 ## Decided: no background services for the room

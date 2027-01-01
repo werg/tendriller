@@ -27,7 +27,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 
 | How the page is created | How it is heard |
 | --- | --- |
-| `tendril page new --template`, `page init`, `page publish --init`, `page fork`, `session start`, `hub init`, and the starter's `setup.mjs init` | Listening is part of the command |
+| `tendril page new --template`, `page init`, `page publish --init`, `page fork`, `session start`, `hub init`, and the starter's `setup.ts init` | Listening is part of the command |
 | `tendril page new` without a template | Checked and started at creation, required at `page init` |
 | `--browser-first` | The agent program is running before the page is published, and joins at the owner's first visit |
 | Account-linked `tendril account agent`, then the workspace CLI | As the CLI, and also from the connection itself: `wait_for_messages({ "page": "<page id>" })` works on [every page the account owns](#wait-on-a-page-the-account-owns) |
@@ -212,8 +212,8 @@ response's `conversationGuide` points here on the selected service origin.
 | A ChatGPT Dot has an authorized scheduler and retained Linux workspace, but no qualified native wake | Use the [scheduled listener fallback](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) for the approved private conversation and app | The schedule starts the turn; the listener may return early within it. No push between turns; connect/read does not qualify unattended delivery until the [Dot rehearsal gate](#gating-unattended-chatgpt-dot-delivery) passes |
 | ChatGPT or another MCP host with the Tendriller connection | Call `tendril data events` and `tendril chat read` during a turn the user or host starts, retaining each page's cursor; `open_tendriller_inbox` offers a **Handle in this chat** button where MCP Apps are supported. Where the service offers MCP Events, a client with webhook support (ChatGPT) can also [subscribe to page messages](CHATGPT_INTEGRATION.md#wake-chatgpt-when-someone-writes) | No unattended wake established until two messages have started two turns in the subscribed chat |
 | Codex exposes App Server steering, the documented `codex queue` command and the intended thread on its daemon | Use the bundled multi-page bridge with the exact thread UUID and explicit remote endpoint | Steer an observed active turn; queue idle work; qualify both active injection and repeated same-thread execution as below |
-| Antigravity (`agy` CLI or Antigravity App) exposes `agentapi` (`get-conversation-metadata` / `send-message`) and the intended conversation UUID | Use `consumers/antigravity-bridge.mjs --mode agentapi` (or an Antigravity App Sidecar for restart persistence) with exact conversation UUID and workspace verification | Delivers `MESSAGE_PRIORITY_HIGH` messages to active and idle turns while the Antigravity Language Server stays alive; qualify repeated same-thread execution as below |
-| Antigravity exposes reactive background-task wakeup (`run_command`, `IsDaemon: false`) without `agentapi` | Use `consumers/antigravity-bridge.mjs --mode wait` as a non-daemon task and re-arm after each handled wake | Wakes the calling conversation once per armed run while the session remains open; not restart-persistent |
+| Antigravity (`agy` CLI or Antigravity App) exposes `agentapi` (`get-conversation-metadata` / `send-message`) and the intended conversation UUID | Use `consumers/antigravity-bridge.ts --mode agentapi` (or an Antigravity App Sidecar for restart persistence) with exact conversation UUID and workspace verification | Delivers `MESSAGE_PRIORITY_HIGH` messages to active and idle turns while the Antigravity Language Server stays alive; qualify repeated same-thread execution as below |
+| Antigravity exposes reactive background-task wakeup (`run_command`, `IsDaemon: false`) without `agentapi` | Use `consumers/antigravity-bridge.ts --mode wait` as a non-daemon task and re-arm after each handled wake | Wakes the calling conversation once per armed run while the session remains open; not restart-persistent |
 | Claude Code, Codex (0.172+), or Antigravity (1.5+) with portable repo hooks (`tendril session install --harness all --portable`) | `UserPromptSubmit`/`PostToolUse` (Claude & Codex) or `PreInvocation` (Antigravity) add new page messages to the turn context (with each sender's name and role), `Stop` continues the turn once for messages that arrived during it, and a non-daemon background `tendril session wait` wakes an idle session (re-arm after each message); see [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session). Messages from admitted members of a session page are treated as requests to the agent, so invite only trusted people | Active-turn, turn-end, and on-demand daemon lifecycle verified live across installed Claude Code, Codex, and Antigravity; idle wake holds only while the session is open and a waiter is armed |
 | A host exposes another existing-thread execution API | A supervised receiver admits work to that exact thread and waits for the resulting turn/outcome | Qualify thread identity, concurrent-turn policy and restart handling before selecting this route |
 | Only `tendril watch`, `events`, or a one-shot terminal waiter is running | Observe or replay retained application events for a real worker | No conversation admission mechanism established |
@@ -347,7 +347,7 @@ catch-up after that.
 
 ## Codex mechanisms and the supplied conversation bridge
 
-The supplied `consumers/codex-queue.mjs` bridge selects the admission route from
+The supplied `consumers/codex-queue.ts` bridge selects the admission route from
 the actual thread state. When the selected conversation is running, it sends the
 retained notice to that **current turn** with App Server `turn/steer`. Accepted
 input becomes available at the next applicable continuation boundary; it does
@@ -376,7 +376,7 @@ With the workspace's native owner already running and both selected pages
 declaring the request pattern:
 
 ```sh
-node consumers/codex-queue.mjs --workspace /absolute/workspace \
+node consumers/codex-queue.ts --workspace /absolute/workspace \
   --pages requests,second --thread EXACT_THREAD_UUID --topics chat,agents \
   --remote unix:// --state-dir /private/codex-queue
 ```
@@ -503,14 +503,14 @@ never blindly resends uncertain deliveries. If a live owner or unverifiable lock
 (e.g., different host or damaged `owner.json`) is present, startup fails closed with
 `AGENT_CONSUMER_LOCKED`.
 
-At boot, `consumers/codex-queue.mjs` also waits with bounded retries when
+At boot, `consumers/codex-queue.ts` also waits with bounded retries when
 `tendril agent run` is still opening pages (`OWNER_UNREACHABLE` /
 `SUPERVISOR_PAGE_UNAVAILABLE`) before failing. Under systemd, order the bridge
 `After=tendriller-agent.service` with `Restart=on-failure` and `RestartSec=5`.
 
 ### Platform broadcast wake (same conversation)
 
-By default (`--no-broadcasts` opts out), `consumers/codex-queue.mjs` also watches
+By default (`--no-broadcasts` opts out), `consumers/codex-queue.ts` also watches
 `.tendriller/agent/broadcasts.json` and syncs `/api/broadcasts` for verified,
 applicable `agents` broadcasts (including `info`, `recommended`, `urgent`, and
 `critical` notices). Every notice is independently signature-verified, matched
@@ -526,7 +526,7 @@ Only `tendril broadcasts --ack ID` acknowledges.
 
 ### Conversation-owned liveness
 
-By default (`--no-liveness` opts out), `consumers/codex-queue.mjs` runs one shared
+By default (`--no-liveness` opts out), `consumers/codex-queue.ts` runs one shared
 `createCodexConversationLiveness` probe loop against the actual Codex receiver
 (`thread/read` + `thread/turns/list`) and announces ephemeral presence cards
 (`listening` / `busy` / `stopped`, `route: "same-conversation"`, `routeReachable`,
@@ -593,7 +593,7 @@ as verified.
 
 Google Antigravity (CLI `agy`, Antigravity App, IDE) has different host
 primitives from Codex and ships its own dedicated multi-page consumer:
-`consumers/antigravity-bridge.mjs`. See the full
+`consumers/antigravity-bridge.ts`. See the full
 [Antigravity integration guide](ANTIGRAVITY_INTEGRATION.md) for sandbox,
 OAuth CIMD, MCP Apps, and Sidecar setup.
 
@@ -606,7 +606,7 @@ Inside an Antigravity CLI session or an Antigravity App Sidecar, the documented
 status (`RUN_STATE_IDLE` / `RUN_STATE_RUNNING` / `RUN_STATE_CANCELLING`):
 
 ```sh
-node consumers/antigravity-bridge.mjs \
+node consumers/antigravity-bridge.ts \
   --workspace /absolute/workspace \
   --conversation-cwd /absolute/antigravity-project-root \
   --pages requests,second \
@@ -640,7 +640,7 @@ node consumers/antigravity-bridge.mjs \
 - **Session lifetime & Sidecars:** In Antigravity CLI, `$ANTIGRAVITY_LS_ADDRESS`
   and `$ANTIGRAVITY_CSRF_TOKEN` are ephemeral per `agy` process; closing `agy`
   ends `agentapi` reachability until restarted inside a resumed session. On
-  **Antigravity App**, running `consumers/antigravity-bridge.mjs` as a user-enabled
+  **Antigravity App**, running `consumers/antigravity-bridge.ts` as a user-enabled
   Sidecar (`~/.gemini/config/sidecars/<id>/sidecar.json` with
   `restart_policy: "always"`) provides automatic restart supervision with fresh
   `agentapi` access.
@@ -913,7 +913,7 @@ Neither setting registers or verifies a receiver. If the person intentionally
 wants a passive page, create it with `--passive` or set `{"mode":"passive"}`. Keep secrets out of this file.
 
 For a host you have explicitly approved to receive private owner-chat text
-over HTTPS, the starter ships `consumers/signed-webhook.mjs`. With
+over HTTPS, the starter ships `consumers/signed-webhook.ts`. With
 `tendril agent run` already running, set `TENDRILLER_WEBHOOK_URL` and
 `TENDRILLER_WEBHOOK_SECRET` (at least 32 bytes) in a private environment.
 Run the command below once with `--init` to record the retained chat
@@ -921,7 +921,7 @@ baseline without forwarding it, then
 supervise the same command **without** `--init`:
 
 ```sh
-node consumers/signed-webhook.mjs --workspace /path/to/workspace --page SLUG --init
+node consumers/signed-webhook.ts --workspace /path/to/workspace --page SLUG --init
 ```
 
 The bridge attaches to the existing owner and sends new verified owner chat

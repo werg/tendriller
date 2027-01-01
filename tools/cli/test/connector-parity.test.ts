@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TENDRIL_COMMANDS } from '../../../contract/tendril-commands.ts';
-import { usage } from '../lib/cli.ts';
+import { BOOLEAN, VALUES } from '../lib/args.ts';
+import { arity, flagsByCommand, usage, workspaceFree } from '../lib/cli.ts';
 
 /** CLI command → the `tendril` command of the connector's command tools that does the same. */
 const HOSTED: Record<string, string> = {
@@ -18,7 +19,7 @@ const HOSTED: Record<string, string> = {
   'agent profile': 'account agent', 'connection providers': 'account service list', 'connection connect': 'account service connect',
   'connection list': 'account service list', 'connection revoke': 'account action',
   info: 'page show', 'info link list': 'page show', 'activity remove': 'page delete',
-  'os chat': 'chat read', 'os presence': 'chat status', 'os env': 'os env', 'os app': 'os install',
+  'os chat': 'chat read', 'os presence': 'chat status', 'os env': 'os env',
   retry: 'data run', ps: 'os ps', inspect: 'os inspect', logs: 'os inspect',
   
   refusals: 'data events', 'refusals send-again': 'data run', 'page export': 'data export', 
@@ -27,7 +28,7 @@ const HOSTED: Record<string, string> = {
 
 /** Commands an assistant needs no hosted match for, by why. */
 const NOT_NEEDED: Record<string, readonly string[]> = {
-  'the command tools run the page’s shell and files themselves': ['exec', 'shell', 'cp', 'os fs'],
+  'the command tools run the page’s shell and files themselves': ['exec', 'shell', 'cp'],
   'wait_for_messages, a tool of its own': ['listen', 'watch'],
   'a page’s own commands, through data run and data query': ['session *', 'hub *'],
   'sets up, checks or runs software on this computer': [
@@ -41,7 +42,7 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
   'hands out a secret': ['connection pull', 'info create', 'info rotate', 'info remove'],
   'needs the passkey or the devices of a person': ['page passkey', 'admission recovery-*'],
   'the person disconnects the connector instead': ['info release'],
-  'the same as another command here': ['admission', 'admission set-member', 'admission remove-member', 'admission invite', 'admission revoke-invite', 'groups', 'groups *', 'feedback list', 'refusals dismiss'],
+  'the same as another command here': ['groups', 'groups *', 'feedback list', 'refusals dismiss'],
 };
 
 /** What an assistant can't do yet, by what it takes. Move a command to `HOSTED` when it can. */
@@ -88,6 +89,20 @@ test('every CLI command has a hosted match, a reason to have none, or is listed 
   assert.deepEqual(commands.filter(command => !same(command) && !patterns.some(pattern => covers(pattern, command))), [], 'name these in HOSTED, NOT_NEEDED or MISSING');
   assert.deepEqual(patterns.filter(pattern => !commands.some(command => covers(pattern, command))), [], 'the CLI has these no more');
   assert.deepEqual(patterns.filter((pattern, at) => patterns.indexOf(pattern) !== at), [], 'named twice');
+});
+
+test('the CLI runs every command it documents, and its parser knows the flags of its commands and no others', () => {
+  // `git` is run before the table; the page's own commands have theirs
+  const elsewhere = new Set(['git', 'help', ...TENDRIL_COMMANDS.map(({ name }) => name.split(' ')[0])]);
+  const words = new Set(commandsIn(usage).map(command => command.split(' ')[0]!));
+  assert.deepEqual([...words, ...workspaceFree].filter(word => !elsewhere.has(word) && !Object.hasOwn(flagsByCommand, word)), [], 'documented, but refused as unknown');
+  assert.deepEqual(Object.keys(flagsByCommand).filter(word => !Object.hasOwn(arity, word)), [], 'no arity');
+  const known = new Set<string>([...BOOLEAN, ...VALUES, 'param']);
+  const accepted = new Set([...Object.values(flagsByCommand).flat(), 'pretty', 'timeout', 'workspace', 'page', 'context', 'project', 'url', 'local', 'follow', 'json', 'help']);
+  assert.deepEqual([...accepted].filter(flag => !known.has(flag)), [], 'the parser does not know these');
+  // tendril-preview shares the parser
+  const preview = new Set(['headed', 'desktop', 'steps']);
+  assert.deepEqual([...known].filter(flag => !accepted.has(flag) && !preview.has(flag)), [], 'no command takes these');
 });
 
 test('every hosted match exists', () => {

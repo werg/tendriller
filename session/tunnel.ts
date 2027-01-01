@@ -107,6 +107,8 @@ interface PendingRequest {
   headers: readonly (readonly [string, string])[] | null;
   error: string | null;
   transport: 'webrtc' | 'signals';
+  /** The direct stream the whole request went over: its response comes back there or not at all. */
+  direct: TunnelDataStream | null;
   readonly startedAt: number;
 }
 
@@ -154,6 +156,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_CONCURRENT_REQUESTS = 32;
 const MAX_CONCURRENT_WS = 16;
 const MAX_PENDING_ASSEMBLIES = 64;
+/** A relayed WebSocket has no connection whose end the host could see: its client says it is there. */
+const RELAY_WS_PING_MS = 25_000;
+/** Longer than a background tab's timers are held back (one a minute). */
+const RELAY_WS_IDLE_MS = 150_000;
+/** `WebSocket.close` takes 1000 or 3000–4999 and throws on any other code. */
+const WS_GOING_AWAY = 4001;
 const MAX_SIGNAL_CHUNKS = 1 + Math.ceil(DEFAULT_MAX_RESPONSE_BYTES / SIGNAL_STREAM_CHUNK_BYTES);
 const TRANSIENT_SIGNAL_ERRORS = new Set(['SIGNAL_ROUTE_UNAVAILABLE', 'SIGNAL_BACKPRESSURE', 'SIGNAL_SEND_TIMEOUT']);
 
@@ -692,7 +700,7 @@ export function serveLocalTunnel(
   const relay = relayEndpoint(session, id);
   lifetime.addEventListener('abort', () => relay.close(), { once: true });
   const reqAssemblies = new Map<string, RequestAssembly>(); // `${author}:${reqId}` -> assembly
-  const activeWs = new Map<string, { readonly ws: WebSocket; readonly authorId: string; readonly wsId: string }>(); // `${author}:${wsId}` -> ws entry
+  const activeWs = new Map<string, { readonly ws: WebSocket; readonly relayed: boolean; seenAt: number }>(); // `${author}:${scope or endpoint key}:${wsId}` -> ws entry
   let inFlightRequests = 0;
 
   const announcePayload = async (status: TunnelAnnouncement['status'] = 'online') => ({
@@ -882,7 +890,7 @@ export function serveLocalTunnel(
           ? new WebSocketImpl(wsUrl, { ...(protocols ? { protocols } : {}), headers: { [authorHeader]: authorId } } as unknown as string[])
           : protocols ? new WebSocketImpl(wsUrl, protocols) : new WebSocketImpl(wsUrl);
         ws.binaryType = 'arraybuffer';
-        activeWs.set(key, { ws, authorId, wsId });
+        activeWs.set(key, { ws, relayed: wsOutFn === null, seenAt: Date.now() });
 
         let outgoing = Promise.resolve();
         const queue = (payload: TunnelFrameHeader, body?: Uint8Array): void => {
@@ -910,7 +918,7 @@ export function serveLocalTunnel(
         });
         ws.addEventListener('error', () => queue({ t: 'error', message: 'Upstream WebSocket error' }));
         ws.addEventListener('close', ev => {
-          activeWs.delete(key);
+          if (activeWs.get(key)?.ws === ws) activeWs.delete(key);
           queue({ t: 'close', code: ev.code || 1000, reason: ev.reason || '' });
         });
       } catch (err) {
@@ -921,7 +929,12 @@ export function serveLocalTunnel(
     }
 
     const entry = activeWs.get(key);
-    if (!entry) return;
+    if (!entry) {
+      // This end closed it, or restarted: the client still takes it for open
+      if (msg.t !== 'close') await sendWsOut({ id: msg.id, t: 'close', code: WS_GOING_AWAY, reason: 'WebSocket is not open' });
+      return;
+    }
+    entry.seenAt = Date.now();
     if (msg.t === 'msg') {
       if (!(await isAuthorizedPeer(session, authorId))) {
         activeWs.delete(key);
@@ -968,6 +981,11 @@ export function serveLocalTunnel(
     const key = `${authorId}:${reqId}`;
     let asm = reqAssemblies.get(key);
     if (!asm) {
+      if (!(await isAuthorizedPeer(session, authorId, { allowReaders }))) {
+        // Nothing of it is kept; the request itself is answered 403
+        if (i === 0) void handleHttpRequest(authorId, reqId, { method, path, headers }, remoteKey).catch(() => {});
+        return;
+      }
       if (reqAssemblies.size >= MAX_PENDING_ASSEMBLIES) {
         const oldest = reqAssemblies.keys().next().value;
         if (oldest) reqAssemblies.delete(oldest);
@@ -1009,6 +1027,7 @@ export function serveLocalTunnel(
     const key = `${frame.authorId}:${meta.id}`;
     let asm = reqAssemblies.get(key);
     if (!asm) {
+      if (!(await isAuthorizedPeer(session, frame.authorId, { allowReaders }))) return;
       if (reqAssemblies.size >= MAX_PENDING_ASSEMBLIES) {
         const oldest = reqAssemblies.keys().next().value;
         if (oldest) reqAssemblies.delete(oldest);
@@ -1150,7 +1169,7 @@ export function serveLocalTunnel(
         for (const [k, entry] of activeWs) {
           if (k.startsWith(`${peerId}:${scope}:`)) {
             activeWs.delete(k);
-            try { entry.ws.close(1001, 'Direct tunnel stream closed'); } catch {}
+            try { entry.ws.close(WS_GOING_AWAY, 'Direct tunnel stream closed'); } catch {}
           }
         }
       }
@@ -1176,45 +1195,44 @@ export function serveLocalTunnel(
     if (stopOnPeer) directCleanups.add(stopOnPeer);
   }
 
-  // Sweep stale incomplete request assemblies & heartbeat presence.
+  // Sweep stale incomplete request assemblies and abandoned relayed WebSockets & heartbeat presence.
   void broadcastAnnounce('online');
   const heartbeat = setInterval(() => {
-    if (lifetime.aborted) return;
     const now = Date.now();
     for (const [k, asm] of reqAssemblies) {
       if (now - asm.createdAt > 60_000) reqAssemblies.delete(k);
+    }
+    for (const [k, { ws, relayed, seenAt }] of activeWs) {
+      if (!relayed || now - seenAt <= RELAY_WS_IDLE_MS) continue;
+      activeWs.delete(k);
+      try { ws.close(WS_GOING_AWAY, 'Tunnel client went away'); } catch {}
     }
     void broadcastAnnounce('online');
   }, announceIntervalMs);
   (heartbeat as { unref?: () => void }).unref?.();
 
-  const close = async (): Promise<void> => {
+  const teardown = (): void => {
     clearInterval(heartbeat);
     releaseMesh();
     for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
     directCleanups.clear();
     for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
     directStreams.clear();
-    for (const { ws } of activeWs.values()) { try { ws.close(1001, 'Tunnel stopped'); } catch {} }
+    for (const { ws } of activeWs.values()) { try { ws.close(WS_GOING_AWAY, 'Tunnel stopped'); } catch {} }
     activeWs.clear();
     reqAssemblies.clear();
+  };
+  if (lifetime.aborted) teardown();
+  else lifetime.addEventListener('abort', teardown, { once: true });
+
+  const close = async (): Promise<void> => {
     if (!stop.signal.aborted) {
+      teardown();
       await broadcastAnnounce('offline');
-      stop.abort(fail('TUNNEL_CLOSED'));
+      stop.abort(fail('TUNNEL_CLOSED')); // tears down again what arrived during the announcement
     }
     await Promise.allSettled([reqLoop, wsLoop, discoverLoop]);
   };
-
-  lifetime.addEventListener('abort', () => {
-    clearInterval(heartbeat);
-    releaseMesh();
-    for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
-    directCleanups.clear();
-    for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
-    directStreams.clear();
-    for (const { ws } of activeWs.values()) { try { ws.close(1001, 'Tunnel stopped'); } catch {} }
-    activeWs.clear();
-  }, { once: true });
 
   return Object.freeze({
     tunnelId: id,
@@ -1272,7 +1290,7 @@ export function createTunnelClient(
   }
 
   const pendingHttp = new Map<string, PendingRequest>(); // reqId -> pending state
-  const openWs = new Map<string, TunnelWebSocketHandlers>(); // wsId -> handlers
+  const openWs = new Map<string, { readonly handlers: TunnelWebSocketHandlers; direct: TunnelDataStream | null }>(); // `direct`: null over the relay
   let lastLatencyMs: number | null = null;
   let requestCount = 0;
 
@@ -1372,7 +1390,7 @@ export function createTunnelClient(
   };
 
   const handleWsInbound = (msg: TunnelFrameHeader, rawBody: Uint8Array | null = null): void => {
-    const handlers = msg.id === undefined ? undefined : openWs.get(msg.id);
+    const handlers = msg.id === undefined ? undefined : openWs.get(msg.id)?.handlers;
     if (msg.id === undefined || !handlers) return;
     if (msg.t === 'opened') {
       handlers.onOpen?.({ protocol: msg.protocol || '' });
@@ -1427,7 +1445,6 @@ export function createTunnelClient(
       }).catch(() => {});
     } catch {}
   }
-  lifetime.addEventListener('abort', releaseMesh, { once: true });
   const peerMesh = resolveTunnelPeers(session, peers);
   let directStream: TunnelDataStream | null = null;
   let directPeerId: string | null = null;
@@ -1466,6 +1483,15 @@ export function createTunnelClient(
           }
         } catch { /* closed */ } finally {
           if (directStream === opened) { directStream = null; directPeerId = null; }
+          // The host drops what it held for this stream: nothing more comes for these
+          for (const entry of [...pendingHttp.values()]) if (entry.direct === opened) {
+            entry.cleanup();
+            entry.reject(fail('TUNNEL_DIRECT_CLOSED', 'The direct tunnel connection closed before the response.'));
+          }
+          for (const [wsId, entry] of openWs) if (entry.direct === opened) {
+            openWs.delete(wsId);
+            entry.handlers.onClose?.({ code: 1006, reason: 'Direct tunnel connection closed' });
+          }
         }
       })();
       return opened.readyState === 'open' || opened.readyState === 'connecting' ? opened : null;
@@ -1515,6 +1541,9 @@ export function createTunnelClient(
         : typeof body === 'string'
           ? encoder.encode(body)
           : new Uint8Array(0);
+    if (bodyBytes.byteLength > DEFAULT_MAX_REQUEST_BYTES) {
+      throw fail('TUNNEL_REQUEST_TOO_LARGE', `Request exceeds the ${DEFAULT_MAX_REQUEST_BYTES} byte tunnel limit.`);
+    }
 
     return new Promise<TunneledResponse>((resolve, reject) => {
       const merged = combineSignals(lifetime, reqSignal);
@@ -1528,13 +1557,15 @@ export function createTunnelClient(
         reject(merged.reason || fail('TUNNEL_ABORTED'));
       };
       const timer = setTimeout(() => {
+        // A restarted tunnel has a new endpoint key, which its next announcement names
+        if (pendingHttp.get(reqId)?.direct === null && !relayKey) selected = null;
         cleanup();
         reject(fail('TUNNEL_REQUEST_TIMEOUT', `Tunnel request timed out after ${timeoutMs}ms (${method} ${cleanPath})`));
       }, timeoutMs);
       merged.addEventListener('abort', onAbort, { once: true });
       if (merged.aborted) { onAbort(); return; }
 
-      pendingHttp.set(reqId, { resolve, reject, timer, cleanup, streamKey: null, parts: new Map(), rawParts: new Map(), bytes: 0, n: null, status: null, headers: null, error: null, transport: 'signals', startedAt: Date.now() });
+      pendingHttp.set(reqId, { resolve, reject, timer, cleanup, streamKey: null, parts: new Map(), rawParts: new Map(), bytes: 0, n: null, status: null, headers: null, error: null, transport: 'signals', direct: null, startedAt: Date.now() });
 
       const sendReq = async (): Promise<void> => {
         const directPeer = selected?.peer ?? peer;
@@ -1550,6 +1581,8 @@ export function createTunnelClient(
                 ? { kind: 'req', id: reqId, i: 0, n: total, method, path: cleanPath, headers: sentHeaders }
                 : { kind: 'req', id: reqId, i, n: total }, bodyBytes.subarray(start, end), merged);
             }
+            const entry = pendingHttp.get(reqId);
+            if (entry) entry.direct = direct;
             return;
           } catch (err) {
             if (merged.aborted) throw err;
@@ -1589,8 +1622,8 @@ export function createTunnelClient(
   const openWebSocket: TunnelClient['openWebSocket'] = (path, protocols = [], handlers = {}) => {
     const cleanPath = sanitizeTunnelPath(path);
     const wsId = `ws-${crypto.randomUUID().slice(0, 12)}`;
-    openWs.set(wsId, handlers);
-    let wsDirect: TunnelDataStream | null = null;
+    const entry: { readonly handlers: TunnelWebSocketHandlers; direct: TunnelDataStream | null } = { handlers, direct: null };
+    openWs.set(wsId, entry);
     let wsStarted = false;
 
     const sendFrame = async (payload: TunnelFrameHeader, rawBody: Uint8Array | null = null): Promise<void> => {
@@ -1598,15 +1631,15 @@ export function createTunnelClient(
         wsStarted = true;
         const directPeer = selected?.peer ?? peer;
         const candidate = directPeer ? await waitForDirectOpen(ensureDirectStream(directPeer), lifetime) : null;
-        if (candidate && candidate.readyState === 'open') wsDirect = candidate;
+        if (candidate && candidate.readyState === 'open') entry.direct = candidate;
       }
-      if (wsDirect) {
+      if (entry.direct) {
         try {
-          await sendDirectFrame(wsDirect, { kind: 'ws', tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody, lifetime);
+          await sendDirectFrame(entry.direct, { kind: 'ws', tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody, lifetime);
           return;
         } catch (err) {
           if (payload.t !== 'open') throw err;
-          wsDirect = null;
+          entry.direct = null;
         }
       }
       const recipient = await findRelay();
@@ -1634,6 +1667,11 @@ export function createTunnelClient(
       return outgoing;
     };
     void enqueue({ t: 'open', path: cleanPath, ...(protocols?.length ? { protocols } : {}) });
+    const ping = setInterval(() => {
+      if (openWs.get(wsId) !== entry || lifetime.aborted) clearInterval(ping);
+      else if (!entry.direct) void enqueue({ t: 'ping' });
+    }, RELAY_WS_PING_MS);
+    (ping as { unref?: () => void }).unref?.();
 
     return Object.freeze({
       id: wsId,
@@ -1648,20 +1686,20 @@ export function createTunnelClient(
     });
   };
 
-  const close = (): void => {
+  // Each pending request rejects by itself on this signal (`fetchTunneled`).
+  const teardown = (): void => {
     releaseMesh();
     stopDirectWatch?.();
+    const sockets = [...openWs.values()];
+    openWs.clear();
     try { directStream?.close(); } catch {}
     directStream = null;
     directPeerId = null;
-    for (const [reqId, entry] of pendingHttp) {
-      clearTimeout(entry.timer);
-      entry.reject(fail('TUNNEL_CLOSED'));
-      pendingHttp.delete(reqId);
-    }
-    openWs.clear();
-    if (!stop.signal.aborted) stop.abort(fail('TUNNEL_CLOSED'));
+    for (const { handlers } of sockets) handlers.onClose?.({ code: 1001, reason: 'Tunnel closed' });
   };
+  if (lifetime.aborted) teardown();
+  else lifetime.addEventListener('abort', teardown, { once: true });
+  const close = (): void => { if (!stop.signal.aborted) stop.abort(fail('TUNNEL_CLOSED')); };
 
   return Object.freeze({
     tunnelId: id,

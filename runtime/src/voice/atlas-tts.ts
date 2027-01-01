@@ -88,7 +88,7 @@ export class AtlasTTS implements StreamingTtsEngine {
       options.signal?.addEventListener("abort", onAbort, { once: true });
 
       const instanceStreams = new Map<number, ActiveStream>();
-      let instanceRef: AtlasTTS | null = null;
+      let instance: AtlasTTS | null = null;
 
       worker.onerror = (ev) => {
         const err = new Error(ev.message || "Fast voice worker crashed");
@@ -97,6 +97,8 @@ export class AtlasTTS implements StreamingTtsEngine {
         } else {
           for (const [, s] of instanceStreams) s.fail(err);
           instanceStreams.clear();
+          // A crashed worker answers nothing; later streams fail at once instead of timing out.
+          instance?.dispose();
         }
       };
 
@@ -111,7 +113,7 @@ export class AtlasTTS implements StreamingTtsEngine {
             cleanupInit();
             const engine = new AtlasTTS(worker, msg.sampleRate || 24000);
             engine.#streams = instanceStreams;
-            instanceRef = engine;
+            instance = engine;
             resolve(engine);
           } else if (msg.type === "error") {
             failInit(new Error(msg.message || "Fast voice initialization failed"));
@@ -129,7 +131,6 @@ export class AtlasTTS implements StreamingTtsEngine {
           instanceStreams.delete(msg.id);
           stream.fail(new Error(msg.message || "Fast voice synthesis failed"));
         }
-        void instanceRef;
       };
 
       worker.postMessage({

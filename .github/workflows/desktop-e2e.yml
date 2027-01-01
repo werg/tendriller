@@ -1,7 +1,7 @@
 name: Desktop e2e matrix
 
 # The Desktop's browser scenarios (scripts/test/browser/desktop-wm-e2e.test.ts, one variant per
-# DESKTOP_* flag, and desktop-canvas-layout.test.mjs), each in its own job on main: nightly and on
+# DESKTOP_* flag, and desktop-canvas-layout.test.ts), each in its own job on main: nightly and on
 # demand. A run per push took the runners a deploy was waiting for.
 #
 # A variant passes only on positive evidence (scripts/desktop-e2e-ci.ts): a TAP summary that says
@@ -39,11 +39,11 @@ jobs:
     env:
       OUT: test-results/desktop-e2e-${{ matrix.variant }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         id: node
         with:
           node-version: 24
@@ -52,7 +52,7 @@ jobs:
         id: artifacts
       - run: npm ci --ignore-scripts
         id: install
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -71,7 +71,7 @@ jobs:
         run: node scripts/desktop-e2e-ci.ts report --variant ${{ matrix.variant }} --out "$OUT"
       - name: Upload the result
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-e2e-result-${{ matrix.variant }}
           path: ${{ env.OUT }}/result.json
@@ -79,7 +79,7 @@ jobs:
           retention-days: 7
       - name: Upload logs, TAP and screenshots
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-e2e-${{ matrix.variant }}
           path: ${{ env.OUT }}
@@ -93,14 +93,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       # No result downloaded is no pass: the summary then lists every variant as missing
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           pattern: desktop-e2e-result-*

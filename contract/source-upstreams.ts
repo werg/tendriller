@@ -9,27 +9,32 @@
 //   on a private page encrypted like all its content. Builds read only these copies.
 // - Moving a pin asks the upstream's log itself, opened from its newest checkpoint and verified against
 //   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
+// - An older manifest names one template as an object, with a copy of all its files in the page. The first
+//   change to the page's upstreams puts it in the list (`adoptTemplate`).
 import type { Caught } from './index-types.d.mts';
 import { publicNames } from '@chronolog/peer-session';
 import {
   composeLayers,
+  copiedFields,
   changedRules,
   normalizeUpstreamAddress,
   parseManifest,
   planLayerUpdate,
   layersUnder,
+  sameBytes,
+  templateUpstream,
   upstreamLayers,
+  withheldUpstreamPath,
   INHERITABLE_FIELDS,
   UPSTREAM_LIMITS,
 } from './source-layers.ts';
+import { base64ToBytes, bytesToBase64 } from './codec.ts';
 import {
   readDirectoryText,
   PAGE_MANIFEST_FILE,
   PAGE_MANIFEST_FORMAT,
   SOURCE_BINDING,
   SOURCE_TOPIC,
-  base64ToBytes,
-  bytesToBase64,
   createSourceRepo,
   encodeGitTree,
   gitObjectSha,
@@ -40,6 +45,7 @@ import {
 import type { SourceRepo, SourceSession, SourceCommit } from './source-types.d.mts';
 import type {
   SourceFiles,
+  TemplateUpstream,
   UpstreamEntry,
   UpstreamManifest,
   ComposedLayer,
@@ -56,12 +62,13 @@ import type {
   AddUpstreamOptions,
   AddedUpstream,
   RemoveUpstreamOptions,
+  RemovedUpstream,
   UpdateUpstreamsOptions,
   StartOnUpstreamOptions,
 } from './source-upstreams-types.d.mts';
 
-export { composeLayers, hasConflictMarkers, mergeText, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.ts';
-export type { UpstreamContext, SourceFile, UpstreamEntry, ComposedLayer } from './source-upstreams-types.d.mts';
+export { composeLayers, hasConflictMarkers, mergeText, templateUpstream, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.ts';
+export type { UpstreamContext, SourceFile, UpstreamEntry, ComposedLayer, TemplateUpstream } from './source-upstreams-types.d.mts';
 
 type MutableUpdate = { -readonly [K in keyof UpstreamUpdate]: UpstreamUpdate[K] };
 type MergePlanFn = (files: SourceFiles, value: UpstreamManifest) => Promise<ReturnType<typeof planLayerUpdate>>;
@@ -524,9 +531,10 @@ async function relation(repo: SourceRepo, pin: string, next: string): Promise<'c
   return await repo.getCommit(pin) && await reaches(pin, next) ? 'older' : 'unrelated';
 }
 
-/** The version of an upstream to move to: its default branch's head, or `commit`. */
-async function upstreamVersion(repo: SourceRepo, commit?: string): Promise<{ sha: string; tree: string; raw: Uint8Array; message: string; at: number | null }> {
-  const found = await repo.getCommit(commit);
+/** The version of an upstream to move to: the head of its default branch or of `branch`, or `commit`. */
+async function upstreamVersion(repo: SourceRepo, commit?: string, branch?: string): Promise<{ sha: string; tree: string; raw: Uint8Array; message: string; at: number | null }> {
+  const found = await repo.getCommit(commit ?? (branch === undefined ? undefined : `refs/heads/${branch}`));
+  if (!found && !commit && branch !== undefined) throw failure('upstream_branch_missing', `The upstream has no branch ${branch}.`);
   if (!found) throw commit ? failure('upstream_commit_missing', `The upstream has no commit ${short(commit)}.`) : failure('upstream_empty', 'The upstream page has no source commits.');
   if (await repo.isPrivateLog()) throw failure('upstream_private', 'The upstream\'s source is not public.');
   checkCommit(found.raw, found.sha);
@@ -538,6 +546,10 @@ async function upstreamVersion(repo: SourceRepo, commit?: string): Promise<{ sha
 /** What the page calls an entry: a library by its name, a page's only base layer `base`, another by its log id. */
 const labelOf = (entry: UpstreamEntry, entries: readonly UpstreamEntry[]): string =>
   entry.as ?? (entries.filter(e => !e.as).length === 1 ? 'base' : short(entry.log));
+
+/** `base` where `name` is what an older manifest called its template. */
+const entryName = (name: string, template: { readonly template: TemplateUpstream } | null): string =>
+  template && name === template.template.name ? 'base' : name;
 
 function selectEntry(entries: readonly UpstreamEntry[], name: unknown): UpstreamEntry {
   const wanted = String(name).trim();
@@ -555,23 +567,116 @@ const view = (entry: UpstreamEntry, entries: readonly UpstreamEntry[]): Upstream
   pin: entry.pin,
   tree: entry.tree,
   ...(entry.as ? { as: entry.as } : {}),
+  ...(entry.branch !== undefined ? { branch: entry.branch } : {}),
   update: entry.update,
   ...(entry.inherit.length ? { inherit: entry.inherit } : {}),
   ...(entry.omit.length ? { omit: entry.omit } : {}),
 });
 
+interface PageState {
+  readonly head: string | null;
+  readonly own: SourceFiles;
+  readonly manifest: UpstreamManifest | null;
+  readonly entries: readonly UpstreamEntry[];
+  readonly template: TemplateUpstream | null;
+}
+
 /** The page's committed files and manifest at `ref` (default: its default branch); empty on a new page. */
 async function pageState(
   repo: SourceRepo,
   ref?: string,
-): Promise<{ head: string | null; own: SourceFiles; manifest: UpstreamManifest | null; entries: readonly UpstreamEntry[] }> {
+): Promise<PageState> {
   const commit = await repo.isInitialized() ? await repo.getCommit(ref) : null;
-  if (!commit) return { head: null, own: new Map(), manifest: null, entries: [] };
+  if (!commit) return { head: null, own: new Map(), manifest: null, entries: [], template: null };
   const { files: own } = await repo.readAllFiles(commit.sha);
   const raw = own.get(PAGE_MANIFEST_FILE);
   const manifest = raw ? parseManifest(raw.bytes) : null;
-  return { head: commit.sha, own, manifest, entries: upstreamLayers(manifest) };
+  return { head: commit.sha, own, manifest, entries: upstreamLayers(manifest), template: templateUpstream(manifest) };
 }
+
+/** Commits of the page looked through for one its template has too, and how many are asked for at once. */
+const MAX_SHARED_HISTORY = 20 * 256;
+const SHARED_HISTORY_PAGE = 256;
+
+/** The newest commit of the page's history at `head` that `theirs` has too, or the later one tendril.json records. */
+async function templateBase(repo: SourceRepo, theirs: SourceRepo, head: string, recorded: string | null): Promise<string | null> {
+  let shared: string | null = null;
+  let cursor: string | undefined;
+  for (let walked = 0; !shared && walked < MAX_SHARED_HISTORY;) {
+    const page = await repo.log({ ref: head, limit: SHARED_HISTORY_PAGE, ...(cursor ? { cursor } : {}) });
+    const shas = page.commits.map(commit => commit.sha);
+    const held = new Set(shas.length ? await theirs.has(shas) : []);
+    shared = shas.find(sha => held.has(sha)) ?? null;
+    walked += shas.length;
+    if (!page.cursor || !shas.length) break;
+    cursor = page.cursor;
+  }
+  if (!recorded || recorded === shared || !(await theirs.has([recorded])).length) return shared;
+  return shared && await relation(theirs, shared, recorded) !== 'available' ? shared : recorded;
+}
+
+/** `paths` as an entry's `omit`: whole folders the page holds nothing of, where the files are too many to list. */
+function omitted(paths: readonly string[], own: SourceFiles): string[] {
+  if (paths.length <= UPSTREAM_LIMITS.omit) return [...paths];
+  const folders = new Set([...own.keys()].flatMap(path => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+  return [...new Set(paths.map(path => {
+    const parts = path.split('/');
+    const at = parts.findIndex((_, i) => i < parts.length - 1 && !folders.has(parts.slice(0, i + 1).join('/')));
+    return at < 0 ? path : parts.slice(0, at + 1).join('/');
+  }))];
+}
+
+/**
+ * A page that holds a copy of a template's files, as one that lists it: the manifest with the template as its
+ * base layer at the version the copy was last made from, and the copies that needs. What the page says as the
+ * template did follows it; template files the page deleted are its `omit`. Nothing is stored here.
+ */
+async function adoptTemplate(
+  repo: SourceRepo,
+  { head, own, manifest, template }: PageState & { readonly head: string; readonly manifest: UpstreamManifest; readonly template: TemplateUpstream },
+  context: UpstreamContext,
+  address?: string,
+): Promise<{ readonly manifest: UpstreamManifest; readonly entries: readonly UpstreamEntry[]; readonly fetched: Map<string, FetchedPin> }> {
+  if (template.kind === 'home-bundle') {
+    throw failure('upstream_without_source', `This page follows the Home release (${template.url}), which holds built files and no source to merge. Make a copy of the current Home template with \`tendril template new home-next --from home\` and bring its changes into a checkout of this page.`);
+  }
+  const from = address ?? normalizeUpstreamAddress(template.url);
+  const withGit = (thrown: unknown): unknown => (thrown as Caught)?.code === 'upstream_private'
+    ? failure('upstream_private', `${from} is a private page, which a list of upstreams cannot hold. Merge it with Git where you have access to it: \`git pull upstream ${template.branch}\` in a checkout of this page (\`tendril source checkout\`).`, { cause: thrown })
+    : thrown;
+  let log: string | null;
+  try { log = await servedLog(from, context); } catch (error) { throw withGit(error); }
+  if (template.logId) checkIdentity(from, template.logId, log);
+  if (!log) throw failure('upstream_empty', `${from} has no page log yet.`);
+  let base: Awaited<ReturnType<typeof upstreamVersion>>;
+  let branch: string | undefined;
+  try {
+    const opened = await (context.openUpstream ?? openUpstream)({ from, log }, context);
+    try {
+      const sha = await templateBase(repo, opened.repo, head, template.baseCommitSha);
+      if (!sha) throw failure('upstream_base_unknown', `This page and ${from} share no commit, so what changed on either side is not known. Record the template's commit this page was made from as "baseCommitSha" in "upstream" of tendril.json, then update again.`, { from });
+      base = await upstreamVersion(opened.repo, sha);
+      const { defaultBranch } = await opened.repo.refs({ limit: 1 });
+      if (template.branch !== defaultBranch && await opened.repo.resolve(`refs/heads/${template.branch}`)) branch = template.branch;
+    } finally { await opened.close(); }
+  } catch (error) { throw withGit(error); }
+  const entry = { from, log, pin: base.sha, tree: base.tree, ...(branch ? { branch } : {}), ...(template.policy === 'auto' || template.policy === 'auto-ff' ? { update: 'auto' } : {}) };
+  const fetched = new Map<string, FetchedPin>();
+  await collectCopies(repo, upstreamLayers({ upstream: [entry] }), context, fetched, { raws: new Map([[base.sha, base.raw]]) });
+  const files = fetched.get(base.sha)?.files ?? await readUpstreamCopy(repo, upstreamLayers({ upstream: [entry] })[0]!);
+  const theirs = files.get(PAGE_MANIFEST_FILE);
+  const { same, inherit } = copiedFields(manifest, theirs ? parseManifest(theirs.bytes, `${from}tendril.json`) : {});
+  const omit = omitted([...files.keys()].filter(path => !own.has(path) && !withheldUpstreamPath(path)), own);
+  const next: UpstreamManifest = {
+    ...Object.fromEntries(Object.entries(manifest).filter(([field]) => field !== 'upstreamUrl' && !same.includes(field))),
+    upstream: [{ ...entry, ...(inherit.length ? { inherit } : {}), ...(omit.length ? { omit } : {}) }],
+  };
+  return { manifest: next, entries: upstreamLayers(next), fetched };
+}
+
+/** The state of a page whose manifest names a template, or null. */
+const followsTemplate = (state: PageState) =>
+  state.head && state.manifest && state.template ? { ...state, head: state.head, manifest: state.manifest, template: state.template } : null;
 
 const manifestBytes = (manifest: UpstreamManifest): Uint8Array => encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`);
 const patched = (files: SourceFiles, patch: Readonly<Record<string, Uint8Array | null>>): SourceFiles => {
@@ -605,11 +710,13 @@ export async function listUpstreams(
   { check = false, name, ref }: { readonly check?: boolean; readonly name?: string; readonly ref?: string } = {},
   context: UpstreamContext = {},
 ): Promise<UpstreamListing> {
-  const { head, own, manifest, entries } = await pageState(repo, ref);
-  const chosen = name === undefined ? entries : [selectEntry(entries, name)];
+  const state = await pageState(repo, ref), { head, own } = state, template = followsTemplate(state);
+  let { entries } = state;
   let composed: Composed | null = null;
   let problem: { code: string; message: string } | null = null;
-  if (entries.length) try { composed = await composeLayers(own, copyLoader(repo)); } catch (error) { problem = failureOf(error); }
+  if (template && check) try { ({ entries } = await adoptTemplate(repo, template, context)); } catch (error) { problem = failureOf(error); }
+  const chosen = name === undefined || problem ? entries : [selectEntry(entries, entryName(name, template))];
+  if (state.entries.length) try { composed = await composeLayers(own, copyLoader(repo)); } catch (error) { problem = failureOf(error); }
   const upstreams: UpstreamListed[] = [];
   for (const entry of chosen) {
     const layer = composed?.layers.find(l => l.pin === entry.pin && l.as === entry.as && l.log === entry.log);
@@ -629,7 +736,7 @@ export async function listUpstreams(
     }
     upstreams.push(item);
   }
-  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(manifest?.upstream && !Array.isArray(manifest.upstream) ? { template: 'This page tracks a template upstream.' } : {}) };
+  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(template ? { template: `This page holds a copy of ${template.template.url}. \`tendril source upstreams <slug> update\` (source_upstream_update) takes its newer version and lists it here.` } : {}) };
 }
 
 /** What a result says of a failed step. */
@@ -647,7 +754,7 @@ async function inspect(
   checkIdentity(from, entry.log, await servedLog(from, context));
   const opened = await (context.openUpstream ?? openUpstream)({ from, log: entry.log }, context);
   try {
-    const latest = await upstreamVersion(opened.repo, commit);
+    const latest = await upstreamVersion(opened.repo, commit, entry.branch);
     return { latest, status: await relation(opened.repo, entry.pin, latest.sha) };
   } finally { await opened.close(); }
 }
@@ -664,10 +771,11 @@ export async function addUpstream(
   context: UpstreamContext = {},
 ): Promise<AddedUpstream> {
   const from = normalizeUpstreamAddress(address);
-  const { head, own, manifest } = await pageState(repo, ref);
-  if (head && !manifest) throw failure('upstream_manifest_missing', 'This page\'s source has no tendril.json to list an upstream in.');
+  const state = await pageState(repo, ref), { head, own } = state, template = followsTemplate(state);
+  if (head && !state.manifest) throw failure('upstream_manifest_missing', 'This page\'s source has no tendril.json to list an upstream in.');
   if (!head && !create) throw failure('source_uninitialized', 'This page has no source yet.');
-  if (manifest?.upstream && !Array.isArray(manifest.upstream)) throw failure('upstream_template_tracked', 'This page tracks a template upstream ("upstream" is an object in tendril.json). Remove that field first.');
+  const adopted = template ? await adoptTemplate(repo, template, context) : null;
+  const manifest = adopted?.manifest ?? state.manifest;
   const log = await servedLog(from, context);
   if (!log) throw failure('upstream_empty', `${from} has no page log yet.`);
   if (expectedLog !== undefined) checkIdentity(from, expectedLog, log);
@@ -685,9 +793,9 @@ export async function addUpstream(
     ...(starting.title ? { title: String(starting.title).slice(0, 100) } : {}),
     ...(starting.configuration ? { configuration: starting.configuration } : {}),
   };
-  const next: UpstreamManifest & { upstream: unknown[] } = { ...base, upstream: [...((manifest?.upstream as unknown[]) ?? []), entry] };
+  const next: UpstreamManifest & { upstream: unknown[] } = { ...base, upstream: [...(Array.isArray(manifest?.upstream) ? manifest.upstream as unknown[] : []), entry] };
   const listed = upstreamLayers(next).at(-1)!;
-  const fetched = new Map<string, FetchedPin>();
+  const fetched = new Map<string, FetchedPin>(adopted?.fetched);
   await collectCopies(repo, [listed], context, fetched, { raws: new Map([[version.sha, version.raw]]) });
   const load = copyLoader(repo, fetched);
   const build = (value: UpstreamManifest): Promise<Composed> =>
@@ -722,11 +830,17 @@ const pageSlug = (name: string | undefined): string =>
 export async function removeUpstream(
   repo: SourceRepo,
   { name, ref, operationId, author }: RemoveUpstreamOptions = {} as RemoveUpstreamOptions,
-) {
-  const { head, own, manifest, entries } = await pageState(repo, ref);
-  const entry = selectEntry(entries, name);
-  const committed = await repo.commit({ patch: { [PAGE_MANIFEST_FILE]: manifestBytes(withEntry(manifest!, entry, null)) }, message: `Stop building on ${entry.from}${entry.as ? ` (${entry.as})` : ''}`, expectedOldSha: head,
+): Promise<RemovedUpstream> {
+  const state = await pageState(repo, ref), { head, own, manifest, entries } = state, template = followsTemplate(state)?.template;
+  const commit = (next: UpstreamManifest, message: string) => repo.commit({ patch: { [PAGE_MANIFEST_FILE]: manifestBytes(next) }, message, expectedOldSha: head,
     ...branchRef(ref), ...(operationId ? { operationId } : {}), ...(author ? { author } : {}) });
+  if (template) {
+    if (![template.name, template.url, 'base'].includes(String(name).trim())) throw failure('upstream_not_found', `This page tracks no upstream ${JSON.stringify(name)}. It has: base (${template.url}).`);
+    const { upstream: _upstream, upstreamUrl: _url, ...next } = manifest!;
+    return { ...outcome(await commit(next, `Stop following ${template.url}`)), removed: { name: 'base', from: template.url } };
+  }
+  const entry = selectEntry(entries, name);
+  const committed = await commit(withEntry(manifest!, entry, null), `Stop building on ${entry.from}${entry.as ? ` (${entry.as})` : ''}`);
   const mount = entry.as ? `upstreams/${entry.as}/` : null;
   return { ...outcome(committed), removed: view(entry, entries), ...(mount ? { left: [...own.keys()].filter(path => path.startsWith(mount)) } : {}) };
 }
@@ -743,6 +857,8 @@ export async function removeUpstream(
  *
  * `commit` picks a version and `from` records a new address of the same log; both need `name`. A pin
  * whose copy the page lacks is fetched again, whatever else happens. `check` changes nothing.
+ *
+ * A page whose older manifest names a template lists it with the first newer version it takes (`adopted`).
  */
 export function updateUpstreams(repo: SourceRepo, options: UpdateUpstreamsOptions & { readonly check: true }, context?: UpstreamContext): Promise<UpstreamListing>;
 export function updateUpstreams(repo: SourceRepo, options?: UpdateUpstreamsOptions & { readonly check?: false }, context?: UpstreamContext): Promise<UpstreamUpdates>;
@@ -754,10 +870,14 @@ export async function updateUpstreams(
 ): Promise<UpstreamListing | UpstreamUpdates> {
   if (check) return listUpstreams(repo, { check: true, name, ref }, context);
   if ((commit !== undefined || from !== undefined) && name === undefined) throw failure('upstream_name_required', 'Name the upstream to move.');
-  let { head, own, manifest, entries } = await pageState(repo, ref);
-  const chosen = name === undefined ? entries : [selectEntry(entries, name)];
-  const single = name !== undefined;
+  const state = await pageState(repo, ref), template = followsTemplate(state);
   const address = from === undefined ? undefined : normalizeUpstreamAddress(from);
+  const adopted = template ? await adoptTemplate(repo, template, context, address) : null;
+  const entries = adopted?.entries ?? state.entries;
+  let { head, own } = state;
+  let manifest = adopted?.manifest ?? state.manifest;
+  const chosen = name === undefined ? entries : [selectEntry(entries, entryName(name, template))];
+  const single = name !== undefined;
   const labels = new Map(entries.map(entry => [entry, labelOf(entry, entries)]));
   const fetched = new Map<string, FetchedPin>();
   const results: MutableUpdate[] = [];
@@ -767,7 +887,7 @@ export async function updateUpstreams(
 
   // Pins the page has no copy of (a hand-edited tendril.json) come first: everything below reads them
   const repaired = new Map<string, FetchedPin>();
-  await collectCopies(repo, entries, context, repaired);
+  if (!adopted) await collectCopies(repo, entries, context, repaired);
   for (const copy of repaired.values()) await storeCopy(repo, copy);
 
   for (const entry of chosen) {
@@ -791,12 +911,19 @@ export async function updateUpstreams(
       // A page with entries has the manifest that lists them
       const listing = manifest!;
       const nextManifest = withEntry(listing, entry, change);
-      const pending = new Map(fetched);
+      const pending = new Map([...adopted?.fetched ?? [], ...fetched]);
       await collectCopies(repo, upstreamLayers(nextManifest).filter(e => e.log === entry.log && e.as === entry.as), context, pending, { raws: new Map([[latest.sha, latest.raw]]) });
       const load = copyLoader(repo, pending);
       const merge: MergePlanFn = async (files, value) => {
         const [before, after] = [await layersUnder(value, load), await layersUnder(withEntry(value, entry, change), load)];
         const plan = planLayerUpdate({ own: files, before: before.files, after: after.files, labels: { baseLabel: `${label} ${short(entry.pin)}`, theirsLabel: `${label} ${short(latest.sha)}` } });
+        // A template's copy holds every file of it: those the page did not change are the upstream's from here on
+        if (adopted) for (const [path, file] of files) {
+          const theirs = after.files.get(path);
+          if (path === PAGE_MANIFEST_FILE || Object.hasOwn(plan.patch, path) || !theirs || theirs.mode !== file.mode || !sameBytes(theirs.bytes, file.bytes)) continue;
+          plan.patch[path] = null;
+          plan.dropped.push(path);
+        }
         return { ...plan, patch: { ...plan.patch, [PAGE_MANIFEST_FILE]: manifestBytes(withEntry(value, entry, change)) } };
       };
       const plan = await merge(own, listing);
@@ -847,7 +974,7 @@ export async function updateUpstreams(
     result.next = `Resolve the listed files on branch ${branch} (content conflicts carry Git markers; for a deleted or binary file the page's own stands), commit there, then push that commit to the page's branch. Nothing was published.`;
   }
   return { commitSha: head, ...(committed ? { outcome: committed.outcome ?? null, ...(committed.conflictRef ? { conflictRef: committed.conflictRef } : {}) } : { outcome: 'unchanged' }),
-    ...(repaired.size ? { fetched: [...repaired.keys()] } : {}), upstreams: results };
+    ...(repaired.size ? { fetched: [...repaired.keys()] } : {}), ...(adopted && notes.length ? { adopted: true as const } : {}), upstreams: results };
 }
 
 /**

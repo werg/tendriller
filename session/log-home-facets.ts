@@ -129,7 +129,7 @@ export interface StoredHomeFacetsState {
   grants: Record<string, StoredFacetGrant>;
   delegations: Record<string, StoredDelegation>;
   deviceKeys: Record<string, StoredDeviceFacetKey>;
-  recoveryKeyrings?: string[];
+  recoveryKeyrings: string[];
 }
 
 export interface HomeFacetsOptions {
@@ -206,6 +206,7 @@ function readFacetsState(raw: unknown): StoredHomeFacetsState {
     grants: s?.grants ?? {},
     delegations: s?.delegations ?? {},
     deviceKeys: s?.deviceKeys ?? {},
+    recoveryKeyrings: s?.recoveryKeyrings ?? [],
   };
 }
 
@@ -430,7 +431,7 @@ export function homeFacetsExtensions(
       boxes,
     });
     const sortedRecovery = [...new Set(recoveryKeyrings)].sort();
-    const prevRecovery = [...(state.recoveryKeyrings ?? [])].sort();
+    const prevRecovery = [...state.recoveryKeyrings].sort();
     if (JSON.stringify(sortedRecovery) !== JSON.stringify(prevRecovery)) {
       await writeTopic(app, 'access/facets', 'set_recovery_keyrings', { keyrings: sortedRecovery });
     }

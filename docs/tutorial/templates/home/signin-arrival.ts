@@ -1,48 +1,7 @@
 import { answerHomeSignIn, type HomeSignInRequest } from '@tendriller/core/home-signin';
-import type { AdmissionState } from '@tendriller/core/log-admission';
 import { adoptDesign, badge, el, icon } from '@tendriller/kit/ui/design';
-import { observeAdmission, waitingApprovalWords } from '@tendriller/kit/connection';
-import { openHome, type HomeFacetsStatus, type HomeSession, type OpenHome } from './home-session.ts';
-
-function errorMessageOf(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const msg = (error as { message?: unknown }).message;
-  return typeof msg === 'string' ? msg : undefined;
-}
-
-/** Home's admission on this device once it is known. */
-function admission(session: HomeSession): Promise<AdmissionState> {
-  return new Promise((resolve, reject) => {
-    let stop: (() => void) | undefined;
-    stop = observeAdmission(session, state => {
-      if (!state?.phase) return;
-      queueMicrotask(() => stop?.());
-      resolve(state);
-    }, reject);
-  });
-}
-
-/** Ensure Home is unlocked on this device before presenting the Facet Picker. */
-async function holdHome(
-  session: HomeSession,
-  configuration: OpenHome['configuration'],
-  status: HTMLElement,
-): Promise<void> {
-  let state = await admission(session);
-  if (state.phase === 'waiting-approval') {
-    const { title, detail } = waitingApprovalWords(state.approval);
-    throw Error(`${title}. ${detail}`);
-  }
-  if (state.phase === 'admitted' && !state.waitingForKeys) return;
-  status.textContent = 'Opening your Home on this device…';
-  const { openHomeRecoveryDialog } = await import('@tendriller/kit/helpers/home-recovery');
-  const opened = await openHomeRecoveryDialog({ mode: 'inbox', configuration, session, logId: state.logId });
-  if (opened === false) throw Error('Open your Home on this device to continue.');
-  state = (await session.extensions?.call('admission.state', [])) as AdmissionState;
-  if (state.waitingForKeys) throw Error('Home is still opening on this device. Try again in a moment.');
-  // The picker says what this device holds: not before the code has also confirmed it
-  await session.extensions?.call('homeRecovery.settled', []);
-}
+import { errorMessageOf, holdHome } from './hold-home.ts';
+import { openHome, type HomeFacetsStatus } from './home-session.ts';
 
 function formatCapsSummary(caps: object | null | undefined): string {
   if (!caps || typeof caps !== 'object') return 'Read';
@@ -85,6 +44,8 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
       if (!session.extensions) throw Error('Home could not open on this device.');
       return session.extensions.call(name, args);
     };
+    // The picker says what this device holds: not before the code has also confirmed it
+    await call('homeRecovery.settled');
 
     status.textContent = `Waiting for sign-in challenge from ${request.origin}…`;
     await answerHomeSignIn(window, request, async ({ challenge, preferredFacetKind, displayLabel, origin }) => {
@@ -179,7 +140,7 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                 onclick: () => {
                   if (!ready) return;
                   selectedFacetId = facet.facetId;
-                  void renderPicker();
+                  void renderPicker().catch(rejectAssertion);
                 },
               },
               el(
@@ -222,8 +183,9 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                   resolveAssertion(assertion);
                 } catch (err) {
                   busy = false;
+                  // The picker writes its own question to the status line: say what went wrong after it
+                  await renderPicker().catch(rejectAssertion);
                   status.textContent = errorMessageOf(err) || 'Could not sign in with that facet.';
-                  await renderPicker();
                 }
               },
             },

@@ -1,6 +1,6 @@
 # Connect Tendriller to Google Antigravity
 
-Google Antigravity runs across four surfaces — **Antigravity CLI (`agy`)**, **Antigravity App (2.0)**, **Antigravity IDE / IDE Extensions (ACP)**, and the **Antigravity Python SDK**. This guide documents what each surface supports for Tendriller, how to install the **native Antigravity plugin**, how to connect both **local Chronolog workspaces** and **account-linked `/mcp`** (including the Antigravity App side-panel MCP App), how to wake conversations reliably with `consumers/antigravity-bridge.mjs`, and the real platform boundaries that remain.
+Google Antigravity runs across four surfaces — **Antigravity CLI (`agy`)**, **Antigravity App (2.0)**, **Antigravity IDE / IDE Extensions (ACP)**, and the **Antigravity Python SDK**. This guide documents what each surface supports for Tendriller, how to install the **native Antigravity plugin**, how to connect both **local Chronolog workspaces** and **account-linked `/mcp`** (including the Antigravity App side-panel MCP App), how to wake conversations reliably with `consumers/antigravity-bridge.ts`, and the real platform boundaries that remain.
 
 Start from the exact service origin requested by the user (e.g. `https://tendriller.dev` or staging). For building an app from scratch, follow [Build an app](BUILD_AN_APP.md) and [State models](STATE_MODELS.md); for multi-page conversation wake qualification, read [Same-conversation delivery](CONVERSATION_DELIVERY.md).
 
@@ -31,7 +31,7 @@ End users do **not** need to edit config files, create OAuth apps, or configure 
    tendril listen <slug>
    ```
    Reply in-thread with `tendril chat send --in-reply-to <replyTo> "…"` and re-arm `tendril listen <slug>` (or use MCP `wait_for_messages`) after every reply and every `timeout`.
-2. **Build a new app (prompt-only, zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the `tendril` binary from the service ([CLI install](tools/CLI.md#install)), publishes the signed browser UI, and — when live page wake is requested — uses `tendril listen <slug>` (or `consumers/antigravity-bridge.mjs` with `$ANTIGRAVITY_CONVERSATION_ID`).
+2. **Build a new app (prompt-only, zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the `tendril` binary from the service ([CLI install](tools/CLI.md#install)), publishes the signed browser UI, and — when live page wake is requested — uses `tendril listen <slug>` (or `consumers/antigravity-bridge.ts` with `$ANTIGRAVITY_CONVERSATION_ID`).
 3. **One-click MCP & Side-Panel Inbox (after operator CIMD/Marketplace setup):** Install the **Tendriller** plugin from the Antigravity Marketplace (or run `agy mcp add tendriller https://tendriller.dev/mcp`) and click **Authenticate**. On Antigravity App (`v2.34.0+`), `open_tendriller_inbox` immediately docks the interactive **Tendriller Inbox** in the side panel (`aux_pane`) and left sidebar (`global`) with zero extra setup.
 
 ## 2. One-time operator setup (enables zero-setup for all Antigravity users)
@@ -57,7 +57,7 @@ tendril agent run
 Antigravity CLI (`auto` / `proceed-in-sandbox`) and Antigravity App (**Default** / **Auto** presets) isolate shell commands inside OS-level sandboxes with **no outbound network access by default**. Run the built-in read-only doctor inside your workspace:
 
 ```sh
-node consumers/antigravity-bridge.mjs --doctor --workspace /absolute/workspace
+node consumers/antigravity-bridge.ts --doctor --workspace /absolute/workspace
 ```
 
 `--doctor` checks `tendriller.json`, `.tendriller/agent/attach.json`, `agentapi`, `agy --version`, conversation `workspaceUris` binding, `ConversationService/GetConversation` live `runState`, and outbound `/api/readiness` reachability. When the terminal sandbox blocks outbound network access, `--doctor` prints the exact scoped snippet to add to `~/.gemini/antigravity-cli/settings.json` (or Project Settings):
@@ -67,7 +67,7 @@ node consumers/antigravity-bridge.mjs --doctor --workspace /absolute/workspace
   "permissions": {
     "allow": [
       "command(tendril)",
-      "command(node consumers/antigravity-bridge.mjs)",
+      "command(node consumers/antigravity-bridge.ts)",
       "read_url(tendriller.dev)"
     ]
   }
@@ -85,12 +85,12 @@ Antigravity natively speaks Streamable HTTP MCP (`/mcp`) and OAuth 2.1 with PKCE
 
 ## 4. Waking an Antigravity conversation from Tendriller pages
 
-A connected `tendril agent run` process or `tendril watch --events` stream does not wake an Antigravity conversation on its own. Run `consumers/antigravity-bridge.mjs` in the mode matching your surface:
+A connected `tendril agent run` process or `tendril watch --events` stream does not wake an Antigravity conversation on its own. Run `consumers/antigravity-bridge.ts` in the mode matching your surface:
 
 ### Route A: Continuous same-conversation bridge (`--mode agentapi` — recommended)
 
 ```sh
-node consumers/antigravity-bridge.mjs \
+node consumers/antigravity-bridge.ts \
   --workspace /absolute/workspace \
   --conversation-cwd /absolute/antigravity-project-root \
   --pages tracker,notes \
@@ -110,14 +110,14 @@ Key protections built into `--mode agentapi`:
 
 ### Route B: Persistent Antigravity App Sidecar (`sidecar.json` — optional power-user route)
 
-On **Antigravity App (2.0)**, users who want restart-surviving same-conversation delivery can optionally define a local sidecar at `~/.gemini/config/sidecars/tendriller-bridge/sidecar.json` (`restart_policy: "always"`) pointing at `consumers/antigravity-bridge.mjs --mode agentapi` and enable it in the Automations / Sidecars dashboard with their `projectId`. *(The Marketplace plugin intentionally omits a bundled sidecar so installing it requires zero permission-review friction.)*
+On **Antigravity App (2.0)**, users who want restart-surviving same-conversation delivery can optionally define a local sidecar at `~/.gemini/config/sidecars/tendriller-bridge/sidecar.json` (`restart_policy: "always"`) pointing at `consumers/antigravity-bridge.ts --mode agentapi` and enable it in the Automations / Sidecars dashboard with their `projectId`. *(The Marketplace plugin intentionally omits a bundled sidecar so installing it requires zero permission-review friction.)*
 
 ### Route C: Unattended headless streaming (`--mode headless-stream`)
 
 For dedicated Linux/macOS servers or CI where no interactive `agy` UI is kept open:
 
 ```sh
-node consumers/antigravity-bridge.mjs \
+node consumers/antigravity-bridge.ts \
   --workspace /absolute/workspace \
   --pages tracker,notes \
   --topics chat \
@@ -133,7 +133,7 @@ node consumers/antigravity-bridge.mjs \
 ### Route D: Reactive one-shot waiter (`tendril listen` / `--mode wait`) and isolated threads (`--mode new-conversation`)
 
 - **`tendril listen <slug>`** (or `tendril hub wait` / `tendril session wait`): Run as a non-daemon background task (`IsDaemon: false`). Waits push-based for incoming messages or meaningful updates and exits `0` on arrival; reply in-thread and re-arm immediately after every reply and every `timeout`.
-- **`consumers/antigravity-bridge.mjs --mode wait --timeout 0`**: Multi-page fallback when `agentapi` is unavailable — run as a non-daemon background task (`IsDaemon: false`), exits `0` with one `antigravity_wake_notice` JSON object when an unanswered request or broadcast arrives, and must be re-armed after each batch.
+- **`consumers/antigravity-bridge.ts --mode wait --timeout 0`**: Multi-page fallback when `agentapi` is unavailable — run as a non-daemon background task (`IsDaemon: false`), exits `0` with one `antigravity_wake_notice` JSON object when an unanswered request or broadcast arrives, and must be re-armed after each batch.
 - **`--mode new-conversation`**: Dispatches each unhandled request into a fresh isolated Antigravity conversation via `agentapi new-conversation` (`--model`, `--profile`).
 
 ## 5. Remaining Antigravity platform boundaries
@@ -145,7 +145,7 @@ These boundaries belong to Google Antigravity itself (verified on Antigravity CL
 | **Ephemeral CLI Language Server** | `$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_CSRF_TOKEN` end when `agy` closes. | Bridge auto-releases its checkpoint lock (`ANTIGRAVITY_LS_GONE`), `SessionStart` hook prompts rebind on resume, Antigravity App Sidecars survive restarts, and `--mode headless-stream` runs unattended on servers. |
 | **No `SendMessage` RPC on `ConversationService`** | `ConversationService` has `GetConversation`/`CreateConversation`, not `SendMessage`. | Uses `agentapi send-message` for delivery and `ConversationService/GetConversation` for live `runState` & `RUN_STATE_CANCELLING` deferral. |
 | **No atomic `expectedTurnId` CAS** | `agentapi send-message` has no server-side turn-ID precondition (unlike Codex `turn/steer`). | Durable per-page `delivered` checkpoint + `agentFeed` `inReplyTo` deduplication + `RUN_STATE_CANCELLING` check + `Stop` hook turn-boundary check. |
-| **Turn-scoped synchronous hooks** | `hooks.json` cannot wake an idle conversation on its own. | `SessionStart` + `Stop` hooks complement `antigravity-bridge.mjs` rather than replacing it. |
+| **Turn-scoped synchronous hooks** | `hooks.json` cannot wake an idle conversation on its own. | `SessionStart` + `Stop` hooks complement `antigravity-bridge.ts` rather than replacing it. |
 | **MCP Apps UI is Antigravity App-only** | `ui://` iframes render only in Antigravity App `v2.34.0+`. | `open_tendriller_inbox` returns full plain-text + `structuredContent` on CLI/IDE, while full multi-device UI & sensors live on the native Tendriller page. |
 
 ## Related guides

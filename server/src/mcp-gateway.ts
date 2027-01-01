@@ -25,7 +25,7 @@ import { clientLabel } from './accounts/oauth-open-clients';
 import { base64url } from './accounts/oauth-support';
 import { accountNav, renderShell, servicePage } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
-import { escapeHtml } from './inject';
+import { escapeHtml } from './escape';
 import {
   mcpConnectExternalProvider,
   mcpInvokeExternalConnection,
@@ -363,6 +363,31 @@ interface PageMcpError {
   [key: string]: unknown;
 }
 
+type OAuthConfig = NonNullable<Awaited<ReturnType<typeof mcpOAuth>>>;
+
+const bearerChallenge = (config: OAuthConfig): Response => json({ error: 'invalid_token' }, 401, {
+  'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
+});
+
+/** Who a request's access token speaks for, admitted under its grant's rate; null without one that stands. */
+async function bearerPrincipal(env: Env, config: OAuthConfig, authorization: string | null): Promise<McpPrincipal | null> {
+  const token = /^Bearer ([A-Za-z0-9_.-]{1,16384})$/i.exec(authorization ?? '')?.[1];
+  if (!token) return null;
+  await ensureOAuthSchema(env);
+  const access = await inspectAccessToken(env, config, token);
+  if (!access) return null;
+  await admitMcpGrant(env, access.sid);
+  return {
+    account: access.sub,
+    grant: access.sid,
+    client: access.client_id,
+    scopes: access.scope.split(' ').filter(Boolean),
+    expires: access.exp * 1000,
+    wrapPublicKey: access.wrap_public_key,
+    wrapPrivateKey: access.wrap_private_key,
+  };
+}
+
 interface PageMcpResponse {
   error?: PageMcpError;
   value?: unknown;
@@ -407,7 +432,6 @@ async function commandPage(env: Env, principal: McpPrincipal, page: unknown): Pr
 
 // ── wait_for_messages as an MCP task / live long-poll (mcp-wait.ts) ──
 
-/** The tasks extension in the server's capabilities, when this host can sign wait tasks. */
 /** The capabilities both `initialize` and `server/discover` state: tools, resources, and the optional extensions. */
 function serverCapabilities(env: Env, extensible: boolean) {
   const events = eventsAvailable(env);
@@ -694,9 +718,7 @@ export async function routeMcp(req: Request, env: Env, url: URL, ctx?: CacheCont
   if (req.headers.has('Origin') && req.headers.get('Origin') !== config.issuer) throw new HttpError(403, 'invalid_origin');
   await admitMcpAddress(env, req);
   const authorization = req.headers.get('Authorization');
-  const challenge = () => json({ error: 'invalid_token' }, 401, {
-    'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
-  });
+  const challenge = () => bearerChallenge(config);
   if (req.method !== 'POST') return authorization || req.method === 'GET'
     ? json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' }) : challenge();
   if (req.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
@@ -714,21 +736,8 @@ export async function routeMcp(req: Request, env: Env, url: URL, ctx?: CacheCont
 
   let principal: McpPrincipal | null = null;
   if (authorization !== null) {
-    const token = /^Bearer ([A-Za-z0-9_.-]{1,16384})$/i.exec(authorization)?.[1];
-    if (!token) return challenge();
-    await ensureOAuthSchema(env);
-    const access = await inspectAccessToken(env, config, token);
-    if (!access) return challenge();
-    await admitMcpGrant(env, access.sid);
-    principal = {
-      account: access.sub,
-      grant: access.sid,
-      client: access.client_id,
-      scopes: access.scope.split(' ').filter(Boolean),
-      expires: access.exp * 1000,
-      wrapPublicKey: access.wrap_public_key,
-      wrapPrivateKey: access.wrap_private_key,
-    };
+    principal = await bearerPrincipal(env, config, authorization);
+    if (!principal) return challenge();
   }
 
   if (message.id === undefined && message.method === 'notifications/initialized') return new Response(null, { status: 202 });
@@ -1120,30 +1129,8 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL, ctx?
   if (!match) throw new HttpError(404, 'not_found');
   await admitMcpAddress(env, req);
 
-  const authorization = req.headers.get('Authorization');
-  const token = authorization ? /^Bearer ([A-Za-z0-9_.-]{1,16384})$/i.exec(authorization)?.[1] : null;
-  if (!token) {
-    return json({ error: 'invalid_token' }, 401, {
-      'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
-    });
-  }
-  await ensureOAuthSchema(env);
-  const access = await inspectAccessToken(env, config, token);
-  if (!access) {
-    return json({ error: 'invalid_token' }, 401, {
-      'WWW-Authenticate': `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource/mcp"`,
-    });
-  }
-  await admitMcpGrant(env, access.sid);
-  const principal: McpPrincipal = {
-    account: access.sub,
-    grant: access.sid,
-    client: access.client_id,
-    scopes: access.scope.split(' ').filter(Boolean),
-    expires: access.exp * 1000,
-    wrapPublicKey: access.wrap_public_key,
-    wrapPrivateKey: access.wrap_private_key,
-  };
+  const principal = await bearerPrincipal(env, config, req.headers.get('Authorization'));
+  if (!principal) return bearerChallenge(config);
   const applicationId = match[1];
   if (!applicationId) throw new HttpError(404, 'not_found');
   const action = match[2];

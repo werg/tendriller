@@ -8,8 +8,8 @@ import ipaddr from "ipaddr.js";
 import { servicePage } from "../accounts/ui";
 import { createBroadcast, fleetVersionSummary, listAllBroadcastsForAdmin, publicBroadcastKeys, revokeBroadcast } from "../broadcasts";
 import { BROADCAST_AUDIENCES, BROADCAST_KINDS, BROADCAST_SEVERITIES } from "../../../contract/broadcasts.ts";
+import { escapeHtml as escape } from "../escape";
 
-const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const page = (body: string, status = 200) => servicePage("Review", body, "", status);
 const form = async (req: Request) => new URLSearchParams(new TextDecoder().decode(await readBody(req, 8192)));
 

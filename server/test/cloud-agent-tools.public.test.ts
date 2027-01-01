@@ -58,7 +58,7 @@ async function agentOnPage() {
   const signingSeedHex = hex(signingSeed), wrapSeedHex = hex(wrapSeed);
   const ctx: CloudAgentToolContext = {
     env, agentId: crypto.randomUUID(), accountId: null, handle: 'pilot', bio: '', publicKey: createLogIdentity({ signingSeed, wrapSeed }).publicKeyHex,
-    signingSeedHex, wrapSeedHex, watchdogMs: 2_000, activePageId: page.id, room: 'main',
+    signingSeedHex, wrapSeedHex, watchdogMs: 2_000, activePageId: page.id, room: 'main', forVisitor: false,
     attachments: [{ pageId: page.id, pageName: 'Page', capabilities: { read: true, write: true, os: true, source: true, desktop: true, publish: false, createPages: false } }],
   };
   const tools = createTendrillerExtension(ctx).tools ?? [];

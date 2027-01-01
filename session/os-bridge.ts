@@ -102,7 +102,7 @@ let kernelCasPromise: Promise<typeof import('@chronolog/peer-session/kernel')> |
 async function ensureKernelCasAdapter(session: OsSession | null | undefined): Promise<void> {
   if (!session?.cas) return;
   try {
-    kernelCasPromise ??= import('@chronolog/peer-session/kernel');
+    kernelCasPromise ??= import('@chronolog/peer-session/kernel').catch(error => { kernelCasPromise = null; throw error; });
     const { putBlobDag, readBlobDag, contentListNodes } = await kernelCasPromise;
     registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
   } catch {}
@@ -155,7 +155,7 @@ export function buildSelfContainedPreviewHtml(
   const safeJs = js.replaceAll('</script>', '<\\/script>');
   return html.replace(
     /<script\s+type="module"\s+src="\.\/page\.mjs"\s*><\/script>/u,
-    `<script type="module">\n${safeJs}\n</script>`,
+    () => `<script type="module">\n${safeJs}\n</script>`, // A function: `$&` or `$$` in the code is code
   );
 }
 

@@ -2,6 +2,7 @@
 // MCP server (`tendril mcp`) and the CLI (`tendril source`) dispatch through this table to a
 // `createSourceRepo(session)` repository (`@tendriller/core/source`); each surface adds only its
 // page selector (`applicationId` or `page`).
+import { bytesToBase64 } from './codec.ts';
 import { validateSchema } from './index.ts';
 import type { GitIdentity } from '@chronolog/peer-session';
 import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
@@ -60,7 +61,7 @@ const upstreams = () => import('./source-upstreams.ts');
 /** Text as UTF-8, other bytes as base64. */
 const contentOf = (bytes: Uint8Array) => {
   try { return { encoding: 'utf-8', content: decoder.decode(bytes) }; }
-  catch { return { encoding: 'base64', content: base64(bytes) }; }
+  catch { return { encoding: 'base64', content: bytesToBase64(bytes) }; }
 };
 
 const commitView = (c: SourceCommit) => ({
@@ -396,10 +397,4 @@ export async function checkReducerModule({
   } finally { if (own !== sandbox) own.dispose?.(); }
   if (res.ok || res.code === 'vm:missing_method:describe') return { ok: true };
   return { ok: false, code: res.code ?? 'vm:module_load_error', error: res.detail ? `${res.code}: ${res.detail}` : (res.code ?? 'vm:module_load_error') };
-}
-
-function base64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
 }

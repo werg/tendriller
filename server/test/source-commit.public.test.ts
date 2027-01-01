@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { LogSession, admitPrincipal, connectLogService, createLog, createLogIdentity, createPseudonym, generateEpochKey, groupEpoch, sealGroupLockbox } from '@chronolog/peer-session/log-service';
 import { createAuthorityEntry } from '@chronolog/peer-session';
-import { bytesToBase64, gitObjectSha } from '../../contract/source.ts';
+import { bytesToBase64 } from '../../contract/codec.ts';
+import { gitObjectSha } from '../../contract/source.ts';
 import { create, req, type Handle } from './helpers';
 
 const source = { hash: 'a'.repeat(64), reduce: (state: unknown) => ({ state: state ?? {} }) };

@@ -20,6 +20,7 @@ import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import type { AttachedSession } from './agent.ts';
 import type { Flags } from './args.ts';
+import { durationMs } from './args.ts';
 import { listenToPage, listeningHost, quoted, stayWait } from './page-listening.ts';
 import type { Heard, HeardEvent, ListenPage } from './page-listening.ts';
 import { defaultIsPidAlive } from './session-leases.ts';
@@ -116,8 +117,7 @@ const change = (workspace: Workspace, pageId: string, id: string, next: (record:
 /** `--for`: how long nobody may write, as `90m`, `8h` or `2d`; `always` for no limit. */
 export function quietLimit(value: string): number | null {
   if (value === 'always') return null;
-  const match = /^(\d{1,4})(m|h|d)$/u.exec(value);
-  const ms = match ? Number(match[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as 'm' | 'h' | 'd'] : 0;
+  const ms = durationMs(value) ?? 0;
   if (ms < 60_000 || ms > 7 * 86_400_000) throw fail('invalid_arguments', '--for takes how long nobody may write before you stop: 1m to 7d (90m, 8h, 2d), or always');
   return ms;
 }

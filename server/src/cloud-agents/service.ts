@@ -3,8 +3,7 @@
  *
  * Handles CRUD, cross-tendril attachments, trigger-policy authorization,
  * daily turn caps, hosted vs BYOK metering, idempotent turn deduplication,
- * and unified page-scoped invocation (`_tendril/agents/cloud` & `:handle`),
- * completely replacing legacy single-turn Qwen2.5 `server/src/cloud-agent.ts`.
+ * and page-scoped invocation (`_tendril/agents/cloud` & `:handle`).
  */
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { accountIsPageMember, currentPrincipal, type PagePrincipal } from "../access";
@@ -18,10 +17,11 @@ import { PLANS } from "../billing/plans";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
 import { randomB32, sha256Hex, TENDRIL_ID_RE } from "../ids";
-import { openReads, openRolesOf, openWrites } from "../log-authority";
-import { logServiceHost, pageLogId, pageLogParanoid } from "../log-service";
+import { accountPageRole, administers, openReads, openRolesOf, openWrites } from "../log-authority";
+import { logServiceHost, pageLogId, pageLogParanoid, pageLogRegisters } from "../log-service";
 import { bytesToHex } from "../mcp-crypto";
 import { computeHostedAiUnits } from "../page-ai/pricing";
+import { defaultModelForProviderTask } from "../page-ai/types";
 import type { Tendril } from "../tendril";
 import type { CloudAgentInvokePayload, CloudAgentInvokeResult } from "./durable-agent";
 import {
@@ -36,6 +36,7 @@ import {
   isByokProvider,
   isSupportedProvider,
   parseCapabilities,
+  turnReply,
   validateBio,
   validateCloudHandle,
   validateDailyTurnCap,
@@ -165,6 +166,12 @@ export interface CreateCloudAgentInput {
   dailyTurnCap?: unknown;
 }
 
+/** What a write of a Cloud Agent's row says when the account has another by that handle. */
+const handleTaken = (handle: string) => (error: unknown): never => {
+  if (String(error).includes("UNIQUE")) throw new HttpError(409, "handle_taken", `You already have a Cloud Agent named @${handle}.`);
+  throw error;
+};
+
 /** Create a new account-owned Cloud Agent with its own ML-DSA-65 + ML-KEM-768 identity. */
 export async function createCloudAgent(
   env: Env,
@@ -216,13 +223,6 @@ export async function createCloudAgent(
   const maxTurns = validateMaxTurns(input.maxTurns);
   const dailyTurnCap = validateDailyTurnCap(input.dailyTurnCap);
 
-  const dup = await env.ACCOUNTS.prepare(
-    `SELECT id FROM cloud_agents WHERE account_id = ? AND handle = ?`,
-  ).bind(accountId, handle).first<{ id: string }>();
-  if (dup) {
-    throw new HttpError(409, "handle_taken", `You already have a Cloud Agent named @${handle}.`);
-  }
-
   const id = `ca_${randomB32(18)}`;
   const identity = await generateSealedCloudAgentIdentity(env, accountId, id);
   const now = Date.now();
@@ -233,7 +233,7 @@ export async function createCloudAgent(
   ).bind(
     id, accountId, handle, bio, provider, modelId, thinkingLevel,
     instructions, maxTurns, dailyTurnCap, identity.publicKey, identity.wrapKey, identity.sealedKeys, now, now,
-  ).run();
+  ).run().catch(handleTaken(handle));
 
   return (await getCloudAgent(env, accountId, id))!;
 }
@@ -264,19 +264,15 @@ export async function updateCloudAgent(
   if (isByokProvider(provider) && !ent.quotas.cloudAgentByok) {
     throw new HttpError(402, "byok_plan_required", "BYOK provider keys require a Pro or Team plan.");
   }
-  const modelId = input.modelId !== undefined ? validateModelId(provider, input.modelId) : current.model_id;
+  // Another provider does not know this one's model
+  const modelId = input.modelId !== undefined
+    ? validateModelId(provider, input.modelId)
+    : provider === current.provider ? current.model_id : defaultModelForProviderTask(provider, "chat");
   const thinkingLevel = input.thinkingLevel !== undefined ? validateThinkingLevel(input.thinkingLevel) : current.thinking_level;
   const instructions = input.instructions !== undefined ? validateInstructions(input.instructions) : current.instructions;
   const maxTurns = input.maxTurns !== undefined ? validateMaxTurns(input.maxTurns) : current.max_turns;
   const dailyTurnCap = input.dailyTurnCap !== undefined ? validateDailyTurnCap(input.dailyTurnCap) : current.daily_turn_cap;
   const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : current.enabled;
-
-  if (handle !== current.handle) {
-    const dup = await env.ACCOUNTS.prepare(
-      `SELECT id FROM cloud_agents WHERE account_id = ? AND handle = ? AND id <> ?`,
-    ).bind(accountId, handle, agentId).first<{ id: string }>();
-    if (dup) throw new HttpError(409, "handle_taken", `You already have a Cloud Agent named @${handle}.`);
-  }
 
   const now = Date.now();
   await env.ACCOUNTS.prepare(
@@ -287,7 +283,7 @@ export async function updateCloudAgent(
   ).bind(
     handle, bio, provider, modelId, thinkingLevel,
     instructions, maxTurns, dailyTurnCap, enabled, now, agentId, accountId,
-  ).run();
+  ).run().catch(handleTaken(handle));
 
   return (await getCloudAgent(env, accountId, agentId))!;
 }
@@ -308,6 +304,8 @@ export async function deleteCloudAgent(env: Env, accountId: string, agentId: str
   ).bind(Date.now(), agentId, accountId).first();
   if (!found) return false;
   await eraseCloudAgentStorage(env, agentId);
+  const { results: pages } = await env.ACCOUNTS.prepare(`SELECT page_id FROM cloud_agent_attachments WHERE agent_id = ?`).bind(agentId).all<{ page_id: string }>();
+  await Promise.all(pages.map(({ page_id }) => forgetAgentDevice(env, agentId, page_id)));
   await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare(`DELETE FROM cloud_agent_turns WHERE agent_id = ?`).bind(agentId),
     env.ACCOUNTS.prepare(`DELETE FROM cloud_agents WHERE id = ? AND account_id = ?`).bind(agentId, accountId),
@@ -388,6 +386,13 @@ export async function attachCloudAgentToPage(
   return toAttachmentSummary(row!);
 }
 
+/** Have a page drop the sealed device state of an agent that left it. A page that can't now keeps it, unreadable without the agent's key. */
+async function forgetAgentDevice(env: Env, agentId: string, pageId: string): Promise<void> {
+  await env.TENDRIL.get(env.TENDRIL.idFromName(pageId)).fetch(new Request("https://tendril.internal/cloud-agent/left", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId }),
+  })).catch(() => null);
+}
+
 /** Detach a Cloud Agent from a tendril. */
 export async function detachCloudAgentFromPage(
   env: Env,
@@ -399,7 +404,9 @@ export async function detachCloudAgentFromPage(
   const res = await env.ACCOUNTS.prepare(
     `DELETE FROM cloud_agent_attachments WHERE agent_id = ? AND page_id = ? AND account_id = ?`,
   ).bind(agentId, pageId, accountId).run();
-  return Boolean(res.meta?.changes);
+  if (!res.meta?.changes) return false;
+  await forgetAgentDevice(env, agentId, pageId);
+  return true;
 }
 
 export interface AttachedPageCloudAgent {
@@ -408,7 +415,7 @@ export interface AttachedPageCloudAgent {
   readonly capabilities: CloudAgentCapabilities;
 }
 
-/** List enabled Cloud Agents attached to a specific tendril page. */
+/** List enabled Cloud Agents attached to a specific tendril page. One whose account no longer owns the page is gone from it. */
 export async function listAttachedCloudAgentsForPage(env: Env, pageId: string): Promise<AttachedPageCloudAgent[]> {
   if (!env.ACCOUNTS) return [];
   const rows = await env.ACCOUNTS.prepare(
@@ -420,6 +427,7 @@ export async function listAttachedCloudAgentsForPage(env: Env, pageId: string): 
        a.created_at AS attach_created_at, a.updated_at AS attach_updated_at
      FROM cloud_agent_attachments a
      JOIN cloud_agents c ON c.id = a.agent_id
+     JOIN tendrils t ON t.id = a.page_id AND t.owner_account = a.account_id
      WHERE a.page_id = ? AND c.enabled = 1
      ORDER BY c.handle ASC`,
   ).bind(pageId).all<CloudAgentRecord & {
@@ -539,8 +547,19 @@ async function finishTurn(
   ).run();
 }
 
+/** Somebody other than the agent's owner who asks it something on a page, by what they may do there themselves. */
+export interface CloudAgentVisitor {
+  readonly writes: boolean;
+  readonly administers: boolean;
+}
+
 export interface InvokeAccountCloudAgentOptions {
   readonly pageId: string;
+  /**
+   * `owner`: the agent's own account asks, and the agent works across everything it is attached to.
+   * Anybody else reaches the page they are on and nothing of the owner's beyond it.
+   */
+  readonly caller: "owner" | CloudAgentVisitor;
   readonly room?: string;
   readonly prompt: string;
   readonly requestId?: string;
@@ -601,16 +620,27 @@ async function prepareAccountCloudAgentTurn(
   const attachmentsRes = await env.ACCOUNTS.prepare(
     `SELECT a.*, t.name AS page_name, s.subdomain AS page_slug
      FROM cloud_agent_attachments a
-     LEFT JOIN tendrils t ON t.id = a.page_id
+     JOIN tendrils t ON t.id = a.page_id AND t.owner_account = a.account_id
      LEFT JOIN page_subdomains s ON s.tendril_id = a.page_id
      WHERE a.agent_id = ? AND a.account_id = ?`,
   ).bind(agent.id, agent.account_id).all<AttachmentJoinRow>();
 
-  const attachments: CloudAgentAttachmentTarget[] = attachmentsRes.results.map(r => ({
-    pageId: r.page_id,
-    pageName: r.page_name || r.page_id,
-    capabilities: parseCapabilities(r.capabilities_json),
-  }));
+  const visitor = opts.caller === "owner" ? null : opts.caller;
+  const attachments: CloudAgentAttachmentTarget[] = attachmentsRes.results
+    .filter(r => visitor === null || r.page_id === opts.pageId)
+    .map(r => {
+      const capabilities = parseCapabilities(r.capabilities_json);
+      return {
+        pageId: r.page_id,
+        pageName: r.page_name || r.page_id,
+        capabilities: visitor === null ? capabilities : {
+          ...capabilities,
+          write: capabilities.write && visitor.writes,
+          publish: capabilities.publish && visitor.administers,
+          createPages: false,
+        },
+      };
+    });
 
   if (!attachments.some(a => a.pageId === opts.pageId)) {
     throw new HttpError(403, "tendril_not_attached", `Cloud Agent @${agent.handle} is not attached to tendril ${opts.pageId}.`);
@@ -681,6 +711,7 @@ async function prepareAccountCloudAgentTurn(
     requestId,
     senderLabel: opts.senderLabel,
     attachments,
+    forVisitor: visitor !== null,
     postReplyToChat: opts.postReplyToChat === true,
     ...(stream ? { stream: true } : {}),
   };
@@ -695,11 +726,15 @@ async function prepareAccountCloudAgentTurn(
   };
 }
 
+/**
+ * Record how a turn ended and what it used. `data` is null for one that was left before it said what it
+ * used (its asker went away): that one costs what its prompt alone does, so leaving early is never free.
+ */
 async function settleAccountCloudAgentTurn(
   env: Env,
   agent: CloudAgentRecord,
   turn: { requestId: string; prompt: string; byok: boolean; now: number },
-  data: CloudAgentInvokeResult,
+  data: CloudAgentInvokeResult | null,
 ): Promise<void> {
   await finishTurn(env.ACCOUNTS, agent.id, turn.requestId, data);
   if (!turn.byok) {
@@ -709,10 +744,10 @@ async function settleAccountCloudAgentTurn(
       provider: agent.provider,
       modelId: agent.model_id,
       task: "chat",
-      inputTokens: data.usage?.input ?? 0,
-      outputTokens: data.usage?.output ?? 0,
+      inputTokens: data?.usage?.input ?? 0,
+      outputTokens: data?.usage?.output ?? 0,
       inputChars: turn.prompt.length,
-      outputChars: (data.reply ?? "").length,
+      outputChars: (data?.reply ?? "").length,
     });
     await recordAccountUsage(env, agent.account_id, { cloudAgentTurns: unitsCharged }, turn.now).catch(err => {
       console.error("Failed to record cloudAgentTurns usage", err);
@@ -753,9 +788,8 @@ export async function invokeAccountCloudAgent(
     await settleAccountCloudAgentTurn(env, agent, prepared, data);
     return data;
   } catch (err) {
-    if (!(err instanceof HttpError && err.code === "cloud_agent_failed")) {
-      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
-    }
+    if (opts.signal?.aborted) await settleAccountCloudAgentTurn(env, agent, prepared, null).catch(() => {});
+    else if (!(err instanceof HttpError)) await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
     throw err;
   } finally {
     prepared.wipeKeys();
@@ -773,7 +807,7 @@ export async function invokeAccountCloudAgentStream(
 ): Promise<Response> {
   const prepared = await prepareAccountCloudAgentTurn(env, agent, opts, true);
   if (prepared.cached) {
-    return json({ ...prepared.cached, requestId: prepared.requestId, model: prepared.cached.modelId, answer: prepared.cached.reply });
+    return json(turnReply(prepared.cached, prepared.requestId));
   }
   let handedOff = false;
   try {
@@ -789,6 +823,7 @@ export async function invokeAccountCloudAgentStream(
       handedOff = true;
       return proxyCloudAgentSse(res, {
         onDone: async data => { await settleAccountCloudAgentTurn(env, agent, prepared, data); },
+        onLeft: async () => { await settleAccountCloudAgentTurn(env, agent, prepared, null); },
         onFail: async () => { await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null); },
         onFinally: prepared.wipeKeys,
       });
@@ -803,10 +838,11 @@ export async function invokeAccountCloudAgentStream(
       );
     }
     await settleAccountCloudAgentTurn(env, agent, prepared, data);
-    return json({ ...data, requestId: prepared.requestId, model: data.modelId, answer: data.reply });
+    return json(turnReply(data, prepared.requestId));
   } catch (err) {
-    if (!handedOff && !(err instanceof HttpError && err.code === "cloud_agent_failed")) {
-      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
+    if (!handedOff) {
+      if (opts.signal?.aborted) await settleAccountCloudAgentTurn(env, agent, prepared, null).catch(() => {});
+      else if (!(err instanceof HttpError)) await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
     }
     throw err;
   } finally {
@@ -822,10 +858,12 @@ export async function getCloudAgentHistory(
   pageId: string,
   room = "main",
   limit = 40,
+  /** What the page's other people asked it, rather than its owner. */
+  ofVisitors = false,
 ): Promise<unknown> {
   const agent = await getCloudAgent(env, accountId, agentId);
   if (!agent) throw new HttpError(404, "cloud_agent_not_found", "Cloud Agent not found.");
-  const q = new URLSearchParams({ pageId, room, limit: String(limit) });
+  const q = new URLSearchParams({ pageId, room, limit: String(limit), ...(ofVisitors ? { visitors: "1" } : {}) });
   const res = await cloudAgentStub(env, agent.id).fetch(new Request(`https://cloud-agent.internal/history?${q}`));
   return res.json();
 }
@@ -892,6 +930,14 @@ function allowedByTriggerPolicy(
   return true; // public_demo: any signed-in participant
 }
 
+/** What `accountId` may do on the page by its log: an agent does no more there for them. */
+async function visitorOf(t: Tendril, accountId: string): Promise<CloudAgentVisitor> {
+  const regs = await pageLogRegisters(t);
+  if (!regs) return { writes: false, administers: false };
+  const role = accountPageRole(regs, accountId);
+  return { writes: openWrites([...openRolesOf(regs), ...(role ? [role] : [])]), administers: administers(role) };
+}
+
 function parseMentionHandle(text: string): { handle: string | null; prompt: string } {
   const match = text.match(/^@([a-z][a-z0-9_-]{1,31})\s+([\s\S]+)$/iu);
   if (!match) return { handle: null, prompt: text.trim() };
@@ -906,6 +952,9 @@ function proxyCloudAgentSse(
   upstream: Response,
   hooks: {
     onDone: (result: CloudAgentInvokeResult) => Promise<void>;
+    /** The asker went away while the agent worked. */
+    onLeft: () => Promise<void>;
+    /** The agent could not run. */
     onFail: () => Promise<void>;
     onFinally: () => void;
   },
@@ -953,7 +1002,7 @@ function proxyCloudAgentSse(
             } catch { /* ignore malformed done */ }
           } else if ((currentEvent === "error" || currentEvent === "interrupted") && !settled) {
             settled = true;
-            await hooks.onFail().catch(() => {});
+            await (currentEvent === "error" ? hooks.onFail() : hooks.onLeft()).catch(() => {});
           }
         }
       } catch (err) {
@@ -965,13 +1014,11 @@ function proxyCloudAgentSse(
         controller.error(err);
       }
     },
-    cancel() {
-      void reader.cancel().catch(() => {});
-      if (!settled) {
-        settled = true;
-        void hooks.onFail().catch(() => {});
-      }
+    async cancel() {
+      const left = settled ? null : hooks.onLeft().catch(() => {});
+      settled = true;
       hooks.onFinally();
+      await Promise.all([reader.cancel().catch(() => {}), left]);
     },
   });
 
@@ -1114,6 +1161,7 @@ async function runPublicDemoCloudAgent(
       handedOff = true;
       return proxyCloudAgentSse(res, {
         onDone: async data => { await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, data); },
+        onLeft: async () => { await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, null); },
         onFail: async () => { await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, null); },
         onFinally: () => { signingSeed.fill(0); wrapSeed.fill(0); },
       });
@@ -1123,14 +1171,8 @@ async function runPublicDemoCloudAgent(
       await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, null);
       throw new HttpError(502, data?.error?.code ?? "provider_failed", data?.error?.message ?? "Cloud Agent did not return a valid result.");
     }
-    const compat = {
-      ...data,
-      requestId,
-      model: data.modelId,
-      answer: data.reply,
-    };
     await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, data);
-    return json(compat);
+    return json(turnReply(data, requestId));
   } finally {
     if (!handedOff) {
       signingSeed.fill(0);
@@ -1140,8 +1182,7 @@ async function runPublicDemoCloudAgent(
 }
 
 /**
- * Unified page endpoint handler for `_tendril/agents/cloud` and `_tendril/agents/cloud/:handle`.
- * Replaces legacy `server/src/cloud-agent.ts`.
+ * Page endpoint handler for `_tendril/agents/cloud` and `_tendril/agents/cloud/:handle`.
  */
 export async function handlePageCloudAgent(
   t: Tendril,
@@ -1181,10 +1222,10 @@ export async function handlePageCloudAgent(
       if (!lookupAgentId) throw new HttpError(404, "request_not_found");
       const row = await t.env.ACCOUNTS.prepare(
         `SELECT page_id, prompt_sha256, status, created_at, result_json
-         FROM cloud_agent_turns WHERE agent_id = ? AND request_id = ?`,
-      ).bind(lookupAgentId, requestId).first<TurnRow>();
+         FROM cloud_agent_turns WHERE agent_id = ? AND request_id = ? AND triggered_by = ?`,
+      ).bind(lookupAgentId, requestId, `account:${principal.accountId}`).first<TurnRow>();
       if (!row || row.page_id !== t.tid) throw new HttpError(404, "request_not_found");
-      if (row.status === "completed" && row.result_json) return json(JSON.parse(row.result_json));
+      if (row.status === "completed" && row.result_json) return json(turnReply(JSON.parse(row.result_json) as CloudAgentInvokeResult, requestId));
       if (row.status === "pending" && row.created_at > t.now() - ACTIVE_MS) {
         throw new HttpError(409, "request_pending", "This request is already in progress.", undefined, { "Retry-After": "4" });
       }
@@ -1295,9 +1336,11 @@ export async function handlePageCloudAgent(
       throw new HttpError(403, "participant_required", `You are not permitted to invoke @${match.agent.handle} on this tendril.`);
     }
     const effectivePrompt = parsed.handle === match.agent.handle ? parsed.prompt : rawText.trim();
+    const caller = principal.accountId === match.agent.account_id ? "owner" : await visitorOf(t, principal.accountId!);
     if (wantsStream) {
       return invokeAccountCloudAgentStream(t.env, match.agent, {
         pageId: t.tid,
+        caller,
         room,
         prompt: effectivePrompt,
         requestId,
@@ -1308,18 +1351,15 @@ export async function handlePageCloudAgent(
     }
     const result = await invokeAccountCloudAgent(t.env, match.agent, {
       pageId: t.tid,
+      caller,
       room,
       prompt: effectivePrompt,
       requestId,
       senderLabel: principal.accountId ? `account:${principal.accountId}` : undefined,
       postReplyToChat,
+      signal: req.signal,
     });
-    return json({
-      ...result,
-      requestId,
-      model: result.modelId,
-      answer: result.reply,
-    });
+    return json(turnReply(result, requestId));
   }
 
   if (publicDemoListed) {
@@ -1329,7 +1369,7 @@ export async function handlePageCloudAgent(
   throw new HttpError(404, "disabled", "No Cloud Agent is attached to this tendril. Attach one at /dashboard/cloud-agents.");
 }
 
-/** Daily pruning of expired turn logs (`cloud_agent_turns` and legacy `cloud_agent_requests`). */
+/** Daily pruning of expired turn logs (`cloud_agent_turns`). */
 export async function pruneCloudAgentTurns(env: Env, now = Date.now()): Promise<void> {
   if (!env.ACCOUNTS) return;
   const cutoff = now - RETAIN_MS;
@@ -1339,5 +1379,4 @@ export async function pruneCloudAgentTurns(env: Env, now = Date.now()): Promise<
        OR created_at < (SELECT MAX(n.created_at) FROM cloud_agent_turns n WHERE n.agent_id = cloud_agent_turns.agent_id))`,
   ).bind(cutoff).run().catch(() => {});
   await env.ACCOUNTS.prepare("UPDATE cloud_agent_turns SET result_json = NULL WHERE created_at < ?").bind(cutoff).run().catch(() => {});
-  await env.ACCOUNTS.prepare("DELETE FROM cloud_agent_requests WHERE created_at < ?").bind(cutoff).run().catch(() => {});
 }

@@ -1,6 +1,6 @@
 # Design foundation (`@tendriller/kit/ui/design`)
 
-Every template and shared component is built on one token system, `shared/ui/foundation.mjs`, and the components in `shared/ui/design.mjs`. It is vanilla DOM: no framework, no `innerHTML` with data, and it tree-shakes (a page importing only `badge` ships about 1.6 KB). Open `shared/ui/showcase.html` over local HTTP to see every primitive in one living gallery (a shared pantry). It has a theme toggle, a phone frame, loading, empty and error states, and a simulated agent. `scripts/test/browser/design-foundation.test.mjs` drives the same gallery.
+Every template and shared component is built on one token system, `shared/ui/foundation.ts`, and the components in `shared/ui/design.ts`. It is vanilla DOM: no framework, no `innerHTML` with data, and it tree-shakes (a page importing only `badge` ships about 1.6 KB). Open `shared/ui/showcase.html` over local HTTP to see every primitive in one living gallery (a shared pantry). It has a theme toggle, a phone frame, loading, empty and error states, and a simulated agent. `scripts/test/browser/design-foundation.test.ts` drives the same gallery.
 
 The bar: **every part is lovingly hand-crafted. For every component, ask what would make it delightful.**
 

@@ -4,30 +4,34 @@
 // agent across Claude Code, Codex, Antigravity and multiple machines joins under its own
 // `@handle`, syncs git worktrees (flagging orphans), publishes rendered plans and custom
 // widgets, communicates over named channels with selective @handle wakeups, and runs
-// human-authorized host actions via an optional per-repo `.tendriller/hub-actions.mjs` script.
+// human-authorized host actions via an optional per-repo `.tendriller/hub-actions.ts` module.
 import { parseJson } from './json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { arch as osArch, cpus, freemem, hostname as osHostname, loadavg, platform as osPlatform, release as osRelease, totalmem } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.ts';
 import type { AttachedSession } from './agent.ts';
+import { intFlag } from './args.ts';
 import type { Flags } from './args.ts';
-import { attachMessageAuthors, buildStructuredAskPayload, detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.ts';
+import { RESCAN_MS, attachMessageAuthors, buildStructuredAskPayload, detectHost, hubMessageInstructions, readSessionRecord, sessionIdFrom, tellPeople, waitTimeoutMs, writeSessionRecord } from './companion.ts';
 import type { PageMessage } from './companion.ts';
 import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout, waitForHubCheckIn } from './hub-launch.ts';
 import type { LaunchedHarness, LaunchRequest } from './hub-launch.ts';
+import type { PublishAssetTree } from './hub-tools.ts';
+import { excludeFromGit, replaceFile } from './repo-files.ts';
+import { detectRepoRoot, importSharedKitModule } from './template-registry.ts';
 import { discoverRepoTools, docsRepoTools, runToolAction, scaffoldRepoTool, startRepoToolWatchers, syncRepoTools, validateRepoTools } from './hub-tools.ts';
 import { emitOscStatus, phaseToOscState } from './osc-status.ts';
 import { maybePrintTerminalQr } from './terminal-qr.ts';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.ts';
 import { firstFound } from './session.ts';
-import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.ts';
+import { acquireLease, ensureAgentRunning, releaseLease, touchLease, waiterLease } from './session-leases.ts';
 import { pageListening } from './page-listening.ts';
-import { createPageFromTemplate, detectRepoRoot } from './page-publish.ts';
+import { createPageFromTemplate } from './page-publish.ts';
 import { collectUpgradeAdvisories } from './upgrade-advisories.ts';
 import { agentBio, agentHandle } from './workspace.ts';
 import type { HostPage, Workspace } from './workspace.ts';
@@ -144,7 +148,7 @@ export interface WorktreeOwner {
 
 export type MachineMetrics = ReturnType<typeof collectMachineMetrics>;
 
-/** A handler a repository's `hub-actions.mjs` exports for one host action kind. */
+/** A handler a repository's `hub-actions.ts` exports for one host action kind. */
 export type HubActionHandler = (payload: unknown, context: Record<string, unknown>) => unknown;
 
 const errorCode = (err: unknown): string | undefined =>
@@ -165,19 +169,10 @@ const fail = (code: string, message: string, exit = 64): Error & { code: string;
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-const kitModule = (workspace: Pick<Workspace, 'root'>, path: string): string => {
-  const local = join(workspace.root, path);
-  if (existsSync(local)) return pathToFileURL(local).href;
-  const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//, ''));
-  if (existsSync(pkgPath)) return pathToFileURL(pkgPath).href;
-  return `@tendriller/kit/${path.replace(/^shared\//, '').replace(/\.mjs$/, '')}`;
-};
-
 async function readHubConfigFile(path: string): Promise<HubConfig | null> {
   try {
     const raw = (await readFile(path, 'utf8')).trim();
     if (!raw) return null;
-    if (!raw.startsWith('{')) return { slug: raw };
     const data = parseJson(raw);
     if (!isRecord(data)) throw Error('Expected an object.');
     if (data.repos !== undefined && (!Array.isArray(data.repos) || data.repos.some((repo: unknown) =>
@@ -208,28 +203,21 @@ async function findHubConfigInParents(cwd: string): Promise<FoundHubConfig | nul
   }
 }
 
-/** Add local-private Hub pointer patterns to `.git/info/exclude` without touching tracked `.gitignore`. */
-async function ensureGitExclude(
-  repoDir: string,
-  patterns: string[] = ['.tendriller/hub.local.json', '.tendriller/hub.local.json.*.tmp'],
-): Promise<boolean> {
-  const commonDir = gitRun(repoDir, ['rev-parse', '--git-common-dir']);
-  if (!commonDir) return false;
-  const excludePath = join(resolve(repoDir, commonDir), 'info', 'exclude');
-  try {
-    await mkdir(dirname(excludePath), { recursive: true });
-    const existing = existsSync(excludePath) ? await readFile(excludePath, 'utf8') : '';
-    const lines = new Set(existing.split(/\r?\n/).map(l => l.trim()));
-    const missing = patterns.filter(p => !lines.has(p));
-    if (missing.length) {
-      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-      await appendFile(excludePath, `${prefix}${missing.join('\n')}\n`, 'utf8');
-    }
-    const pointer = '.tendriller/hub.local.json';
-    return [pointer, `${pointer}.00000000.tmp`].every(path => Boolean(gitRun(repoDir, ['check-ignore', '--', path])));
-  } catch {
-    return false;
-  }
+/** Keep the pointer of this machine out of Git. */
+const excludeLocalPointer = (repoDir: string): Promise<boolean> => excludeFromGit(repoDir, '.tendriller/hub.local.json');
+
+/** Write the Hub config of a checkout: shared with the repository, or only for this machine. */
+async function writeHubConfig(repoDir: string, { slug, pageId, name, repos }: Pick<LinkedHubConfig, 'slug' | 'pageId' | 'name' | 'repos'>, { local }: { local: boolean }) {
+  const repoFingerprint = normalizeRemoteFingerprint(currentGitInfo(repoDir).remoteUrl);
+  const config: LinkedHubConfig = {
+    format: 'tendriller-project-hub/v1', slug, pageId, name,
+    ...(repoFingerprint ? { repoFingerprint } : {}),
+    repos,
+    actionsModule: '.tendriller/hub-actions.ts',
+  };
+  const path = join(repoDir, '.tendriller', local ? 'hub.local.json' : 'hub.json');
+  await replaceFile(path, JSON.stringify(config, null, 2) + '\n');
+  return { path, config };
 }
 
 function normalizeRemoteFingerprint(remoteUrl: string | null | undefined): string | null {
@@ -282,7 +270,7 @@ function gitRun(cwd: string, args: string[]): string {
 
 function currentGitInfo(cwd: string = process.cwd()) {
   const top = gitRun(cwd, ['rev-parse', '--show-toplevel']) || detectRepoRoot(cwd);
-  const branch = top ? (gitRun(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) || null) : null;
+  const branch = top ? (gitRun(cwd, ['branch', '--show-current']) || null) : null;
   const shaVal = top ? (gitRun(cwd, ['rev-parse', '--short', 'HEAD']) || null) : null;
   const remoteUrl = top ? (gitRun(cwd, ['config', '--get', 'remote.origin.url']) || null) : null;
   return { root: top, name: top ? basename(top) : basename(resolve(cwd)), branch, sha: shaVal, remoteUrl };
@@ -442,9 +430,7 @@ async function withHub<T>(
   run: (hub: ProjectHub, session: AttachedSession) => T | Promise<T>,
   { signal, timeoutMs, autoStart }: { signal?: AbortSignal; timeoutMs?: number; autoStart?: boolean } = {},
 ): Promise<T> {
-  const { createProjectHub: loadProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs')) as {
-    createProjectHub: (session: AttachedSession) => ProjectHub;
-  };
+  const { createProjectHub: loadProjectHub } = await importSharedKitModule<{ createProjectHub(session: AttachedSession): ProjectHub }>(workspace.root, 'helpers/project-hub');
   const attachSignal = timeoutMs !== undefined
     ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
     : (signal ?? AbortSignal.timeout(120_000));
@@ -514,28 +500,13 @@ async function writeLocalHubPointer(
   baseConfig: LinkedHubConfig & { baseDir: string },
 ): Promise<{ linked: boolean; reason?: string; hubConfig?: string }> {
   if (!existsSync(targetRepoDir)) return { linked: false, reason: 'missing' };
-  if (!await ensureGitExclude(targetRepoDir)) return { linked: false, reason: 'git_exclude_failed' };
-  const targetGit = currentGitInfo(targetRepoDir);
-  const targetFingerprint = normalizeRemoteFingerprint(targetGit.remoteUrl);
-  const siblingRepos = (baseConfig.repos ?? []).map(r => ({
+  if (!await excludeLocalPointer(targetRepoDir)) return { linked: false, reason: 'git_exclude_failed' };
+  const repos = (baseConfig.repos ?? []).map(r => ({
     ...r,
     path: relative(targetRepoDir, resolve(baseConfig.baseDir, r.path)) || '.',
   }));
-  const pointerPath = join(targetRepoDir, '.tendriller', 'hub.local.json');
-  await mkdir(join(targetRepoDir, '.tendriller'), { recursive: true });
-  const payload = {
-    format: 'tendriller-project-hub/v1',
-    slug: baseConfig.slug,
-    pageId: baseConfig.pageId,
-    name: baseConfig.name,
-    ...(targetFingerprint ? { repoFingerprint: targetFingerprint } : {}),
-    repos: siblingRepos,
-    actionsModule: '.tendriller/hub-actions.ts',
-  };
-  const tmp = `${pointerPath}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(payload, null, 2) + '\n');
-  await rename(tmp, pointerPath);
-  return { linked: true, hubConfig: pointerPath };
+  const { path } = await writeHubConfig(targetRepoDir, { ...baseConfig, repos }, { local: true });
+  return { linked: true, hubConfig: path };
 }
 
 async function linkConfiguredSiblingRepos(repoDir: string, hubConfig: LinkedHubConfig) {
@@ -585,10 +556,13 @@ async function seedHubBootstrap(
   try {
     const localTools = await discoverRepoTools(repoDir);
     if (localTools.length) {
-      const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+      const { publishAssetTree } = await importSharedKitModule<{ publishAssetTree: PublishAssetTree }>(workspace.root, 'helpers/hub-tools');
       syncedTools = await syncRepoTools(workspace, hub, session, { repoRoot: repoDir, publishAssetTree, signal });
     }
-  } catch { /* best-effort tool sync during init/connect */ }
+  } catch (error: unknown) {
+    // The Hub is there without them: `tendril hub tool sync` tries again
+    console.error(`Repo tools were not synced: ${errorMessage(error)}`);
+  }
   return { syncedTools: syncedTools.map(t => t.id) };
 }
 
@@ -641,7 +615,7 @@ async function initHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
     throw fail('hub_repo_id_conflict', 'Two checkouts have the same repository ID. Initialize the primary checkout, then register the linked checkout with tendril hub repos add <distinct-id> --path DIR.');
   }
 
-  if (flags.local && !await ensureGitExclude(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
+  if (flags.local && !await excludeLocalPointer(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
   const created = await createPageFromTemplate(workspace, {
     template: 'project-hub',
     slug,
@@ -654,23 +628,7 @@ async function initHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
   });
 
   const isLocal = Boolean(flags.local);
-  const hubConfigPath = isLocal
-    ? join(repoDir, '.tendriller', 'hub.local.json')
-    : join(repoDir, '.tendriller', 'hub.json');
-  await mkdir(join(repoDir, '.tendriller'), { recursive: true });
-  const repoFingerprint = normalizeRemoteFingerprint(git.remoteUrl);
-  const hubConfig: LinkedHubConfig = {
-    format: 'tendriller-project-hub/v1',
-    slug: created.slug,
-    pageId: created.id,
-    name: title,
-    ...(repoFingerprint ? { repoFingerprint } : {}),
-    repos,
-    actionsModule: '.tendriller/hub-actions.ts',
-  };
-  const tmp = `${hubConfigPath}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(hubConfig, null, 2) + '\n');
-  await rename(tmp, hubConfigPath);
+  const { path: hubConfigPath, config: hubConfig } = await writeHubConfig(repoDir, { slug: created.slug, pageId: created.id, name: title, repos }, { local: isLocal });
 
   const daemon = await prepareHubClient(workspace, created.slug, flags, signal);
   let seeded = false;
@@ -720,7 +678,7 @@ async function connectHub(workspace: Workspace, targetRef: string | undefined, f
   const allRepoPaths = [...new Set([repoDir, ...extraRepos])];
   const repos: HubRepo[] = allRepoPaths.map((path, idx) => ({ id: repoIdFor(path), path: relative(repoDir, path) || '.', role: idx === 0 ? 'primary' : 'linked' }));
 
-  if (!await ensureGitExclude(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
+  if (!await excludeLocalPointer(repoDir)) throw fail('hub_exclude_failed', 'Could not exclude the local Hub pointer in this Git checkout.');
   let page: Awaited<ReturnType<Workspace['page']>> | Awaited<ReturnType<Workspace['registerPage']>> | null = null;
   if (targetRef) {
     try {
@@ -782,21 +740,7 @@ async function connectHub(workspace: Workspace, targetRef: string | undefined, f
     }
   }
 
-  const hubConfigPath = join(repoDir, '.tendriller', 'hub.local.json');
-  await mkdir(join(repoDir, '.tendriller'), { recursive: true });
-  const repoFingerprint = normalizeRemoteFingerprint(git.remoteUrl);
-  const hubConfig: LinkedHubConfig = {
-    format: 'tendriller-project-hub/v1',
-    slug: page.slug,
-    pageId: page.id,
-    name: page.name ?? defaultSlug,
-    ...(repoFingerprint ? { repoFingerprint } : {}),
-    repos,
-    actionsModule: '.tendriller/hub-actions.ts',
-  };
-  const tmp = `${hubConfigPath}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(hubConfig, null, 2) + '\n');
-  await rename(tmp, hubConfigPath);
+  const { path: hubConfigPath, config: hubConfig } = await writeHubConfig(repoDir, { slug: page.slug, pageId: page.id, name: page.name ?? defaultSlug, repos }, { local: true });
   const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
   let synced = false;
   let syncedTools: string[] = [];
@@ -1040,17 +984,14 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
   const baseDir = found?.root ?? resolve(flags.repo ?? process.cwd());
   const runner = await runnerFor(workspace);
   const page = await workspace.page(slug);
-  const intervalMs = Math.max(5, Number(flags['scan-interval'] ?? 30)) * 1000;
-  const durableIntervalMs = Math.max(60, Number(flags['durable-interval'] ?? 900)) * 1000;
+  const intervalMs = Math.max(5, intFlag(flags['scan-interval'], 'scan-interval', 30)) * 1000;
+  const durableIntervalMs = Math.max(60, intFlag(flags['durable-interval'], 'durable-interval', 900)) * 1000;
 
   let customActions: Record<string, unknown> = {};
-  const defaultActionsTs = join(baseDir, '.tendriller', 'hub-actions.ts');
-  const defaultActionsMjs = join(baseDir, '.tendriller', 'hub-actions.mjs');
   const actionsPath = flags.actions
     ? resolve(flags.actions)
-    : (found?.config?.actionsModule
-      ? resolve(baseDir, found.config.actionsModule)
-      : (existsSync(defaultActionsTs) ? defaultActionsTs : defaultActionsMjs));
+    : resolve(baseDir, found?.config?.actionsModule ?? '.tendriller/hub-actions.ts');
+  if (flags.actions && !existsSync(actionsPath)) throw fail('hub_actions_missing', `There is no ${actionsPath}.`);
   if (existsSync(actionsPath)) {
     try {
       const mod = await import(pathToFileURL(actionsPath).href) as {
@@ -1155,7 +1096,7 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
           const repoTools = await discoverRepoTools(baseDir);
           const matchedTool = repoTools.find(t => t.id === toolId);
           if (!matchedTool) throw fail('tool_not_found', `No repo tool "${toolId}" found in ${join(baseDir, '.tendriller/tools')}.`);
-          const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+          const { publishAssetTree } = await importSharedKitModule<{ publishAssetTree: PublishAssetTree }>(workspace.root, 'helpers/hub-tools');
           const result = await runToolAction(matchedTool, toolAction, {
             workspace,
             hub,
@@ -1188,12 +1129,11 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
     return withHub(workspace, slug, (hub, session) => processCycle(hub, session, { forceWorktrees: true, forceDurableMachine: true }), { signal, timeoutMs: 120_000 });
   }
 
-  const { createProjectHub: loadProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs')) as {
-    createProjectHub: (session: AttachedSession) => ProjectHub;
-  };
-  const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+  const { createProjectHub: loadProjectHub } = await importSharedKitModule<{ createProjectHub(session: AttachedSession): ProjectHub }>(workspace.root, 'helpers/project-hub');
+  const { publishAssetTree } = await importSharedKitModule<{ publishAssetTree: PublishAssetTree }>(workspace.root, 'helpers/hub-tools');
   const owned = await attachPage(workspace, slug, { ...(signal ? { signal } : {}) });
   const hub = loadProjectHub(owned.session);
+  const report = (what: string, error: unknown) => console.error(`${what}: ${errorMessage(error)}`);
   const watcherController = new AbortController();
   const watchSignal = signal ? AbortSignal.any([signal, watcherController.signal]) : watcherController.signal;
   const toolWatchers = await startRepoToolWatchers(baseDir, {
@@ -1208,9 +1148,12 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
         payload: info,
         publishAssetTree,
         signal: watchSignal,
-      }).catch(() => {});
+      }).catch((error: unknown) => { if (!watchSignal.aborted) report(`Tool ${tool.id} could not run ${actionName}`, error); });
     },
-  }).catch(() => ({ toolCount: 0, close() {} }));
+  }).catch((error: unknown) => {
+    report('Repo tools are not watched', error);
+    return { toolCount: 0, close() {} };
+  });
   try {
     await processCycle(hub, owned.session, { forceWorktrees: true, forceDurableMachine: true });
     for (;;) {
@@ -1221,7 +1164,9 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
         for await (const _ of owned.session.changes({ signal: waitSignal })) break;
       } catch { /* timeout or abort */ }
       if (signal?.aborted) return { stopped: true, machine: runner.id };
-      await processCycle(hub, owned.session).catch(() => {});
+      await processCycle(hub, owned.session).catch((error: unknown) => {
+        if (!signal?.aborted) report('This scan failed; the next one tries again', error);
+      });
     }
   } finally {
     watcherController.abort();
@@ -1300,6 +1245,7 @@ export async function hubCommand(
       if (!sid && !h) throw fail('session_or_handle_required', 'Pass --handle H or run inside an identified session.');
       const statusText = text(0, 'status text');
       const progressVal = flags.progress !== undefined ? Number(flags.progress) : undefined;
+      if (progressVal !== undefined && !(progressVal >= 0 && progressVal <= 1)) throw fail('progress_invalid', '--progress is a number from 0 to 1.');
       return run(async hub => {
         const view = await hub.view();
         const target = h ? view.activeSessions.find(s => s.handle === String(h).toLowerCase()) : view.activeSessions.find(s => s.id === sid);
@@ -1404,12 +1350,12 @@ export async function hubCommand(
           if (flags.repos) {
             for (const p of String(flags.repos).split(',')) {
               const r = resolve(p.trim());
-              targets.set(basename(r), r);
+              targets.set(repoIdFor(r), r);
             }
           } else {
             for (const r of found?.config?.repos ?? []) targets.set(r.id, resolve(baseDir, r.path));
             for (const r of view.repos) if (r.path && existsSync(r.path)) targets.set(r.id, r.path);
-            if (!targets.size) targets.set(basename(baseDir), baseDir);
+            if (!targets.size) targets.set(repoIdFor(baseDir), baseDir);
           }
           const synced: Record<string, { count: number; orphaned: number; omitted: number }> = {};
           for (const [repoId, repoPath] of targets) {
@@ -1555,27 +1501,28 @@ export async function hubCommand(
     case 'wait': {
       const selfHandle = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
       const rooms = flags.rooms ? String(flags.rooms).split(',').map(s => s.trim()).filter(Boolean) : null;
-      const timeoutMs = Math.min(Math.max(Number(flags.timeout ?? 1800), 1), 86_400) * 1000;
-      const leaseId = `hub-wait:${selfHandle ?? 'agent'}:${process.pid}`;
-      await acquireLease(workspace, { sessionId: leaseId, host: detectHost(), slug, pid: process.pid, ttlMs: Math.max(timeoutMs + 60_000, 120_000) }).catch(() => {});
-      const owned = await attachPage(workspace, slug, { signal });
+      const timeoutMs = waitTimeoutMs(flags);
+      const sessionId = sessionIdFrom(flags);
+      const release = await waiterLease(workspace, { waiter: `hub-wait:${selfHandle ?? 'agent'}`, session: sessionId ? `hub:${sessionId}` : null, host: detectHost(), slug, timeoutMs });
+      const owned = await attachPage(workspace, slug, { signal }).catch(async (error: unknown) => { await release(); throw error; });
       // The timeout ends the waiting, not the connection: a read it falls into still answers
       const lifetime = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
-      const { createProjectHub: loadProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs')) as {
-        createProjectHub: (session: AttachedSession) => ProjectHub;
-      };
-      const hub = loadProjectHub(owned.session);
       try {
-        const fresh = await firstFound(owned.session, async () => {
+        const { createProjectHub: loadProjectHub } = await importSharedKitModule<{ createProjectHub(session: AttachedSession): ProjectHub }>(workspace.root, 'helpers/project-hub');
+        const hub = loadProjectHub(owned.session);
+        const found = await firstFound(owned.session, async () => {
           const messages = await hub.chat.inbox({ ...(selfHandle ? { selfHandle } : {}), rooms });
-          return messages.length ? messages : null;
-        }, lifetime).catch((err: unknown) => {
+          if (!messages.length) return null;
+          const members = await owned.session.members().catch(() => []);
+          const fresh = attachMessageAuthors(messages, members);
+          return { messages: fresh, instructions: hubMessageInstructions(fresh, { ...(selfHandle ? { handle: selfHandle } : {}), slug, members }) };
+        }, lifetime, { rescanMs: RESCAN_MS }).catch((err: unknown) => {
           if (lifetime.aborted) return null;
           throw err;
         });
-        return fresh ? { slug, handle: selfHandle ?? null, messages: fresh } : { slug, messages: [], timedOut: true };
+        return found ? { slug, handle: selfHandle ?? null, ...found } : { slug, messages: [], timedOut: true };
       } finally {
-        await releaseLease(workspace, leaseId).catch(() => {});
+        await release();
         await owned.detach().catch(() => {});
       }
     }
@@ -1624,28 +1571,14 @@ export async function hubCommand(
           hubTools: (await hub.view()).tools ?? [],
         }));
       }
-      if (sub === 'apply') {
+      if (sub === 'sync') {
+        // A broken tool is refused before anything of it reaches the page
         const validation = await validateRepoTools(repoRoot, toolId ? [toolId] : null);
         if (!validation.ok) {
           const detail = validation.errors.map(e => `${e.toolId} (${e.file}): ${e.message}`).join('; ');
           throw Object.assign(fail('tool_validation_failed', `Pre-flight tool validation failed: ${detail}`, 1), { errors: validation.errors });
         }
-        const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
-        return run(async (hub, session) => ({
-          validated: true,
-          checked: validation.checked,
-          slug,
-          synced: await syncRepoTools(workspace, hub, session, {
-            repoRoot,
-            ...(toolId ? { toolIds: [toolId] } : {}),
-            withPreview: Boolean(flags['with-preview']),
-            publishAssetTree,
-            signal,
-          }),
-        }));
-      }
-      if (sub === 'sync') {
-        const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+        const { publishAssetTree } = await importSharedKitModule<{ publishAssetTree: PublishAssetTree }>(workspace.root, 'helpers/hub-tools');
         return run(async (hub, session) => ({
           slug,
           synced: await syncRepoTools(workspace, hub, session, {
@@ -1717,7 +1650,7 @@ export async function hubCommand(
         const tools = await discoverRepoTools(repoRoot);
         const tool = tools.find(t => t.id === toolId);
         if (!tool) throw fail('tool_not_found', `No repo tool "${toolId}" found in ${join(repoRoot, '.tendriller/tools')}.`);
-        const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+        const { publishAssetTree } = await importSharedKitModule<{ publishAssetTree: PublishAssetTree }>(workspace.root, 'helpers/hub-tools');
         return run(async (hub, session) => ({
           id: toolId,
           action: actionOrJson,
@@ -1726,7 +1659,7 @@ export async function hubCommand(
           }),
         }));
       }
-      throw fail('tool_action_unknown', 'Use tendril hub tool new <id> | docs [id] | apply [id] | list | sync [id] [--with-preview] | pin <id> | query <id> | submit <id> JSON | run <id> <action>.');
+      throw fail('tool_action_unknown', 'Use tendril hub tool new <id> | docs [id] | list | sync [id] [--with-preview] | pin <id> | query <id> | submit <id> JSON | run <id> <action>.');
     }
     case 'tunnel': {
       const [nameOrList] = rest;
@@ -1758,7 +1691,10 @@ export async function hubCommand(
           status: 'ready',
         });
         await requireAccepted(op, 'Could not register Live Preview tool', signal);
-      }).catch(() => {});
+      }).catch((error: unknown) => {
+        // The tunnel works without its entry on the Hub's overview
+        if (!signal?.aborted) console.error(`The Hub does not list this tunnel: ${errorMessage(error)}`);
+      });
       return startLocalTunnelForPage(workspace, slug, {
         tunnelId,
         port: Number(flags.port),

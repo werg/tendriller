@@ -227,6 +227,9 @@ export interface ServeStdioMcpOptions {
   handle?: typeof handleStdioMcpMessage;
 }
 
+/** The longest unfinished line the server keeps. */
+const MAX_FRAME = 1024 * 1024;
+
 // Read bounded frames rather than letting readline retain an unbounded line.
 export async function serveStdioMcp(
   pages: McpPages,
@@ -235,7 +238,7 @@ export async function serveStdioMcp(
   const active = new Map<string, AbortController>(), pending = new Set<Promise<void>>();
   const disconnected = new AbortController();
   const lifetime = AbortSignal.any([disconnected.signal, ...(signal ? [signal] : [])]);
-  let frame = Buffer.alloc(0);
+  let frame = Buffer.alloc(0), skipping = false;
   const write = async (response: unknown) => {
     if (response !== null && !output.write(JSON.stringify(response) + '\n'))
       await once(output, 'drain', { signal: lifetime });
@@ -259,22 +262,34 @@ export async function serveStdioMcp(
   };
   const abort = () => input.destroy?.();
   signal?.addEventListener('abort', abort, { once: true });
+  const tooLong = () => write({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'MCP input frame exceeds 1 MiB' } });
   try {
     signal?.throwIfAborted();
     for await (const chunk of input) {
       if (lifetime.aborted) break;
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      // Bound retained frame and total input chunk before copying.
-      if (frame.length + bytes.length > 1024 * 1024) throw invalid('MCP input frame exceeds 1 MiB');
+      let bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (skipping) {
+        const end = bytes.indexOf(10);
+        if (end === -1) continue;
+        skipping = false;
+        bytes = bytes.subarray(end + 1);
+      }
       frame = Buffer.concat([frame, bytes]);
       let newline: number;
       while ((newline = frame.indexOf(10)) !== -1) {
         const line = frame.subarray(0, newline).toString('utf8').trim();
         frame = frame.subarray(newline + 1);
+        if (newline > MAX_FRAME) { await tooLong(); continue; }
         if (!line) continue;
         const task = reply(line);
         pending.add(task);
         void task.then(() => pending.delete(task), () => pending.delete(task));
+      }
+      // A line with no end in sight is refused and skipped to its newline; the server goes on
+      if (frame.length > MAX_FRAME) {
+        frame = Buffer.alloc(0);
+        skipping = true;
+        await tooLong();
       }
     }
   } finally {

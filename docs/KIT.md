@@ -135,7 +135,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `pinApplicationInterface`
 - **`@tendriller/kit/helpers/pkg-registry`** Zero-dependency browser & Node multi-ecosystem package installer for Chronolog OS (`npm` and `cargo` / crates.io) following Nix Fixed-Output Derivation (FOD) semantics.
   `cargoAddLines`, `cargoCheckText`, `cratesIndexPath`, `installCargoCrate`, `installCargoFromManifest`, `installNpmFromManifest`, `installNpmPackage`, `parseTar`, `parseZip`
-- **`@tendriller/kit/helpers/presence`** "Who is here", from the page's one presence (`session.presence`, see @tendriller/core's session/presence.mjs).
+- **`@tendriller/kit/helpers/presence`** "Who is here", from the page's one presence (`session.presence`, see @tendriller/core's session/presence.ts).
   `agentCardOf`, `callParticipants`, `presenceAgents`, `presenceOf`, `presencePeople`, `presenceViewers`
 - **`@tendriller/kit/helpers/previews`** Previews.
   `PREVIEW_MAX_BYTES`, `previewAttachment`, `previewOfWrite`, `sessionPreviews`, `showPreview`, `validPreview`
@@ -210,7 +210,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/media/panel`**
   `mountReviewedMedia`
 - **`@tendriller/kit/media/sfu-e2ee`** End-to-end media encryption for Cloudflare Realtime SFU calls (`media/sfu-transport.ts`).
-  `ReplayWindow`, `SFU_E2EE_ALGORITHM`, `SFU_E2EE_KEY_DOMAIN`, `createSfuKeyManager`, `decryptSfuFrame`, `deriveSfuEpochMaterial`, `detectVideoCodec`, `encryptSfuFrame`, `escapeAnnexB`, `supportsSfuE2ee`, `unencryptedHeaderLength`, `unescapeAnnexB`
+  `ReplayWindow`, `SFU_E2EE_ALGORITHM`, `SFU_E2EE_KEY_DOMAIN`, `createSfuKeyManager`, `decryptSfuFrame`, `deriveSfuEpochMaterial`, `detectVideoCodec`, `encryptSfuFrame`, `escapeAnnexB`, `keepSenderEpoch`, `sfuE2eeWorkerUrl`, `supportsSfuE2ee`, `unencryptedHeaderLength`, `unescapeAnnexB`
 - **`@tendriller/kit/media/sfu-transport`** The call room's SFU transport.
   `SFU_HEARTBEAT_MS`, `createSfuTransport`, `pageSfuApi`
 - **`@tendriller/kit/media/voice`** Optional core voice, with authored controls and an editable transcript draft.

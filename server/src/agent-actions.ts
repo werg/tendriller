@@ -42,6 +42,7 @@ import { deletePageAiConfig, upsertPageAiConfig } from './page-ai/service';
 import { provisionHomeWithSteward } from './steward';
 import { dispatchTeamsAction, normalizeRoutePath, validateTeamSlug } from './teams';
 import { barePageUrl, publicBase } from './urls';
+import { escapeHtml as escape } from './escape';
 
 export type AgentDelegation = 'scoped' | 'review' | 'trusted';
 export const AGENT_DELEGATIONS: readonly AgentDelegation[] = ['scoped', 'review', 'trusted'];
@@ -156,7 +157,6 @@ interface ActionSpec {
 
 const TTL_MS = 15 * 60_000;
 const HEADERS = { 'Cache-Control': 'no-store' };
-const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const bad = (message = 'Choose a supported action and valid arguments.') => new HttpError(400, 'invalid_request', message);
 
 function str(v: unknown, max = 160, field = 'field'): string {

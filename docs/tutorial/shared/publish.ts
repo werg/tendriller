@@ -16,7 +16,7 @@ export interface PrivateFile {
   readonly type?: string;
 }
 
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
 const traceSpan = <T>(name: string, run: () => T): T => {
   const scope = globalThis as Record<symbol, Tracer | undefined>;

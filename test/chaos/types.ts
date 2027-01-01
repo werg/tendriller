@@ -77,8 +77,6 @@ export interface ChaosCliReply {
   stored?: unknown;
   operationId?: string | null;
   opId?: string | null;
-  checkpoint?: unknown;
-  closedThroughMs?: number | string | null;
   results?: Array<{
     observation?: { operationId?: string; materialized?: { outcome?: string } };
     operationId?: string;
@@ -215,5 +213,4 @@ export interface ChaosOpenObservation {
   disagree: Array<{ view: string; missing: string[]; extra: string[] }>;
   notReady: Record<string, unknown>;
   readiness: Record<string, unknown>;
-  closedApplied: Violation[];
 }

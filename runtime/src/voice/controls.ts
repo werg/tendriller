@@ -6,7 +6,7 @@ import {
   SPEECH_DOWNLOAD_BYTES,
   SPEECH_LANGUAGES,
   SPEECH_MODEL_BYTES,
-  TINYASR_DOWNLOAD_BYTES,
+  tinyAsrDownloadBytes,
   TINYASR_PACKS,
   WAKEWORD_ENGINE_BYTES,
 } from "./resources";
@@ -400,7 +400,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
     const generation = ++startGeneration;
     pendingStart = true;
     try {
-      selectedVoice.setAsrEngine?.(chosen.asr);
+      selectedVoice.setAsrEngine(chosen.asr);
       selectedVoice.language(chosen.language);
       oneShotConsent = chosen.kind === "wake" ? "wake" : "transcription";
       // Invoke synchronously in this trusted click. The adapter can unlock its
@@ -458,7 +458,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
         : "Recording is limited to 30 seconds on this device. Approval is remembered for this session until you stop sensors or leave the page.";
     } else {
       const packInfo = resolveTinyAsrPack(language.value, voiceConfig);
-      const totalBytes = packInfo ? (TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size) : TINYASR_DOWNLOAD_BYTES;
+      const totalBytes = tinyAsrDownloadBytes(packInfo?.pack);
       privacy.textContent = `Telegram TinyASR downloads ${(totalBytes / 1_000_000).toFixed(1)} MB (${totalBytes.toLocaleString("en-US")} bytes${packInfo ? ` for ${packInfo.pack.name}` : ""}), cached locally and SHA-256 verified before execution. Audio is processed on this device and never uploaded.`;
       consentPurpose.textContent = kind === "wake"
         ? `This uses local TinyASR speech recognition for your custom phrase. Listening stops after ${MAX_WAKE_SESSION_MS / 60_000} minutes and stops when this page is hidden.`
@@ -470,7 +470,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   asrEngine.addEventListener("change", () => {
     sayError("");
     populateLanguages(language.value);
-    selectedVoice.setAsrEngine?.(asrEngine.value as AsrEngineId);
+    selectedVoice.setAsrEngine(asrEngine.value as AsrEngineId);
   });
   reviewWake.addEventListener("click", event => beginReview("wake", event));
   reviewCapture.addEventListener("click", event => {

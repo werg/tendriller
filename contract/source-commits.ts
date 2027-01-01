@@ -6,7 +6,8 @@
 // log's public domains once, a bounded step per request. It decides nothing: whoever asks checks the
 // object against the SHA it asked for, and a push the log's rules refuse is found the same way.
 import { decodeAnyEntry, readEntry } from '@chronolog/peer-session';
-import { base64ToBytes, bytesToBase64, gitObjectSha } from './source.ts';
+import { base64ToBytes, bytesToBase64 } from './codec.ts';
+import { gitObjectSha } from './source.ts';
 import { upstreamCopyOf } from './source-upstreams.ts';
 
 const PAGE = 100;

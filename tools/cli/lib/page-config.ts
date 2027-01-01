@@ -1,6 +1,6 @@
 // Lightweight, zero-esbuild page configuration, boot hints, startup diagnostics, entry resolution, and output writers.
 import { existsSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import type { PageContext } from './workspace.ts';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -26,6 +26,19 @@ export function resolveEntryFile(dir: string, base: string): string | null {
 export function resolveEntryPath(dir: string, base: string): string | null {
   const file = resolveEntryFile(dir, base);
   return file ? join(dir, file) : null;
+}
+
+/**
+ * Refuse a path that tendril.json names outside the page's folder. The manifest may come from a commit
+ * somebody else pushed, and a build reads such a file from this machine into the release.
+ */
+export function assertPagePaths(directory: string, paths: Iterable<unknown>): void {
+  for (const path of paths) {
+    const inside = typeof path === 'string' && path ? relative(resolve(directory), resolve(directory, path)) : '..';
+    if (isAbsolute(String(path)) || isAbsolute(inside) || /^\.\.(?:[\\/]|$)/u.test(inside)) {
+      throw failure('page_path_outside', `tendril.json names ${JSON.stringify(path)}, which is not in the page's folder.`);
+    }
+  }
 }
 
 export interface PageBootHintsOptions {

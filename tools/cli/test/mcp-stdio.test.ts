@@ -1,11 +1,15 @@
 // The local MCP server: the tools of the hosted connector, with the page's commands run where its log is, any other
 // command as this CLI, and a wait for messages. The page's own shell is tried in chronolog-os.test.ts.
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { handleStdioMcpMessage, serveStdioMcp, TOOLS, type McpPages } from '../lib/mcp-stdio.ts';
 import { programCommand } from '../lib/mcp-program.ts';
+import { heldPages, withLocalApp } from '../lib/cli.ts';
 import type { PageMessage } from '../lib/companion.ts';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
 type FeedMessage = PageMessage & { channel: string };
 interface Ran { exitCode: number; stdout: string; stderr: string }
@@ -80,6 +84,13 @@ test('any other command is this CLI, in the workspace, with the page it was call
   assert.match(alone.stderr, /needs a workspace/u);
 });
 
+test('only who types `os install ./app.wasm` has this computer’s file read', async t => {
+  const file = join(tempDir(t, 'tendril-local-app-'), 'clock.wasm');
+  await writeFile(file, 'wasm');
+  assert.deepEqual(await withLocalApp(['os', 'install', file, '--title', 'Clock']), ['os', 'install', 'clock', '--package-base64', 'd2FzbQ==', '--title', 'Clock']);
+  for (const words of [['os', 'install', 'clock', '--remove'], ['os', 'install', '--vfs-path', '/shared/clock.wasm'], ['file', 'read', file]]) assert.deepEqual(await withLocalApp(words), words);
+});
+
 test('a tool runs only the CLI commands of its kind, and none that is for a terminal', () => {
   const says = (line: string, kind: 'read' | 'change' | 'manage') => {
     const found = programCommand(line.split(' '), kind, 'notes');
@@ -94,21 +105,29 @@ test('a tool runs only the CLI commands of its kind, and none that is for a term
   }
   // `--page` is inserted before `--` so it targets `tendril exec`, not the program after `--`
   assert.equal(says('exec --network any -- curl x', 'manage'), 'exec --network any --page notes -- curl x');
-  assert.equal(says('os app install --vfs-path /shared/app.wasm --page notes', 'change'), 'os app install --vfs-path /shared/app.wasm --page notes');
   for (const line of [
     'git push', 'workspace key', 'agent run', 'host run', 'mcp-stdio', 'shell', 'cp a b', 'session install', 'tunnel start notes', 'connection pull', 'content put /etc/passwd', 'source push notes /home',
     'page export notes out.json', 'reducers publish a b.mjs', 'pages --workspace /elsewhere', 'service --server https://elsewhere.example', 'template list --repo=/x',
     // Flag/argument parser bypasses, host file reads, short flags and long-running holds
     'page --name list export notes',
     'workspace key -- --help',
-    'os app install /etc/passwd --page notes',
     'os env apply /etc/passwd',
     'os env add --cargo figlet',
-    'os fs write /shared/x --file /etc/passwd',
-    'os fs write /shared/x -f /etc/passwd',
+    'os env add ./tool.wasm',
+    'os env add mine=/home/x/tool.wasm',
+    'os env add tool=src/tool',
+    'os env add github:owner/flake',
+    'os env add figlet ../secret.wasm',
+    'source publish notes /home/x/private',
+    'verify https://tendriller.dev --manifest /etc/passwd',
     'exec -it -- sh',
     'os presence announce --label x --hold 60',
   ]) assert.match(says(line, 'manage'), /in a terminal, not here/u, line);
+  // What only reads is for any tool; what reveals the keyed address is not
+  for (const line of ['sql schema', 'sql tables', 'reducers', 'reducers inspect', 'os env list', 'os env search figlet', 'broadcasts']) assert.doesNotMatch(says(line, 'read'), /^tendril: /u, line);
+  for (const line of ['page info notes --show-url', 'info --show-url']) assert.match(says(line, 'read'), /for the manage tool/u, line);
+  assert.match(says('broadcasts --ack-all', 'read'), /for the change tool/u);
+  for (const line of ['figlet', 'nixpkgs:figlet', 'nixpkgs#figlet', 'pypi:rich', 'npm:cowsay', 'fig=nixpkgs:figlet', 'page:/shared/tool.wasm']) assert.doesNotMatch(says(`os env add ${line}`, 'change'), /^tendril: /u, line);
   // Value flags before the verb and `-- -h` after `--` cannot masquerade as read or help
   assert.match(says('page --name list archive notes', 'read'), /for the manage tool/u);
   assert.match(says('page archive notes -- -h', 'read'), /for the manage tool/u);
@@ -134,12 +153,32 @@ test('a cancelled call ends, and the server goes on', async () => {
   assert.deepEqual(ping, { jsonrpc: '2.0', id: 2, result: {} });
 });
 
-test('stdio bounds individual input frames', async () => {
+test('stdio refuses a frame past 1 MiB and serves the next one', async () => {
   const input = new PassThrough();
   const output = new PassThrough();
+  const answers: { id: unknown; error?: { message: string } }[] = [];
+  output.on('data', chunk => { for (const line of String(chunk).trim().split('\n')) answers.push(JSON.parse(line)); });
   const serving = serveStdioMcp(pagesOf({ session: {} }), { input, output });
-  input.end('x'.repeat(1024 * 1024 + 1));
-  await assert.rejects(serving, /exceeds 1 MiB/);
+  input.write('x'.repeat(1024 * 1024 + 1));
+  input.write('tail of it\n' + JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }) + '\n');
+  while (answers.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
+  input.end();
+  await serving;
+  assert.match(answers[0]?.error?.message ?? '', /exceeds 1 MiB/u);
+  assert.equal(answers[1]?.id, 2);
+});
+
+test('calls at the same time share one opening of a page, and a failed one is tried again', async () => {
+  const held = heldPages();
+  let opened = 0, detached = 0;
+  const opener = async () => { opened++; return { session: {}, detach: async () => { detached++; } } as never; };
+  const [a, b] = await Promise.all([held.open('p', opener), held.open('p', opener)]);
+  assert.equal(a, b);
+  await assert.rejects(held.open('q', async () => { throw Error('offline'); }), /offline/u);
+  await held.open('q', opener);
+  assert.equal(opened, 2);
+  await held.detach();
+  assert.equal(detached, 2);
 });
 
 test('a message sent, then a wait: old turns and its own are not news, and none comes twice', async () => {

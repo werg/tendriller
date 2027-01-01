@@ -14,7 +14,6 @@ import { checkCpuBudgetReply, checkMcpRead } from './hosted-actions.ts';
 import type { Violation } from './invariants.ts';
 import type { ChaosExecutor, ChaosRuntime, ChaosWorld } from './types.ts';
 import type { Model } from './model.ts';
-import { closedOpenNotes } from './open-actions.ts';
 import { tokenOf } from './text.ts';
 
 const { subtle } = webcrypto;
@@ -194,7 +193,6 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
       slug: params.slug,
       rows,
       known: new Set(notes.map(note => String(note.token))),
-      closedOperationIds: new Set(closedOpenNotes(model!, params.slug).map(note => note.operationId)),
       confirmed: [...mcp.confirmed],
     }));
     return { notes: rows.length, events, ms: Date.now() - started, violations };

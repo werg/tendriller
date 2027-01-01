@@ -175,6 +175,7 @@ export function createChatFeed(
     let running = false;
     let dirty = false;
     let stopped = false;
+    const ended = new AbortController(); // Also ends the change stream, which otherwise waits for the next change
     const refresh = async (): Promise<void> => {
       if (stopped) return;
       if (running) { dirty = true; return; }
@@ -191,14 +192,19 @@ export function createChatFeed(
     void refresh();
     void (async () => {
       try {
-        for await (const _change of backend.changes({ ...(signal ? { signal } : {}) })) {
-          if (stopped || signal?.aborted) break;
+        for await (const _change of backend.changes({ signal: ended.signal })) {
+          if (stopped) break;
           await refresh();
         }
       } catch { /* the session closed */ }
     })();
-    const stop = (): void => { stopped = true; };
-    signal?.addEventListener('abort', stop, { once: true });
+    const stop = (): void => {
+      stopped = true;
+      ended.abort();
+      signal?.removeEventListener('abort', stop);
+    };
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
     return Object.freeze({ refresh, stop });
   }
 

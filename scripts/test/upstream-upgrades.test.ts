@@ -404,6 +404,21 @@ test('a manifest digest the person pinned verifies an upstream for fast-forward,
   await assert.rejects(verifyPinnedUpstream(null, fake<Parameters<typeof verifyPinnedUpstream>[1]>({ ...options, pin: 'f'.repeat(64) })), /does not match the independently pinned artifact hash/u, 'a digest that is not the manifest\'s does not verify, and says why');
 });
 
+test('a listed upstream is what the page\'s owner finds: newer source to merge, an upstream that does not answer, none', async () => {
+  const logId = 'a'.repeat(64), latest = { commit: '2'.repeat(40), tree: `cas:sha256-${'2'.repeat(64)}`, message: 'Better', at: 1 };
+  const configuration = { params: { upstream: { name: 'base', url: 'https://app.example/', logId, baseCommitSha: '1'.repeat(40), listed: true } } };
+  const inspect = (upstreams: object[]) => inspectUpstream({
+    extensions: { call: async (name: string) => { if (name === 'upstreams.list') return { commitSha: null, upstreams }; throw new Error(name); } },
+  } as unknown as Parameters<typeof inspectUpstream>[0], { configuration, fetcher: async () => { throw new Error('a listed upstream has no release to fetch'); } });
+  const base = { name: 'base', from: 'https://app.example/', log: logId };
+  const newer = await inspect([{ ...base, status: 'available', latest }, { name: 'kit', as: 'kit', log: 'b'.repeat(64), status: 'current' }]);
+  assert.deepEqual([newer.status, newer.fastForwardEligible, newer.behind, newer.remote?.sourceCommit, newer.changelog], ['diverged', false, 1, latest.commit, ['base: Better']]);
+  const current = await inspect([{ ...base, status: 'current', latest }]);
+  assert.deepEqual([current.status, current.remote?.sourceCommit], ['up-to-date', '1'.repeat(40)]);
+  await assert.rejects(inspect([{ ...base, status: 'unreachable', error: { code: 'upstream_unreachable', message: 'gone' } }]), { code: 'UPSTREAM_FETCH_FAILED' });
+  assert.equal((await inspectUpstream(null, { configuration })).status, 'none');
+});
+
 test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', () => {
   assert.equal(normalizeUpstreamSpec({ url: 'javascript:alert(1)' }), null);
   assert.equal(normalizeUpstreamSpec({ url: 'file:///etc/passwd' }), null);

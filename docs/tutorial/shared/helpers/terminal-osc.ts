@@ -266,9 +266,19 @@ function decodeOscBase64(encoded: string, maxBytes = 1024): string | null {
   }
 }
 
+/** `text` on one line, without control characters, and cut between two characters to what a reader takes. */
+function oneLine(text: string, maxBytes: number): string {
+  let out = '', bytes = 0;
+  for (const char of text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ').replace(/\s+/gu, ' ').trim()) {
+    bytes += new TextEncoder().encode(char).length;
+    if (bytes > maxBytes) break;
+    out += char;
+  }
+  return out;
+}
+
 function encodeOscBase64(text: string): string {
-  const clean = text.replace(OSC_CTRL_RE, ' ').replace(/\s+/gu, ' ').trim();
-  const bytes = new TextEncoder().encode(clean);
+  const bytes = new TextEncoder().encode(text);
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
   return btoa(bin).replace(/=+$/u, '');
@@ -352,8 +362,9 @@ export function formatProgramStatus(options: {
     parts.push(`progress=${Math.max(0, Math.min(100, Math.round(options.progress)))}`);
   }
   if (options.app && /^[A-Za-z0-9_./+-]{1,64}$/u.test(options.app)) parts.push(`app=${options.app}`);
-  if (options.title) parts.push(`title=${encodeOscBase64(options.title.slice(0, 120))}`);
-  if (options.msg) parts.push(`msg=${encodeOscBase64(options.msg.slice(0, 240))}`);
+  const title = oneLine(options.title ?? '', 256), msg = oneLine(options.msg ?? '', 512);
+  if (title) parts.push(`title=${encodeOscBase64(title)}`);
+  if (msg) parts.push(`msg=${encodeOscBase64(msg)}`);
   return `\x1b]7501;${parts.join(':')}\x1b\\`;
 }
 
@@ -371,14 +382,16 @@ export function parseProgramResume(data: string): ProgramResumeHint | null {
   }
   const rawArgv = pairs.get('argv');
   if (!rawArgv) return null;
-  const pieces = rawArgv.split(',').filter(Boolean);
-  if (pieces.length === 0 || pieces.length > 64) return null;
+  const pieces = rawArgv.split(',');
+  if (pieces.length > 64) return null;
   const argv: string[] = [];
   for (const piece of pieces) {
-    const decoded = decodeOscBase64(piece, 1024);
-    if (!decoded) return null;
+    // An argument may be empty; left out, it would make another command
+    const decoded = piece === '' ? '' : decodeOscBase64(piece, 1024);
+    if (decoded === null) return null;
     argv.push(decoded);
   }
+  if (!argv[0]) return null;
   let cwd: string | undefined;
   if (pairs.has('cwd')) {
     const decoded = decodeOscBase64(pairs.get('cwd') ?? '', 1024);
@@ -408,7 +421,8 @@ export function createProgramStatusStore() {
   };
 
   const summary = (): ProgramStatusSummary => {
-    const list = [...records.values()].sort((a, b) => (a.id === '' ? -1 : b.id === '' ? 1 : a.id.localeCompare(b.id)));
+    // In the order of the code units, which is the same in every locale; the root record's id is empty
+    const list = [...records.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     let primary: ProgramStatusRecord | null = null;
     for (const rec of list) {
       if (!primary || OSC_STATUS_PRIORITY[rec.state] > OSC_STATUS_PRIORITY[primary.state]) primary = rec;

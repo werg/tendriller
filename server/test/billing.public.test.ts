@@ -6,7 +6,7 @@ import { getAccountBillingData } from "../src/billing/routes";
 import { archivePage, freeArchivedHostData, lifecycleUsage } from "../src/page-lifecycle";
 import { signStandardWebhook } from "../src/billing/polar";
 import { reconcileBillingAndUsage } from "../src/billing/usage-sync";
-import { GB, PLANS } from "../src/billing/plans";
+import { estimateOverageCents, GB, PLANS } from "../src/billing/plans";
 import { createPremiumGrant, revokePremiumGrant } from "../src/billing/premium-grants";
 import { BASE, create, req } from "./helpers";
 
@@ -48,6 +48,13 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const pricing = await req("/pricing", { anonymous: true });
     expect(pricing.status).toBe(200);
     expect(pricing.headers.get("Content-Security-Policy")).toContain("form-action 'self' https://polar.sh https://*.polar.sh");
+  });
+
+  it("estimates overage past the account's own allowance, which is what it is billed past", () => {
+    const usage = { mediaBytes: 200 * GB, mcpCalls: 0 };
+    expect(estimateOverageCents("pro", usage).mediaOverageBytes).toBe(100 * GB);
+    expect(estimateOverageCents("pro", usage, { media_bytes_cap: 250 * GB }).totalCents).toBe(0);
+    expect(estimateOverageCents("pro", usage, { media_bytes_cap: 50 * GB }).mediaOverageBytes).toBe(150 * GB);
   });
 
   it("exposes live account plan, quotas, and usage on GET /api/agent", async () => {
@@ -312,15 +319,102 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       mcpCalls: PLANS.pro.quotas.mcpCallsPerMonth! + 2_500, // 2,500 overage calls -> reports 2,000 chunk
     });
     const synced = await reconcileBillingAndUsage(billingEnv);
-    expect(synced.flushedEvents).toBe(2);
+    // One event for each full 100 MB and each full 1,000 calls
+    expect(synced.flushedEvents).toBe(7);
     const ingestEvents = fetched.find(f => f.url.endsWith("/v1/events/ingest"))?.body?.events;
-    expect(ingestEvents).toHaveLength(2);
-    expect(ingestEvents?.[0]).toMatchObject({ name: "media_egress_gb", external_customer_id: h.account });
-    expect(ingestEvents?.[1]).toMatchObject({ name: "mcp_overage_calls", external_customer_id: h.account });
+    expect(ingestEvents).toHaveLength(7);
+    expect(ingestEvents?.[0]).toMatchObject({ name: "media_egress_gb", external_customer_id: h.account, metadata: { megabytes: 100 } });
+    expect(ingestEvents?.[5]).toMatchObject({ name: "mcp_overage_calls", external_customer_id: h.account, metadata: { calls: 1000 } });
 
     // Second reconciliation emits 0 duplicate events
     const second = await reconcileBillingAndUsage(billingEnv);
     expect(second.flushedEvents).toBe(0);
+  });
+
+  it("bills an overage once when its totals could not be saved after it was sent", async () => {
+    const h = await create();
+    const billingEnv = { ...env, POLAR_ACCESS_TOKEN: "polar_test_tok", POLAR_PRODUCTS_JSON: PRODUCTS, POLAR_API_BASE: "https://polar.mock.test" };
+    await applyPlanToAccount(billingEnv, h.account!, "pro");
+    await env.ACCOUNTS.prepare("UPDATE accounts SET payg_enabled = 1, payg_spend_cap_cents = NULL WHERE id = ?").bind(h.account!).run();
+
+    // Polar keeps the first event of each external_id and skips the rest
+    type Event = { external_id: string; external_customer_id: string; metadata: { calls?: number } };
+    const taken = new Map<string, Event>();
+    let sent = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const { events } = JSON.parse(String(init?.body)) as { events: Event[] };
+      for (const event of events.filter(e => e.external_customer_id === h.account)) {
+        sent++;
+        if (!taken.has(event.external_id)) taken.set(event.external_id, event);
+      }
+      return new Response(JSON.stringify({ inserted: events.length }), { status: 200 });
+    });
+    const billed = () => [...taken.values()].reduce((sum, event) => sum + (event.metadata.calls ?? 0), 0);
+    const reported = async () => (await env.ACCOUNTS.prepare("SELECT reported_mcp_overage_calls AS n FROM usage_periods WHERE account_id = ?")
+      .bind(h.account!).first<{ n: number }>())!.n;
+
+    await recordAccountUsage(billingEnv, h.account!, { mcpCalls: PLANS.pro.quotas.mcpCallsPerMonth! + 2_500 });
+    const failing = new Proxy(env.ACCOUNTS, {
+      get(db, key) {
+        if (key === "batch" && sent > 0) return async () => { throw new Error("D1 is not available"); };
+        const value = Reflect.get(db, key) as unknown;
+        return typeof value === "function" ? value.bind(db) : value;
+      },
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await reconcileBillingAndUsage({ ...billingEnv, ACCOUNTS: failing });
+    expect(logged).toHaveBeenCalledWith("Billing reconciliation error", expect.any(Error));
+    logged.mockRestore();
+    expect([sent, billed(), await reported()]).toEqual([2, 2_000, 0]);
+
+    // More is used before the next run, which sends the unsaved chunks again with the new ones
+    await recordAccountUsage(billingEnv, h.account!, { mcpCalls: 1_700 });
+    await reconcileBillingAndUsage(billingEnv);
+    expect([sent, billed(), await reported()]).toEqual([6, 4_000, 4_000]);
+  });
+
+  it("reports what the last run of a month missed, by the plan and choice the month ended with", async () => {
+    const h = await create(), account = h.account!;
+    const billingEnv = { ...env, POLAR_ACCESS_TOKEN: "polar_test_tok", POLAR_PRODUCTS_JSON: PRODUCTS, POLAR_API_BASE: "https://polar.mock.test" };
+    await applyPlanToAccount(billingEnv, account, "pro");
+    await env.ACCOUNTS.prepare("UPDATE accounts SET payg_enabled = 1, payg_spend_cap_cents = NULL WHERE id = ?").bind(account).run();
+    type Event = { external_id: string; external_customer_id: string; metadata: { calls?: number; period: string; plan: string } };
+    const events: Event[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      events.push(...(JSON.parse(String(init?.body)) as { events: Event[] }).events.filter(event => event.external_customer_id === account));
+      return new Response("{}", { status: 200 });
+    });
+
+    const now = Date.now(), today = new Date(now), included = PLANS.pro.quotas.mcpCallsPerMonth!;
+    const monthEnd = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1) - 1;
+    const ended = new Date(monthEnd).toISOString().slice(0, 7);
+    await recordAccountUsage(billingEnv, account, { mcpCalls: included + 1_000 }, monthEnd - 600_000);
+    await reconcileBillingAndUsage(billingEnv, monthEnd - 500_000);
+    expect(events.map(event => event.metadata.calls)).toEqual([1_000]);
+    await recordAccountUsage(billingEnv, account, { mcpCalls: 2_500 }, monthEnd);
+
+    // In the next month the account leaves its plan, and with it pay-as-you-go
+    await applyPlanToAccount(billingEnv, account, "free");
+    await recordAccountUsage(billingEnv, account, { mcpCalls: included + 5_000 }, now);
+    await reconcileBillingAndUsage(billingEnv, now);
+    await reconcileBillingAndUsage(billingEnv, now);
+    expect(events.map(event => event.external_id)).toEqual([1_000, 2_000, 3_000].map(total => `tendriller:${ended}:mcp:${account}:${total}`));
+    expect(events.every(event => event.metadata.period === ended && event.metadata.plan === "pro")).toBe(true);
+  });
+
+  it("never bills a month whose plan was not recorded", async () => {
+    const h = await create(), account = h.account!;
+    const billingEnv = { ...env, POLAR_ACCESS_TOKEN: "polar_test_tok", POLAR_PRODUCTS_JSON: PRODUCTS, POLAR_API_BASE: "https://polar.mock.test" };
+    await applyPlanToAccount(billingEnv, account, "pro");
+    await env.ACCOUNTS.prepare("UPDATE accounts SET payg_enabled = 1 WHERE id = ?").bind(account).run();
+    const today = new Date(), ended = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1) - 1;
+    await recordAccountUsage(billingEnv, account, { mcpCalls: PLANS.pro.quotas.mcpCallsPerMonth! + 5_000 }, ended);
+    // As the migration leaves the months before it
+    await env.ACCOUNTS.prepare("UPDATE usage_periods SET plan = NULL, payg_enabled = 0 WHERE account_id = ?").bind(account).run();
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => { sent.push(String(init?.body)); return new Response("{}", { status: 200 }); });
+    await reconcileBillingAndUsage(billingEnv);
+    expect(sent.join()).not.toContain(account);
   });
 
   it.each(["pro", "team"] as const)("keeps paid %s checkout available during grant-only access", async plan => {

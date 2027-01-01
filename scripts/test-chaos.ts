@@ -199,7 +199,7 @@ if (existsSync(join(goldenDirectory, 'golden.json'))) {
 }
 const goldenWithWorkarounds = golden as typeof golden & { workarounds?: string[] };
 for (const item of goldenWithWorkarounds.workarounds ?? []) limits.push(`Fixture workaround for a known product bug: ${item}.`);
-if (golden.open) limits.push('Open page: one agent-created notes page with --access write-anonymous (a public log anyone reads and writes) and a signed-frontier history schedule signed by the agent program; visitors are browser profiles without an account cookie.');
+if (golden.open) limits.push('Open page: one agent-created notes page with --access write-anonymous (a public log anyone reads and writes); visitors are browser profiles without an account cookie.');
 if (golden.media) limits.push('Media: one call page (call template) with Chromium fake camera, microphone and screen capture; no TURN/SFU locally, so a relay-only participant is simulated by a tab that cannot create RTCPeerConnections.');
 const harness = harnessIdentity(repository);
 

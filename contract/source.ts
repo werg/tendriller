@@ -24,7 +24,7 @@ import {
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { CasNode, ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import type { Caught as BaseCaught } from './index-types.d.mts';
-import { hexToBytes } from './codec.ts';
+import { base64ToBytes, bytesToBase64, bytesToHex, hexToBytes } from './codec.ts';
 import { principalIdOf } from './principal.ts';
 import { upstreamLayers } from './source-layers.ts';
 import type { PrivateReleasesState } from './private-publication.ts';
@@ -52,12 +52,11 @@ import type {
   SourceTreeEntry,
   SourceTreeNode,
   StoredTree,
-  TemplateUpstream,
 } from './source-types.d.mts';
 export type { SourceRepo, SourceCommit, SourceSession, SourcePushResult, SourceState } from './source-types.d.mts';
 
 type PrivateReleaseEntry = PrivateReleasesState['branches'][string];
-/** A file to commit: new bytes, or a blob the base commit holds. */
+/** A file to commit: new bytes, or an entry the base commit holds (a submodule too), with the mode it has there. */
 type SourceFile =
   | { readonly mode?: string; readonly bytes: Uint8Array; readonly sha?: undefined }
   | { readonly mode?: string; readonly sha: string; readonly bytes?: undefined };
@@ -90,7 +89,6 @@ const TREE_MODE = '40000';
 const GITLINK_MODE = '160000';
 /** The reference of a directory: its content list. */
 const DIRECTORY_REF_RE = /^cas:sha256-[0-9a-f]{64}$/u;
-const HEX = '0123456789abcdef';
 
 /** A coded error; `extra` adds what the caller needs to act on it. */
 const failure = (code: string, message = code, extra: Record<string, unknown> = {}): Error & { code: string } =>
@@ -98,11 +96,6 @@ const failure = (code: string, message = code, extra: Record<string, unknown> = 
 /** The loader of an import that brought none. */
 const notGiven = (type: string): ((sha: string) => Promise<never>) => async sha => {
   throw failure('source_object_unavailable', `The import has no ${type} ${sha} and no way to load it`);
-};
-const toHex = (bytes: Uint8Array): string => {
-  let out = '';
-  for (const b of bytes) out += (HEX[b >>> 4] ?? '') + (HEX[b & 15] ?? '');
-  return out;
 };
 const concat = (parts: readonly Uint8Array[]): Uint8Array => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
@@ -112,21 +105,6 @@ const concat = (parts: readonly Uint8Array[]): Uint8Array => {
 };
 const asBytes = (value: string | Uint8Array | ArrayBuffer): Uint8Array =>
   typeof value === 'string' ? encoder.encode(value) : value instanceof Uint8Array ? value : new Uint8Array(value);
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
-export function base64ToBytes(text: string): Uint8Array {
-  if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(text, 'base64'));
-  const bin = atob(text);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 // ---- path policy: one rule set for every client ------------------------------------------------
 
@@ -141,10 +119,15 @@ const SECRET_FILE_PATTERNS = Object.freeze([
   /(?:^|\/)node_modules(?:\/|$)/u,
 ]);
 
+/** Code points HFS+ leaves out of a name when it compares it. */
+const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+/** `.git` in any case, its NTFS short name, with the trailing dots, spaces or stream name NTFS drops. */
+const DOT_GIT = /^(?:\.git|git~\d+)[. ]*(?::.*)?$/iu;
+
 /**
  * The source path policy shared by every writer and reader: relative POSIX paths of at most 4096
- * bytes and 64 segments; no empty, `.`, `..`, `.git` (any case, or with trailing dots/spaces),
- * `__proto__`, backslash, NUL or control characters.
+ * bytes and 64 segments; no empty, `.`, `..`, `__proto__`, backslash, NUL or control characters, and no
+ * name a file system may open as `.git`.
  */
 export const sourcePathPolicy = Object.freeze({
   maxPathBytes: 4096,
@@ -153,7 +136,7 @@ export const sourcePathPolicy = Object.freeze({
   /** Whether one tree-entry name is allowed. */
   validSegment(name: string): boolean {
     if (typeof name !== 'string' || name.length === 0 || encoder.encode(name).byteLength > 255) return false;
-    if (name === '.' || name === '..' || name === '__proto__' || /^\.git[. ]*$/iu.test(name) || /^git~\d+$/iu.test(name)) return false;
+    if (name === '.' || name === '..' || name === '__proto__' || DOT_GIT.test(name.replace(HFS_IGNORED, ''))) return false;
     return !/[\u0000-\u001f\u007f/\\]/u.test(name);
   },
   isSecret(path: string): boolean {
@@ -258,10 +241,8 @@ function checkedPageManifest(manifest: unknown): PageManifest {
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),
     ...(value.starter && typeof value.starter === 'object' ? { starter: value.starter } : {}),
-    ...(value.upstreamUrl ? { upstreamUrl: String(value.upstreamUrl) } : {}),
-    // A list: the pages this one builds on (contract/source-layers.ts). An object: the older template upstream
-    ...(Array.isArray(value.upstream) ? { upstream: upstreamLayers(value) }
-      : value.upstream && typeof value.upstream === 'object' ? { upstream: Object.freeze({ ...(value.upstream as TemplateUpstream) }) } : {}),
+    // The pages this one builds on. An older manifest's object (`templateUpstream`) has no part in a build
+    ...(Array.isArray(value.upstream) ? { upstream: upstreamLayers(value) } : {}),
   });
 }
 
@@ -286,7 +267,7 @@ export function defaultGitIdentity({
 
 /** Git object id (SHA-1 hex) of a raw object body. */
 export function gitObjectSha(type: GitObjectType, body: Uint8Array): string {
-  return toHex(sha1Bytes(concat([encoder.encode(`${type} ${body.byteLength}\0`), body])));
+  return bytesToHex(sha1Bytes(concat([encoder.encode(`${type} ${body.byteLength}\0`), body])));
 }
 
 const treeSortKey = (entry: { readonly mode: string; readonly name: string }): string =>
@@ -319,7 +300,7 @@ export function decodeGitTree(body: Uint8Array): GitTreeEntry[] {
     let name: string;
     try { name = strictDecoder.decode(body.subarray(space + 1, nul)); } catch { throw failure('source_path_invalid', 'Git tree entry name is not UTF-8'); }
     if (!MODE_RE.test(mode) || !sourcePathPolicy.validSegment(name)) throw failure('source_path_invalid', `Unsupported tree entry ${JSON.stringify(name)} (${mode})`);
-    entries.push({ name, mode, sha: toHex(body.subarray(nul + 1, nul + 21)) });
+    entries.push({ name, mode, sha: bytesToHex(body.subarray(nul + 1, nul + 21)) });
     i = nul + 21;
   }
   return entries;
@@ -362,11 +343,7 @@ export function parseGitCommit(raw: Uint8Array): ParsedGitCommit {
 
 // ---- repository --------------------------------------------------------------------------------
 
-function cleanFileMode(mode: string | undefined): string {
-  const value = mode ?? '100644';
-  if (value !== '100644' && value !== '100755' && value !== '120000') throw failure('source_mode_invalid', `Unsupported file mode ${value}`);
-  return value;
-}
+const isFileMode = (mode: string | undefined): mode is string => mode === '100644' || mode === '100755' || mode === '120000';
 
 /** A bounded map from Git SHAs (oldest entries evicted first). */
 function boundedMap<V>(limit: number) {
@@ -574,7 +551,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     if (typeof id === 'string' && id.length === 64) return id;
     const key = session.publicKeyHex ?? session.identity?.publicKey;
     if (!key) throw failure('source_identity_required', 'This session reads the page without a device key.');
-    const hex = typeof key === 'string' ? key : toHex(key);
+    const hex = typeof key === 'string' ? key : bytesToHex(key);
     return principalIdOf(hex) ?? hex;
   };
   if (!session?.content || typeof session.query !== 'function' || typeof session.extensions?.call !== 'function') {
@@ -704,25 +681,18 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
   }
 
   /**
-   * Store a Git tree and every subtree and blob not stored yet. Every tree is read and checked
-   * (names, modes, its Git SHA, public paths) and every blob checked against its SHA before
-   * anything is stored; then the blobs go out in batches, and the trees level by level from the
-   * leaves up, each level once the refs it names are known (`putObjects`). Tree bodies are encoded
-   * sorted, bit for bit deterministic.
+   * Read and check a Git tree and every subtree (names, modes, its Git SHA, public paths): what is `known` by
+   * Git SHA, the trees `pending` to be stored and the path of each blob to read. Stores nothing.
    */
-  async function writeGitTree(
+  async function checkGitTree(
     rootSha: string,
-    {
-      loadTree,
-      loadBlob,
-      publicCheck,
-    }: {
+    { loadTree, publicCheck, pending = new Map() }: {
       loadTree(sha: string): Promise<readonly GitTreeEntry[]>;
-      loadBlob(sha: string): Promise<Uint8Array>;
-      publicCheck?: boolean;
+      publicCheck: boolean;
+      /** Trees checked before, which are not read again. */
+      pending?: Map<string, { readonly entries: readonly GitTreeEntry[] }>;
     },
-  ): Promise<StoredTree> {
-    const checkPublic = publicCheck ?? !(await isPrivateLog());
+  ) {
     // What this write knows by Git SHA: a tree `{ ref, files, bytes }`, a blob `{ ref }`. Held here,
     // not in the bounded caches, which a large import could evict mid-write
     const known = new Map<string, { readonly ref: SourceObjectRef; readonly files?: number; readonly bytes?: number }>();
@@ -734,7 +704,6 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       known.set(sha, { ref, files: tree.files, bytes: tree.bytes });
       return true;
     };
-    const pending = new Map<string, { readonly entries: readonly GitTreeEntry[] }>();
     const blobs = new Map<string, string>();
     const visit = async (sha: string, prefix: string): Promise<void> => {
       if (knownTree(sha) || pending.has(sha)) return;
@@ -742,7 +711,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       if (knownTree(sha) || pending.has(sha)) return;
       for (const entry of entries) {
         if (!sourcePathPolicy.validSegment(entry.name) || !MODE_RE.test(entry.mode)) throw failure('source_path_invalid', `Invalid tree entry ${prefix}${entry.name}`);
-        if (entry.mode !== TREE_MODE && entry.mode !== GITLINK_MODE && checkPublic) assertPublicSourceSafe([prefix + entry.name]);
+        if (entry.mode !== TREE_MODE && entry.mode !== GITLINK_MODE && publicCheck) assertPublicSourceSafe([prefix + entry.name]);
       }
       if (gitObjectSha('tree', encodeGitTree(entries)) !== sha) throw failure('source_tree_hash_mismatch', `Tree ${prefix || '/'} does not match ${sha}`);
       pending.set(sha, { entries });
@@ -755,6 +724,24 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       await Promise.all(entries.filter(entry => entry.mode === TREE_MODE).map(entry => visit(entry.sha, `${prefix}${entry.name}/`)));
     };
     await visit(rootSha, '');
+    return { known, pending, blobs };
+  }
+
+  /**
+   * Store a Git tree and every subtree and blob not stored yet. Everything is checked (`checkGitTree`, and
+   * every blob against its SHA) before anything is stored; then the blobs go out in batches, and the trees
+   * level by level from the leaves up, each level once the refs it names are known (`putObjects`). Tree
+   * bodies are encoded sorted, bit for bit deterministic.
+   */
+  async function writeGitTree(
+    rootSha: string,
+    { loadTree, loadBlob, publicCheck }: {
+      loadTree(sha: string): Promise<readonly GitTreeEntry[]>;
+      loadBlob(sha: string): Promise<Uint8Array>;
+      publicCheck: boolean;
+    },
+  ): Promise<StoredTree> {
+    const { known, pending, blobs } = await checkGitTree(rootSha, { loadTree, publicCheck });
 
     const runLimited = createLimiter(SOURCE_CAS_CONCURRENCY);
     const blobItems = await Promise.all([...blobs].map(([sha, path]) => runLimited(async () => {
@@ -830,7 +817,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       if (parent.has(name)) throw failure('source_path_conflict', `${path} is both a file and a directory`);
       const sha = file.sha === undefined ? gitObjectSha('blob', file.bytes) : file.sha;
       if (file.bytes) blobs.set(sha, file.bytes);
-      parent.set(name, { mode: cleanFileMode(file.mode), sha });
+      parent.set(name, { mode: file.mode ?? '100644', sha });
     }
     const shaOf = new Map<string, { readonly sha: string; readonly entries: readonly GitTreeEntry[] }>();
     const treeSha = (dir: string): { readonly sha: string; readonly entries: readonly GitTreeEntry[] } => {
@@ -964,7 +951,8 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
 
   /**
    * Store `commits` (topologically ordered `{ raw, treeRef, treeHash, files, bytes }`) and `tags`
-   * (`{ raw }`) and move `ref` to `newSha`. Chunks of 256 store first; the last chunk moves the ref.
+   * (`{ raw }`) and move `ref` to `newSha`. `MAX_COMMITS_PER_PUSH` go in one operation: the others are stored first, and
+   * the last operation moves the ref.
    */
   async function push({
     ref,
@@ -980,7 +968,6 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     // A retry returns the first outcome, whatever the ref did since: re-pushing would act on a
     // newer ref state the caller never saw. Callers scope ids to the ref state they read (the Git
     // remote helper names the ref's last opId), so a later A -> B -> A -> B gets a fresh id.
-    const effectiveOpId = operationId;
     const recorded = await request(operationId);
     if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
     // Only send commits and tags the repository does not hold yet.
@@ -1000,30 +987,62 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     const wireTag = (t: { readonly sha: string; readonly raw: Uint8Array }) => ({ sha: t.sha, raw: bytesToBase64(t.raw) });
     const chunks: PreparedCommit[][] = [];
     for (let i = 0; i < missing.length; i += MAX_COMMITS_PER_PUSH) chunks.push(missing.slice(i, i + MAX_COMMITS_PER_PUSH));
-    if (!chunks.length) chunks.push([]);
-    // Storing chunks are named by their first commit, so a retry after a partial push reuses them.
-    for (const chunk of chunks.slice(0, -1)) {
-      const first = chunk[0];
-      if (!first) continue;
-      await submit(`${effectiveOpId.slice(0, 480)}#${first.sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) }, chunk);
-    }
     const tagChunks: { readonly sha: string; readonly raw: Uint8Array }[][] = [];
     for (let i = 0; i < missingTags.length; i += MAX_COMMITS_PER_PUSH) tagChunks.push(missingTags.slice(i, i + MAX_COMMITS_PER_PUSH));
+    // A tag is taken only once its commit is stored: tags that go ahead of the last operation follow every commit
+    const lastChunk = tagChunks.length > 1 ? [] : chunks.pop() ?? [];
+    // Storing chunks are named by their first commit, so a retry after a partial push reuses them.
+    for (const chunk of chunks) {
+      const first = chunk[0];
+      if (!first) continue;
+      await submit(`${operationId.slice(0, 480)}#${first.sha.slice(0, 16)}`, { action: 'push', commits: chunk.map(wire) }, chunk);
+    }
     for (const chunk of tagChunks.slice(0, -1)) {
       const first = chunk[0];
       if (!first) continue;
-      await submit(`${effectiveOpId.slice(0, 480)}#t-${first.sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
+      await submit(`${operationId.slice(0, 480)}#t-${first.sha.slice(0, 16)}`, { action: 'push', tags: chunk.map(wireTag) });
     }
     const lastTags = tagChunks.at(-1)?.map(wireTag);
-    const lastChunk = chunks[chunks.length - 1] ?? [];
-    const last = await submit(effectiveOpId, {
+    const last = await submit(operationId, {
       action: 'push',
       commits: lastChunk.map(wire),
       ...(lastTags?.length ? { tags: lastTags } : {}),
       ...(ref !== undefined ? { ref, newSha, expectedOldSha, ...(force ? { force: true } : {}), ...(cas ? { cas: true } : {}) } : {}),
     }, lastChunk);
-    const record = await query({ kind: 'request', author: self(), operationId: last.operationId ?? effectiveOpId });
-    return { operationId: last.operationId ?? effectiveOpId, opId: last.id, ...(record ?? {}), stored: missing.length + missingTags.length };
+    const record = await query({ kind: 'request', author: self(), operationId: last.operationId ?? operationId });
+    return { operationId: last.operationId ?? operationId, opId: last.id, ...(record ?? {}), stored: missing.length + missingTags.length };
+  }
+
+  /** What `push` would answer, by the rules of the `source` program, for commits that were not stored. */
+  async function tryPush(
+    { ref, newSha, commits, tags, expectedOldSha, force, cas }: {
+      readonly ref: string | undefined;
+      readonly newSha: string | undefined;
+      readonly commits: readonly { readonly sha: string; readonly raw: Uint8Array }[];
+      readonly tags: readonly { readonly sha: string }[];
+      readonly expectedOldSha: string | null;
+      readonly force: boolean;
+      readonly cas: boolean;
+    },
+  ): Promise<Pick<SourcePushResult, 'outcome' | 'rejectionCode'>> {
+    if (ref === undefined) return { outcome: 'stored' };
+    if (!newSha || !SHA1_RE.test(newSha)) throw failure('source_sha_invalid', `Invalid target SHA: ${newSha}`);
+    const current = (await query({ kind: 'resolve', ref }))?.sha ?? null;
+    if (current === newSha) return { outcome: 'unchanged' };
+    const refused = { outcome: 'rejected', rejectionCode: 'non_fast_forward' };
+    if (cas && current !== expectedOldSha) return refused;
+    if (force || current === null) return { outcome: 'updated' };
+    if (tags.some(tag => tag.sha === newSha)) return refused;
+    // Down the given commits to those stored, whose ancestry the page knows
+    const parents = new Map(commits.map(({ sha, raw }) => [sha, parseGitCommit(raw).parents]));
+    const seen = new Set([newSha]);
+    for (const sha of seen) {
+      if (sha === current) return { outcome: 'updated' };
+      const above = parents.get(sha);
+      if (above) for (const parent of above) seen.add(parent);
+      else if ((await query({ kind: 'ancestry', ancestor: current, descendant: sha }))?.isAncestor === true) return { outcome: 'updated' };
+    }
+    return refused;
   }
 
   /** Build a commit object over a stored tree. */
@@ -1095,17 +1114,23 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
    */
   const approvalTrees = new Map<string, Uint8Array>();
   const approvalBlobs = new Map<string, { readonly ref: SourceObjectRef; readonly path: string }>();
-  const indexedCommits = new Set<string>();
+  /** By commit, whether the repository holds it: one that failed is read again. */
+  const indexedCommits = new Map<string, Promise<boolean>>();
 
   async function indexCommitObjects(sha: string | null | undefined): Promise<void> {
-    if (!sha || indexedCommits.has(sha)) return;
+    if (!sha) return;
+    let indexed = indexedCommits.get(sha);
+    if (!indexed) indexedCommits.set(sha, indexed = indexCommitTree(sha));
+    let held = false;
+    try { held = await indexed; } finally { if (!held) indexedCommits.delete(sha); }
+  }
+
+  async function indexCommitTree(sha: string): Promise<boolean> {
     const commit = await commitOf(sha);
-    if (!commit) return;
-    indexedCommits.add(sha);
+    if (!commit) return false;
     const visit = async (treeSha: string, treeRef: SourceObjectRef | null, prefix: string): Promise<void> => {
       if (approvalTrees.has(treeSha)) return;
       const node = await readTree(treeSha, treeRef);
-      approvalTrees.set(treeSha, encodeGitTree(node.entries));
       for (const entry of node.entries) {
         const path = prefix + entry.name;
         if (entry.mode === TREE_MODE) {
@@ -1114,8 +1139,10 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
           approvalBlobs.set(entry.sha, { ref: entry.ref, path });
         }
       }
+      approvalTrees.set(treeSha, encodeGitTree(node.entries)); // once all below it is known
     };
     await visit(commit.treeSha, commit.treeRef, '');
+    return true;
   }
 
   /**
@@ -1326,24 +1353,20 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         changes.push(change);
       };
       const entriesOf = async (sha: string | undefined, ref: SourceObjectRef | null | undefined): Promise<Map<string, SourceTreeEntry>> =>
-        sha ? new Map((await readTree(sha, ref)).entries.map(e => [e.name, e])) : new Map();
+        sha ? new Map((await readTree(sha, ref)).entries.map(e => [treeSortKey(e), e])) : new Map();
       const compare = async (a: TreeSide, b: TreeSide, prefix: string): Promise<void> => {
         if (next || (a?.sha && a.sha === b?.sha)) return;
         const left = await entriesOf(a?.sha, a?.ref);
         const right = await entriesOf(b?.sha, b?.ref);
-        const key = (name: string): string => treeSortKey((left.get(name) ?? right.get(name))!);
-        for (const name of [...new Set([...left.keys(), ...right.keys()])].sort((x, y) => compareBytes(key(x), key(y)))) {
-          const x = left.get(name);
-          const y = right.get(name);
-          const path = prefix + name;
-          const xDir = x?.mode === TREE_MODE;
-          const yDir = y?.mode === TREE_MODE;
-          if (xDir || yDir) await compare(xDir ? x : null, yDir ? y : null, `${path}/`);
-          const xf = xDir ? null : x;
-          const yf = yDir ? null : y;
-          if (xf && !yf) emit({ path, status: 'deleted', oldSha: xf.sha, oldMode: xf.mode });
-          else if (!xf && yf) emit({ path, status: 'added', newSha: yf.sha, newMode: yf.mode, bytes: sizeOf(yf.ref) });
-          else if (xf && yf && (xf.sha !== yf.sha || xf.mode !== yf.mode)) emit({ path, status: 'modified', oldSha: xf.sha, newSha: yf.sha, oldMode: xf.mode, newMode: yf.mode });
+        // A folder's key ends in /, so a file and a folder of one name are two entries, each in its place in path order
+        for (const key of [...new Set([...left.keys(), ...right.keys()])].sort(compareBytes)) {
+          const x = left.get(key);
+          const y = right.get(key);
+          const path = prefix + key;
+          if (key.endsWith('/')) await compare(x, y, path);
+          else if (x && !y) emit({ path, status: 'deleted', oldSha: x.sha, oldMode: x.mode });
+          else if (!x && y) emit({ path, status: 'added', newSha: y.sha, newMode: y.mode, bytes: sizeOf(y.ref) });
+          else if (x && y && (x.sha !== y.sha || x.mode !== y.mode)) emit({ path, status: 'modified', oldSha: x.sha, newSha: y.sha, oldMode: x.mode, newMode: y.mode });
         }
       };
       await compare(baseCommit ? { sha: baseCommit.treeSha, ref: baseCommit.treeRef } : null, { sha: headCommit.treeSha, ref: headCommit.treeRef }, '');
@@ -1390,9 +1413,12 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       for (const [rawPath, content] of Object.entries((patch ?? files ?? {}) as Record<string, string | Uint8Array | null>)) {
         const path = normalizeSourcePath(rawPath);
         if (content === null || content === undefined) { next.delete(path); continue; }
-        next.set(path, { bytes: asBytes(content), mode: fileModes[path] ?? next.get(path)?.mode });
+        // The mode of the file it replaces, if that is one a file can have
+        const mode = next.get(path)?.mode;
+        next.set(path, { bytes: asBytes(content), mode: isFileMode(mode) ? mode : '100644' });
       }
       for (const [rawPath, mode] of Object.entries(fileModes)) {
+        if (!isFileMode(mode)) throw failure('source_mode_invalid', `Unsupported file mode ${mode}`);
         const path = normalizeSourcePath(rawPath);
         const file = next.get(path);
         if (file) next.set(path, { ...file, mode });
@@ -1413,6 +1439,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
      * read from a local object database) and optional annotated `tags` and move `ref`. Hashes are
      * verified on the way in; parent commits already in the repository seed known objects so new
      * branches upload only changed files. A ref move to a stored commit needs neither commits nor loaders.
+     * `dryRun` makes the same checks, reads no blob and stores nothing.
      */
     async importGit({
       ref,
@@ -1423,6 +1450,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       force = false,
       cas = false,
       allowUnignored = false,
+      dryRun = false,
       operationId,
       loadTree = notGiven('tree'),
       loadBlob = notGiven('blob'),
@@ -1441,13 +1469,15 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         const fields = parseGitCommit(commit.raw);
         for (const p of fields.parents) if (!incomingShas.has(p) || present.has(p)) seedCommits.add(p);
       }
-      for (const seedSha of seedCommits) {
-        if (seedCommits.size > 16) break;
+      for (const seedSha of [...seedCommits].slice(0, 16)) {
         const c = await commitOf(seedSha).catch(() => null);
         if (c) await flatFiles(c).catch(() => null);
       }
       const isPriv = await isPrivateLog();
+      const publicCheck = !isPriv && !allowUnignored;
       const prepared: PreparedCommit[] = [];
+      const checked: { readonly sha: string; readonly raw: Uint8Array }[] = [];
+      const checkedTrees = new Map<string, { readonly entries: readonly GitTreeEntry[] }>();
       for (const commit of commits) {
         const sha = gitObjectSha('commit', commit.raw);
         if (commit.sha && sha !== commit.sha) throw failure('source_commit_hash_mismatch', `Commit ${commit.sha} does not hash to its id`);
@@ -1455,7 +1485,12 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         const fields = parseGitCommit(commit.raw);
         let tree: StoredTree;
         try {
-          tree = await writeGitTree(fields.treeSha, { loadTree, loadBlob, publicCheck: !isPriv && !allowUnignored });
+          if (dryRun) {
+            await checkGitTree(fields.treeSha, { loadTree, publicCheck, pending: checkedTrees });
+            checked.push({ sha, raw: commit.raw });
+            continue;
+          }
+          tree = await writeGitTree(fields.treeSha, { loadTree, loadBlob, publicCheck });
         } catch (cause) {
           const error = cause as Caught;
           if (error?.code === 'source_secret_blocked') {
@@ -1471,6 +1506,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         if (tag.sha && sha !== tag.sha) throw failure('source_tag_hash_mismatch', `Tag ${tag.sha} does not hash to its id`);
         preparedTags.push({ sha, raw: tag.raw });
       }
+      if (dryRun) return { operationId: operationId ?? '', dryRun: true, ...await tryPush({ ref, newSha, commits: checked, tags: preparedTags, expectedOldSha, force, cas }) };
       return push({ ref, newSha, commits: prepared, tags: preparedTags, expectedOldSha, force, cas, operationId });
     },
 
@@ -1546,7 +1582,14 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
 
     push,
     request,
-    async deleteRef({ ref, expectedOldSha, operationId }) {
+    async deleteRef({ ref, expectedOldSha, dryRun = false, operationId }) {
+      if (dryRun) {
+        const [current, { defaultBranch }] = [(await query({ kind: 'resolve', ref }))?.sha ?? null, await query({ kind: 'refs', limit: 1 })];
+        const refused = ref === `refs/heads/${defaultBranch}` ? 'source:cannot_delete_default_branch'
+          : !current ? 'source:ref_not_found' : expectedOldSha && expectedOldSha !== current ? 'non_fast_forward' : null;
+        if (refused) throw failure(refused, `Source update rejected: ${refused}`);
+        return { ref, deleted: true };
+      }
       await submit(operationId, { action: 'deleteRef', ref, ...(expectedOldSha ? { expectedOldSha } : {}) });
       return { ref, deleted: true };
     },
@@ -1586,97 +1629,24 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     async setMirror({ url, lastSha, operationId } = {} as { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }) {
       await submit(operationId, { action: 'setMirror', url: url === null ? null : redactGitRemoteUrl(url), ...(lastSha ? { lastSha } : {}) });
     },
-    /** Read upstream template/remote metadata from `tendril.json` and `refs/remotes/upstream/<branch>`. */
-    async upstream({ ref } = {}) {
-      if (!(await isBound())) return null;
-      const head = await commitOf(ref ?? null);
-      type UpstreamManifestShape = { readonly upstream?: Record<string, unknown> | null; readonly upstreamUrl?: string };
-      let manifest: UpstreamManifestShape | null = null;
-      if (head) {
-        try {
-          const entry = await lookup(head, PAGE_MANIFEST_FILE);
-          if (entry && entry.mode !== TREE_MODE) {
-            const parsed = JSON.parse(decoder.decode(await readBlob(entry.sha, entry.ref, PAGE_MANIFEST_FILE))) as unknown;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as UpstreamManifestShape;
-          }
-        } catch { /* optional manifest */ }
-      }
-      const loaded = manifest as UpstreamManifestShape | null;
-      const raw = loaded?.upstream && typeof loaded.upstream === 'object' && !Array.isArray(loaded.upstream) ? loaded.upstream : null;
-      const url = (raw?.url as string | undefined) || loaded?.upstreamUrl || null;
-      if (!url) return null;
-      const branch = typeof raw?.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
-      const trackedRefSha = (await query({ kind: 'resolve', ref: `refs/remotes/upstream/${branch}` }))?.sha ?? null;
-      return {
-        name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : 'upstream',
-        url: redactGitRemoteUrl(url),
-        ...(typeof raw?.logId === 'string' && /^[0-9a-f]{64}$/u.test(raw.logId) ? { logId: raw.logId } : {}),
-        ...(raw?.kind === 'home-bundle' ? { kind: 'home-bundle' as const } : {}),
-        ...(typeof raw?.releaseKey === 'string' ? { releaseKey: raw.releaseKey } : {}),
-        ...(raw?.releaseChannel && typeof raw.releaseChannel === 'object' && !Array.isArray(raw.releaseChannel)
-          ? { releaseChannel: raw.releaseChannel as Record<string, unknown> } : {}),
-        ...(typeof raw?.manifestHash === 'string' && /^[0-9a-f]{64}$/u.test(raw.manifestHash) ? { manifestHash: raw.manifestHash } : {}),
-        branch,
-        baseCommitSha: trackedRefSha || (typeof raw?.baseCommitSha === 'string' && /^[0-9a-f]{40}$/u.test(raw.baseCommitSha) ? raw.baseCommitSha : null),
-        baseReleaseRev: typeof raw?.baseReleaseRev === 'number' && Number.isInteger(raw.baseReleaseRev) ? raw.baseReleaseRev : null,
-        baseTreeRoot: typeof raw?.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
-        policy: raw?.policy === 'auto' || raw?.policy === 'auto-ff' || raw?.policy === 'manual' ? raw.policy : 'prompt',
-        ...(Array.isArray(raw?.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter((s): s is string => typeof s === 'string') } : {}),
-      };
-    },
-    /** True when `ancestorSha` is reachable from `descendantSha` by walking commit parents. */
-    async isAncestor(ancestorSha, descendantSha, { maxDepth = 512 } = {}) {
-      if (!ancestorSha || !descendantSha) return false;
-      if (ancestorSha === descendantSha) return true;
-      const visited = new Set([descendantSha]);
-      const queue = [descendantSha];
-      let steps = 0;
-      while (queue.length && steps < maxDepth) {
-        const cur = queue.shift()!;
-        steps++;
-        const commit = await commitOf(cur);
-        if (!commit) continue;
-        for (const parent of commit.parents ?? []) {
-          if (parent === ancestorSha) return true;
-          if (!visited.has(parent)) {
-            visited.add(parent);
-            queue.push(parent);
-          }
-        }
-      }
-      return false;
-    },
     /** Classify local branch vs upstream base/tip: `{ status, localSha, baseSha, ahead, behind }`. */
-    async divergence({ branch = 'main', baseSha = null, upstreamSha = null, maxDepth = 256 } = {}) {
+    async divergence({ branch = 'main', baseSha = null, upstreamSha = null } = {}) {
       const localSha = (await query({ kind: 'resolve', ref: `refs/heads/${branch}` }))?.sha ?? null;
-      const effectiveBase = baseSha ?? (await query({ kind: 'resolve', ref: `refs/remotes/upstream/${branch}` }))?.sha ?? null;
-      if (!localSha) return { status: 'untracked', localSha: null, baseSha: effectiveBase, ahead: 0, behind: upstreamSha ? 1 : 0 };
-      if (upstreamSha && localSha === upstreamSha) return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead: 0, behind: 0 };
-      if (!effectiveBase) return { status: upstreamSha ? 'diverged' : 'untracked', localSha, baseSha: null, ahead: 1, behind: upstreamSha ? 1 : 0 };
-      if (localSha === effectiveBase) {
-        return { status: upstreamSha && upstreamSha !== localSha ? 'fast-forward' : 'up-to-date', localSha, baseSha: effectiveBase, ahead: 0, behind: upstreamSha && upstreamSha !== localSha ? 1 : 0 };
+      const moved = Boolean(upstreamSha && upstreamSha !== baseSha);
+      const answer = (status: 'up-to-date' | 'fast-forward' | 'diverged' | 'untracked', ahead: number, behind: number) => ({ status, localSha, baseSha, ahead, behind });
+      if (!localSha) return answer('untracked', 0, upstreamSha ? 1 : 0);
+      if (localSha === upstreamSha) return answer('up-to-date', 0, 0);
+      if (!baseSha) return answer(upstreamSha ? 'diverged' : 'untracked', 1, upstreamSha ? 1 : 0);
+      if (localSha === baseSha) return answer(moved ? 'fast-forward' : 'up-to-date', 0, moved ? 1 : 0);
+      const descends = (await query({ kind: 'ancestry', ancestor: baseSha, descendant: localSha }))?.isAncestor === true;
+      // The local commits since the base, as far as they are counted
+      const seen = new Set([localSha]);
+      for (let level = [localSha]; level.length > 0 && seen.size < MAX_SOURCE_PAGE;) {
+        const { commits } = await query({ kind: 'commits', shas: level });
+        level = [...new Set(commits.flatMap(commit => commit.parents))].filter(sha => sha !== baseSha && !seen.has(sha)).slice(0, MAX_SOURCE_PAGE - seen.size);
+        for (const sha of level) seen.add(sha);
       }
-      // Count local commits since effectiveBase (BFS bounded by maxDepth).
-      let ahead = 0;
-      let reachesBase = false;
-      const visited = new Set([localSha]);
-      const queue = [localSha];
-      while (queue.length && visited.size <= maxDepth) {
-        const cur = queue.shift()!;
-        if (cur === effectiveBase) { reachesBase = true; continue; }
-        ahead++;
-        const commit = await commitOf(cur);
-        if (!commit) continue;
-        for (const parent of commit.parents ?? []) {
-          if (parent === effectiveBase) { reachesBase = true; continue; }
-          if (!visited.has(parent)) { visited.add(parent); queue.push(parent); }
-        }
-      }
-      if (!reachesBase) return { status: 'diverged', localSha, baseSha: effectiveBase, ahead: Math.max(1, ahead), behind: upstreamSha ? 1 : 0 };
-      if (upstreamSha && upstreamSha !== effectiveBase) {
-        return { status: ahead === 0 ? 'fast-forward' : 'diverged', localSha, baseSha: effectiveBase, ahead, behind: 1 };
-      }
-      return { status: 'up-to-date', localSha, baseSha: effectiveBase, ahead, behind: 0 };
+      return answer(descends && !moved ? 'up-to-date' : 'diverged', seen.size, descends ? Number(moved) : upstreamSha ? 1 : 0);
     },
   };
   return Object.freeze(repo);

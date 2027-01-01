@@ -1,11 +1,11 @@
 // An agent asks to publish and read a private area of a page: who asks, what it would read, and one
 // button to allow it, one to decline. The same view serves Home (its notices and Access to connected
-// pages, helpers/home-access.mjs) and a page's own Devices and access (helpers/devices-view.mjs).
+// pages, helpers/home-access.ts) and a page's own Devices and access (helpers/devices-view.ts).
 // `list` and `answer` are the owner's `homePages.asks|answerAsk` or `groups.asks|answer`.
 import { el, icon } from '../ui/design.ts';
 import { accessFeedback } from './access-feedback.ts';
 
-/** A request as the owner's methods list it (session/log-group-asks.mjs `GroupAsk`). */
+/** A request as the owner's methods list it (session/log-group-asks.ts `GroupAsk`). */
 export interface AgentAsk {
   group: string;
   label: string;

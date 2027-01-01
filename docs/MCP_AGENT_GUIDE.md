@@ -143,8 +143,8 @@ So does anything that shares a site, port or files of the person's computer.
    after the owner's own sign-in the host attests the browser's keys, the browser joins the log
    with the role the owner grant gives (`admin` by default), and the agent seals it the page
    keys. Further devices, Paranoid-mode approval and invites
-   use the same log admission. Keep the starter's connection component (`connection.mjs`,
-   `connect-view.mjs`): opening the page connects, with no approval screen. Never
+   use the same log admission. Keep the starter's connection component (`connection.ts`,
+   `connect-view.ts`): opening the page connects, with no approval screen. Never
    ship separate request/connect buttons. Ordinary Save depends on local durable
    storage, not on the agent program, a native process, a peer or finality.
    Design views that fit the data; a JSON or field-by-field record editor is a

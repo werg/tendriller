@@ -1,12 +1,12 @@
 /**
  * The name line: "You'll appear here as Ada Lovelace · Edit · Stay anonymous".
  *
- * It tells a person, editably, how others will see them on this page (session/log-names.mjs):
+ * It tells a person, editably, how others will see them on this page (session/log-names.ts):
  * their chosen name, or "Anonymous · 3f2a" (a short alias of their device key). Edit opens an
  * inline field (Enter saves, Escape cancels); saving updates their name everywhere, or with "Only
  * on this page" just here. "Stay anonymous" is one click. It never blocks: pages put it on join
  * screens (an invite, waiting for approval, a guest's first write) and beside the person's own
- * entry in the members list. It uses the design system (ui/design.mjs) only.
+ * entry in the members list. It uses the design system (ui/design.ts) only.
  *
  * `mountNameLine(container, { call, onChange, keep, invite })`: `call(name, ...args)` reaches the
  * page owner's methods (`name.state`, `name.choose`). With `keep` (where nothing else asks: Home's
@@ -41,7 +41,7 @@ const textButton = (text: string, action: string, onClick: () => void): HTMLButt
   return b;
 };
 
-/** What the line shows of `name.state` (session/log-names.mjs `PageNameState`). */
+/** What the line shows of `name.state` (session/log-names.ts `PageNameState`). */
 export interface NameState {
   mode?: 'member' | 'guest' | 'visitor' | 'agent';
   acknowledged?: boolean;

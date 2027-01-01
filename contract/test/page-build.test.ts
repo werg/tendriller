@@ -58,3 +58,10 @@ test('a release says what the page is in its configuration and document', async 
   assert.match(text('index.html'), /<title>Corner shop<\/title>.*Rome/u);
   assert.equal(built?.files?.find(({ path }) => path === 'index.html')?.size, built?.entries?.find(({ path }) => path === 'index.html')?.bytes.byteLength);
 });
+
+test("a page's domain is checked whichever language it is written in", async () => {
+  for (const name of ['domain.ts', 'domain.mjs']) {
+    const problems = await problemsOf({ [name]: 'export const definition = { at: Date.now() };\n' });
+    assert.ok(problems.some(({ path, line }) => path === name && line === 1), JSON.stringify(problems));
+  }
+});

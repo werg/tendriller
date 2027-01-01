@@ -22,15 +22,17 @@ import { TENDRIL_ID_RE } from "../ids";
 import { pageLogParanoid } from "../log-service";
 import type { Tendril } from "../tendril";
 import {
+  answerOf,
   preflightUnits,
   runAudioCompute,
   runChatCompute,
   runChatComputeStream,
   runDecideCompute,
   runEmbedCompute,
-  type PageAiResultEnvelope,
+  UsageMeter,
 } from "./compute";
 import {
+  defaultModelForProviderTask,
   PAGE_AI_CURATED_MODELS,
   parsePageAiTasks,
   providerSupportsTaskNatively,
@@ -165,21 +167,25 @@ export async function upsertPageAiConfig(
     });
   }
 
-  const provider = validatePageAiProvider(input.provider);
+  // What a change leaves out stays as it is. Another owner's settings are not carried over
+  const current = await env.ACCOUNTS.prepare("SELECT * FROM page_ai_configs WHERE page_id = ? AND account_id = ?")
+    .bind(pageId, accountId).first<PageAiConfigRecord>();
+  const provider = validatePageAiProvider(input.provider ?? current?.provider);
+  const kept = current?.provider === provider ? current : null;
   if (isByokProvider(provider) && !ent.quotas.cloudAgentByok) {
     throw new HttpError(402, "byok_plan_required", "BYOK provider keys require a Pro or Team plan.");
   }
 
   const modelsObj = isPlainObject(input.models) ? input.models : {};
-  const chatModel = validateTaskModel(provider, "chat", input.chatModel ?? modelsObj.chat);
-  const decideModel = validateTaskModel(provider, "decide", input.decideModel ?? modelsObj.decide);
-  const embedModel = validateTaskModel(provider, "embed", input.embedModel ?? modelsObj.embed);
-  const audioModel = validateTaskModel(provider, "audio", input.audioModel ?? modelsObj.audio);
-  const tasks = parsePageAiTasks(input.tasks);
-  const callerPolicy = validatePageAiCallerPolicy(input.callerPolicy);
-  const dailyUnitCap = validatePageAiDailyCap(input.dailyUnitCap);
+  const chatModel = validateTaskModel(provider, "chat", input.chatModel ?? modelsObj.chat ?? kept?.default_chat_model);
+  const decideModel = validateTaskModel(provider, "decide", input.decideModel ?? modelsObj.decide ?? kept?.default_decide_model);
+  const embedModel = validateTaskModel(provider, "embed", input.embedModel ?? modelsObj.embed ?? kept?.default_embed_model);
+  const audioModel = validateTaskModel(provider, "audio", input.audioModel ?? modelsObj.audio ?? kept?.default_audio_model);
+  const tasks = parsePageAiTasks({ ...(current ? parsePageAiTasks(current.tasks_json) : {}), ...(isPlainObject(input.tasks) ? input.tasks : {}) });
+  const callerPolicy = validatePageAiCallerPolicy(input.callerPolicy ?? current?.caller_policy);
+  const dailyUnitCap = validatePageAiDailyCap(input.dailyUnitCap ?? current?.daily_unit_cap);
   const enabled = input.enabled === false ? 0 : 1;
-  const allowModelOverride = input.allowModelOverride === false ? 0 : 1;
+  const allowModelOverride = typeof input.allowModelOverride === "boolean" ? +input.allowModelOverride : current?.allow_model_override ?? 1;
   const now = Date.now();
 
   await env.ACCOUNTS.prepare(
@@ -187,6 +193,7 @@ export async function upsertPageAiConfig(
       (page_id, account_id, enabled, provider, default_chat_model, default_decide_model, default_embed_model, default_audio_model, tasks_json, caller_policy, daily_unit_cap, allow_model_override, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(page_id) DO UPDATE SET
+       account_id = excluded.account_id,
        enabled = excluded.enabled,
        provider = excluded.provider,
        default_chat_model = excluded.default_chat_model,
@@ -403,13 +410,17 @@ export async function handlePageAi(
   const body = await readJson(req, maxBodyBytes);
   if (!isPlainObject(body)) throw new HttpError(400, "invalid_body", "Expected JSON object.");
 
+  const configuredProvider = effectiveProviderForTask(row, task);
   const provider = effectiveProviderForTask(row, task, body.provider);
+  if (provider !== configuredProvider && !row.allow_model_override) {
+    throw new HttpError(403, "model_override_disabled", "This page does not allow overriding its configured AI provider.");
+  }
   const isByok = isByokProvider(provider);
   if (isByok && !ent.quotas.cloudAgentByok) {
     throw new HttpError(402, "byok_plan_required", "BYOK compute requires a Pro or Team plan.");
   }
 
-  let modelId = configuredModelForTask(row, task);
+  let modelId = provider === configuredProvider ? configuredModelForTask(row, task) : defaultModelForProviderTask(provider, task);
   if (typeof body.model === "string" && body.model.trim()) {
     if (!row.allow_model_override) {
       throw new HttpError(403, "model_override_disabled", "This page does not allow overriding its configured AI model.");
@@ -448,77 +459,31 @@ export async function handlePageAi(
     );
   }
 
+  const meter = new UsageMeter(isByok ? 0 : reservedUnits);
   const execCtx = {
     env: t.env,
+    meter,
     ownerAccountId: ownerAccount,
     provider,
     modelId,
     allowByok: ent.quotas.cloudAgentByok,
   };
-
-  if (task === "chat" && body.stream === true) {
-    return runChatComputeStream(execCtx, body, {
-      signal: req.signal,
-      onSettle: async unitsCharged => {
-        const billedDaily = Math.max(1, unitsCharged);
-        if (billedDaily !== reservedUnits) {
-          await settleDailyUnits(t.env.ACCOUNTS, t.tid, today, billedDaily - reservedUnits, Date.now());
-        }
-        if (!isByok && unitsCharged > 0) {
-          await recordAccountUsage(t.env, ownerAccount, { cloudAgentTurns: unitsCharged }, now).catch(err => {
-            console.error("Failed to record streamed Page AI compute units", err);
-          });
-        }
-      },
-      onFail: async () => {
-        await settleDailyUnits(t.env.ACCOUNTS, t.tid, today, -reservedUnits, Date.now());
-      },
-    });
-  }
-
-  let result: PageAiResultEnvelope;
-  try {
-    switch (task) {
-      case "chat":
-        result = await runChatCompute(execCtx, body, req.signal);
-        break;
-      case "decide":
-        result = await runDecideCompute(execCtx, body, req.signal);
-        break;
-      case "embed":
-        result = await runEmbedCompute(execCtx, body, req.signal);
-        break;
-      case "audio":
-        result = await runAudioCompute(execCtx, body, req.signal);
-        break;
+  /** Put what the call came to in the place of its reservation. */
+  const settle = async (): Promise<void> => {
+    const units = meter.units;
+    await settleDailyUnits(t.env.ACCOUNTS, t.tid, today, (units === null ? 0 : Math.max(1, units)) - reservedUnits, Date.now());
+    if (!isByok && units) {
+      await recordAccountUsage(t.env, ownerAccount, { cloudAgentTurns: units }, now).catch(err => {
+        console.error("Failed to record Page AI compute units", err);
+      });
     }
-  } catch (err) {
-    // Refund reserved daily units on failed upstream/validation call
-    await settleDailyUnits(t.env.ACCOUNTS, t.tid, today, -reservedUnits, Date.now());
-    throw err;
-  }
+  };
 
-  // Reconcile actual billed units vs pre-flight reservation
-  const billedDaily = Math.max(1, result.unitsCharged);
-  if (billedDaily !== reservedUnits) {
-    await settleDailyUnits(t.env.ACCOUNTS, t.tid, today, billedDaily - reservedUnits, Date.now());
-  }
-  if (!isByok && result.unitsCharged > 0) {
-    await recordAccountUsage(t.env, ownerAccount, { cloudAgentTurns: result.unitsCharged }, now).catch(err => {
-      console.error("Failed to record Page AI compute units", err);
-    });
-  }
+  if (task === "chat" && body.stream === true) return runChatComputeStream(execCtx, body, { signal: req.signal, onEnd: settle });
 
-  return json({
-    ok: result.ok,
-    task: result.task,
-    provider: result.provider,
-    model: result.model,
-    isByok: result.isByok,
-    unitsCharged: result.unitsCharged,
-    ...(result.usage ? { usage: result.usage } : {}),
-    ...result.payload,
-  });
+  const run = { chat: runChatCompute, decide: runDecideCompute, embed: runEmbedCompute, audio: runAudioCompute }[task];
+  try { return json(answerOf(await run(execCtx, body, req.signal))); }
+  finally { await settle(); }
 }
 
 /** Daily pruning of old per-page AI daily counters (>7 days). */

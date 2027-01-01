@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { publishReducers } from './reducer-publish.ts';
 import { localHubRunner } from './hub-launch.ts';
@@ -71,8 +71,8 @@ function resolveContained(rootDir: string, relPath: unknown, label: string): str
   if (typeof relPath !== 'string' || !relPath.trim()) throw fail('tool_manifest_invalid', `${label} must be a relative path.`);
   const full = resolve(rootDir, relPath);
   const rel = relative(rootDir, full);
-  if (!rel || rel.startsWith('..') || rel.includes('\0')) {
-    throw fail('tool_manifest_invalid', `${label} ("${relPath}") escapes its tool directory.`);
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) || rel.includes('\0')) {
+    throw fail('tool_manifest_invalid', `${label} ("${relPath}") is outside ${rootDir}.`);
   }
   return full;
 }
@@ -102,7 +102,7 @@ export async function discoverRepoTools(repoRoot: string): Promise<RepoTool[]> {
     const reducerPath = raw.reducer ? resolveContained(dir, raw.reducer, `${id}.reducer`) : null;
     const viewPath = raw.view ? resolveContained(dir, raw.view, `${id}.view`) : null;
     const actionsPath = raw.actions ? resolveContained(dir, raw.actions, `${id}.actions`) : null;
-    const watchPaths = Array.isArray(raw.watch) ? raw.watch.map((p: unknown) => resolve(repoRoot, String(p))) : [];
+    const watchPaths = Array.isArray(raw.watch) ? raw.watch.map((p: unknown) => resolveContained(resolve(repoRoot), p, `${id}.watch`)) : [];
     const onWatchChange = typeof raw.onWatchChange === 'string' && raw.onWatchChange.trim() ? raw.onWatchChange.trim() : null;
     const watchDebounceMs = typeof raw.watchDebounceMs === 'number' && Number.isFinite(raw.watchDebounceMs)
       ? Math.max(250, Math.min(60_000, raw.watchDebounceMs))
@@ -366,7 +366,8 @@ export async function syncRepoTools(
 }
 
 export interface StartRepoToolWatchersOptions {
-  onTrigger?: (tool: RepoTool, actionName: string, info: { changedFile: string }) => unknown;
+  /** Handles its own failures. */
+  onTrigger?: (tool: RepoTool, actionName: string, info: { changedFile: string }) => void;
   signal?: AbortSignal;
 }
 
@@ -397,14 +398,17 @@ export async function startRepoToolWatchers(
       if (prior) clearTimeout(prior);
       timers.set(tool.id, setTimeout(() => {
         timers.delete(tool.id);
-        if (!signal?.aborted) void Promise.resolve(onTrigger?.(tool, tool.onWatchChange!, { changedFile: file })).catch(() => {});
+        if (!signal?.aborted) onTrigger?.(tool, tool.onWatchChange!, { changedFile: file });
       }, tool.watchDebounceMs));
     };
 
     // Group watched files by parent directory so atomic save/rename editors still fire events reliably.
     const byDir = new Map<string, Set<string>>();
     for (const target of tool.watchPaths) {
-      if (!existsSync(target)) continue;
+      if (!existsSync(target)) {
+        console.error(`Tool ${tool.id} watches ${target}, which does not exist. "watch" takes file paths, not patterns.`);
+        continue;
+      }
       const dir = dirname(target);
       const name = basename(target);
       let names = byDir.get(dir);
@@ -419,16 +423,18 @@ export async function startRepoToolWatchers(
         const w = watch(dir, { persistent: false }, (_ev, filename) => {
           if (!filename || names.has(String(filename))) trigger(join(dir, String(filename ?? '')));
         });
-        w.on('error', () => {});
+        w.on('error', (error: Error) => console.error(`Tool ${tool.id} stopped watching ${dir}: ${error.message}`));
         watchers.push(w);
-      } catch { /* ignore unsupported watch paths */ }
+      } catch (error) {
+        console.error(`Tool ${tool.id} cannot watch ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
   return { toolCount: tools.length, close: stopAll };
 }
 
-// ---- Self-Building Repo Tools (`tendril hub tool new | docs | apply`) ----
+// ---- Self-Building Repo Tools (`tendril hub tool new | docs | sync`) ----
 
 export interface ScaffoldRepoToolOptions {
   readonly title?: string;
@@ -463,8 +469,9 @@ export async function scaffoldRepoTool(
   if (!TOOL_KINDS.has(kind)) {
     throw fail('tool_kind_invalid', `Invalid --kind "${kind}". Use interactive, preview, dashboard, editor, inspector, or custom.`);
   }
-  const title = (options.title?.trim() || id.split(/[-_]+/u).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
-  const description = options.description?.trim() || `${title} composable repo tool.`;
+  const oneLine = (text: string | undefined) => text?.replace(/\s+/gu, ' ').trim();
+  const title = (oneLine(options.title) || id.split(/[-_]+/u).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
+  const description = oneLine(options.description) || `${title} composable repo tool.`;
   const topic = `tool/${id}`;
   const dir = join(resolve(repoRoot), '.tendriller', 'tools', id);
   const manifestPath = join(dir, 'tool.json');
@@ -496,7 +503,13 @@ export async function scaffoldRepoTool(
         '  const wrap = document.createElement(\'section\');',
         '  wrap.style.cssText = \'padding:16px;font:14px/1.5 system-ui,sans-serif;display:grid;gap:12px;\';',
         '  const header = document.createElement(\'header\');',
-        '  header.innerHTML = `<h2 style="margin:0">${tool?.title ?? ' + JSON.stringify(title) + '}</h2><p style="margin:4px 0 0;opacity:.75">${tool?.description ?? ' + JSON.stringify(description) + '}</p>`;',
+        '  const h2 = document.createElement(\'h2\');',
+        '  h2.style.margin = \'0\';',
+        '  h2.textContent = tool?.title ?? ' + JSON.stringify(title) + ';',
+        '  const p = document.createElement(\'p\');',
+        '  p.style.cssText = \'margin:4px 0 0;opacity:.75\';',
+        '  p.textContent = tool?.description ?? ' + JSON.stringify(description) + ';',
+        '  header.append(h2, p);',
         '  const pre = document.createElement(\'pre\');',
         '  pre.style.cssText = \'margin:0;padding:12px;border-radius:8px;background:rgba(127,127,127,.12);overflow:auto;\';',
         '  const form = document.createElement(\'form\');',
@@ -633,7 +646,7 @@ export async function scaffoldRepoTool(
     '## Commands',
     '',
     '```sh',
-    `tendril hub tool apply ${id}        # Validate manifest + ESM syntax and sync to Project Hub`,
+    `tendril hub tool sync ${id}         # Validate manifest + ESM syntax and sync to Project Hub`,
     `tendril hub tool docs ${id}         # Show manifest, README, and declared host actions`,
     ...(options.withReducer ? [`tendril hub tool query ${id}        # Read current ${topic} state`, `tendril hub tool submit ${id} '{"action":"note","text":"Hello"}'`] : []),
     ...(options.withActions ? [`tendril hub tool run ${id} status   # Run host action`] : []),
@@ -650,7 +663,7 @@ export async function scaffoldRepoTool(
     topic,
     dir,
     files,
-    next: `Edit ${dir}, then validate and publish with \`tendril hub tool apply ${id}\`.`,
+    next: `Edit ${dir}, then validate and publish with \`tendril hub tool sync ${id}\`.`,
   };
 }
 

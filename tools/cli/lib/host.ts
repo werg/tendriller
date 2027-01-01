@@ -10,11 +10,12 @@
 import { spawn } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { constants, existsSync, unwatchFile, watchFile } from 'node:fs';
-import { chmod, cp, link, mkdir, open, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { chmod, cp, link, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { DatabaseSync } from 'node:sqlite';
 import { unpackTarGz } from '@tendriller/core/archive';
 import { createReleaseDownloader, extractVerifiedTarGz } from '@tendriller/core/release-verify';
 import type { Flags } from './args.ts';
@@ -58,6 +59,11 @@ export interface Status {
   at?: string;
   problem?: string;
   upgradeFailed?: UpgradeFailure;
+  /** What runs now, and why host.json or secrets.json as they are cannot be used instead. */
+  publicBase?: string;
+  pageDomain?: string;
+  port?: number;
+  configError?: string;
 }
 
 /** A release's sealed manifest, as far as installing reads it. */
@@ -141,7 +147,18 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 async function hostConfig(directory: string): Promise<HostConfig> {
   const config = (await readJson(paths(directory).config, null)) as HostConfig | null;
   if (!config) throw failure('host_not_initialized', `There is no host in ${directory}. Start with: tendril host init --origin https://SERVICE --pages PAGES_DOMAIN`);
-  if (config.format !== 'tendriller-host/v1') throw failure('host_config_unknown', `${paths(directory).config} was written by another version of tendril.`);
+  return checkedConfig(config, paths(directory).config);
+}
+
+function checkedConfig(value: unknown, path: string): HostConfig {
+  const config = value as HostConfig | null;
+  if (config?.format !== 'tendriller-host/v1') throw failure('host_config_unknown', `${path} was written by another version of tendril.`);
+  const wrong = !URL.canParse(config.publicBase) ? 'publicBase'
+    : typeof config.pageDomain !== 'string' || !config.pageDomain ? 'pageDomain'
+      : !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ? 'port'
+        : !COMMIT.test(config.release) ? 'release'
+          : !config.variables || typeof config.variables !== 'object' || Array.isArray(config.variables) ? 'variables' : null;
+  if (wrong) throw failure('host_config_invalid', `${path} has no usable ${wrong}.`);
   return config;
 }
 
@@ -224,26 +241,28 @@ export async function installRelease(
   const archive = (await downloader.download(deployment.file, deployment.sha256, deployment.size, true)) as Uint8Array;
   const staged = `${target}.${process.pid}.new`;
   await rm(staged, { recursive: true, force: true });
-  extractVerifiedTarGz(archive, staged, { expectedSha256: deployment.sha256, maxTotalBytes: 1024 * 1024 * 1024 });
-  const engine = join(staged, 'dist', 'engine');
-  const proof = (await readJson(join(engine, 'provenance.json'), {})) as Provenance;
-  if (proof.source !== commit || proof.dirty !== false) throw failure('host_release_invalid', `The engine in release ${commit} was not built from it.`);
-  for (const [file, expected] of Object.entries(proof.files ?? {}))
-    if (createHash('sha256').update(await readFile(join(engine, file))).digest('hex') !== expected) throw failure('host_release_invalid', `The engine file ${file} failed verification.`);
-  if (!proof.files?.['self-host.json'] || !existsSync(join(engine, 'self-host.json')))
-    throw failure('host_release_too_old', `Release ${commit} predates self-hosting on this machine. Choose a newer one.`);
-  // Pages keep the runtime they were published with, so a new release carries the earlier ones along
-  await carryRuntimes(directory, staged);
-  const release: Release = {
-    commit,
-    version: manifest.version,
-    compositionId: manifest.composition?.id,
-    storageRevision: proof.storageSchemaRevision,
-    manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
-  };
-  await writeJson(join(staged, 'release.json'), release);
-  await rename(staged, target);
-  return release;
+  try {
+    extractVerifiedTarGz(archive, staged, { expectedSha256: deployment.sha256, maxTotalBytes: 1024 * 1024 * 1024 });
+    const engine = join(staged, 'dist', 'engine');
+    const proof = (await readJson(join(engine, 'provenance.json'), {})) as Provenance;
+    if (proof.source !== commit || proof.dirty !== false) throw failure('host_release_invalid', `The engine in release ${commit} was not built from it.`);
+    for (const [file, expected] of Object.entries(proof.files ?? {}))
+      if (createHash('sha256').update(await readFile(join(engine, file))).digest('hex') !== expected) throw failure('host_release_invalid', `The engine file ${file} failed verification.`);
+    if (!proof.files?.['self-host.json'] || !existsSync(join(engine, 'self-host.json')))
+      throw failure('host_release_too_old', `Release ${commit} predates self-hosting on this machine. Choose a newer one.`);
+    // Pages keep the runtime they were published with, so a new release carries the earlier ones along
+    await carryRuntimes(directory, staged);
+    const release: Release = {
+      commit,
+      version: manifest.version,
+      compositionId: manifest.composition?.id,
+      storageRevision: proof.storageSchemaRevision,
+      manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
+    };
+    await writeJson(join(staged, 'release.json'), release);
+    await rename(staged, target);
+    return release;
+  } catch (error) { await rm(staged, { recursive: true, force: true }); throw error; }
 }
 
 async function carryRuntimes(directory: string, staged: string): Promise<void> {
@@ -503,27 +522,47 @@ export async function backupHost(directory: string, label: string, { now = new D
   const name = `${now.toISOString().replaceAll(/[:.]/gu, '-')}-${label}`;
   const target = join(directory, 'backups', name);
   await mkdir(join(directory, 'backups'), { recursive: true, mode: 0o700 });
-  await cp(at.data, `${target}.partial`, { recursive: true, mode: constants.COPYFILE_FICLONE });
-  await rename(`${target}.partial`, target);
+  // A copy that was cut short is as big as the data, and nothing else would ever remove it
+  for (const entry of await readdir(join(directory, 'backups')))
+    if (/^\d{4}-\d\d-\d\dT[\d-]+Z-before-[a-f0-9]{12}\.partial$/u.test(entry)) await rm(join(directory, 'backups', entry), { recursive: true, force: true });
+  try {
+    await cp(at.data, `${target}.partial`, { recursive: true, mode: constants.COPYFILE_FICLONE });
+    await rename(`${target}.partial`, target);
+  } catch (error) { await rm(`${target}.partial`, { recursive: true, force: true }); throw error; }
   // Only copies this function made for an upgrade are ever removed, oldest first
   const own = (await readdir(join(directory, 'backups'))).filter(entry => /^\d{4}-\d\d-\d\dT[\d-]+Z-before-[a-f0-9]{12}$/u.test(entry)).sort();
   for (const old of own.slice(0, -KEPT_BACKUPS)) await rm(join(directory, 'backups', old), { recursive: true });
   return target;
 }
 
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-};
+const isBusy = (error: unknown): boolean => ((error as { errcode?: number }).errcode ?? 0) % 256 === 5; // SQLITE_BUSY
 
-async function lockHost(at: ReturnType<typeof paths>): Promise<void> {
-  for (;;) {
-    try { const lock = await open(at.lock, 'wx', 0o600); await lock.writeFile(String(process.pid)); await lock.close(); return; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const pid = Number(await readFile(at.lock, 'utf8').catch(() => ''));
-    if (pid && alive(pid)) throw failure('host_running', `This host already runs as process ${pid}.`);
-    await rm(at.lock, { force: true });
-  }
+/** Hold the host's lock, or null while another process does. The system frees it however its holder ends. */
+async function holdLock(at: ReturnType<typeof paths>): Promise<DatabaseSync | null> {
+  const { DatabaseSync: Sqlite } = await import('node:sqlite');
+  const held = new Sqlite(`${at.lock}.sqlite`);
+  try { held.exec('PRAGMA busy_timeout = 1000; BEGIN IMMEDIATE'); return held; } // a `supervisor` check holds it for a moment
+  catch (error) { held.close(); if (isBusy(error)) return null; throw error; }
+}
+
+/** The process that runs this host now, or null. */
+async function supervisor(at: ReturnType<typeof paths>): Promise<number | null> {
+  if (!existsSync(`${at.lock}.sqlite`)) return null;
+  const held = await holdLock(at);
+  if (held) { held.close(); return null; }
+  return Number(await readFile(at.lock, 'utf8').catch(() => '')) || null;
+}
+
+/**
+ * Make this process the one that runs the host. Its id in `host.lock` is for people and for
+ * `upgrade`: it is no lock, because in a container each run may have the same id.
+ */
+async function lockHost(at: ReturnType<typeof paths>): Promise<() => Promise<void>> {
+  const held = await holdLock(at);
+  if (!held) throw failure('host_running', `This host already runs as process ${await readFile(at.lock, 'utf8').catch(() => '(starting)')}.`);
+  try { await writeFile(at.lock, String(process.pid), { mode: 0o600 }); }
+  catch (error) { held.close(); throw error; }
+  return async () => { await rm(at.lock, { force: true }); held.close(); };
 }
 
 /**
@@ -543,7 +582,7 @@ export async function runHost(
   const at = paths(directory);
   await hostConfig(directory);
   await mkdir(at.data, { recursive: true, mode: 0o700 });
-  await lockHost(at);
+  const unlock = await lockHost(at);
   let child: ReturnType<typeof serveWorkerd> | null = null;
   let events = 0;
   let wake = () => {};
@@ -555,13 +594,42 @@ export async function runHost(
     const timer = setTimeout(done, ms);
     wake = () => { clearTimeout(timer); done(); };
   });
-  const wanted = async () => (await Promise.all([at.config, at.secrets].map(file => readFile(file, 'utf8')))).join('\n');
+  interface Selection { text: string; config: HostConfig; secrets: Secrets }
+  /** What host.json and secrets.json ask for, if a host can run on it. */
+  const read = async (): Promise<Selection> => {
+    const [configText, secretsText] = await Promise.all([readFile(at.config, 'utf8'), readFile(at.secrets, 'utf8')]);
+    // The parser's own message quotes the file, and this one is logged
+    const parsed = (text: string, path: string): unknown => { try { return JSON.parse(text); } catch { throw failure('host_config_invalid', `${path} is not valid JSON.`); } };
+    const config = checkedConfig(parsed(configText, at.config), at.config);
+    const secrets = parsed(secretsText, at.secrets);
+    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) throw failure('host_config_invalid', `${at.secrets} is not an object of names and values.`);
+    if (!existsSync(join(at.release(config.release), 'release.json'))) throw failure('host_config_invalid', `${at.config} selects release ${config.release}, which is not installed. Use tendril host upgrade.`);
+    return { text: `${configText}\n${secretsText}`, config, secrets: secrets as Secrets };
+  };
+  let good: Selection | null = null;
+  let configError: string | undefined;
+  /** What to run: the files as they are, or as they last were when a host could run on them. */
+  const wanted = async (): Promise<Selection> => {
+    let problem: string | undefined;
+    try { good = await read(); }
+    catch (error) {
+      if (!good) throw error;
+      problem = (error as Error).message;
+    }
+    if (problem !== configError) {
+      configError = problem;
+      // Recorded first, so that `host status` already has it when the line is read
+      await status({ ...((await readJson(at.status, {})) as Status), configError });
+      log(problem ? `The host keeps its last good settings: ${problem}` : 'host.json and secrets.json can be used again');
+    }
+    return good;
+  };
   signal?.addEventListener('abort', notify, { once: true });
   for (const file of [at.config, at.secrets]) watchFile(file, { interval: 1000 }, notify);
   const status = (value: object) => writeJson(at.status, { ...value, supervisor: process.pid, at: new Date().toISOString() });
 
-  const start = async (config: HostConfig) => {
-    await writeJson(at.wrangler, await workerdConfig(directory, config, (await readJson(at.secrets)) as Secrets));
+  const start = async (config: HostConfig, secrets: Secrets) => {
+    await writeJson(at.wrangler, await workerdConfig(directory, config, secrets));
     const running = serveWorkerd(await ensureWorkerd(directory, { signal }), { config: at.wrangler, data: at.data, port: config.port, cwd: directory, log });
     running.exited.then(notify);
     return running;
@@ -586,8 +654,7 @@ export async function runHost(
   try {
     let delay = retryMs;
     while (!signal?.aborted) {
-      const selected = await wanted();
-      const config = await hostConfig(directory);
+      const { text: selected, config, secrets } = await wanted();
       const previous = (await readJson(at.status, {})) as Status;
       const upgrading = Boolean(previous.release && previous.release !== config.release);
       let backup: string | null = null;
@@ -603,7 +670,7 @@ export async function runHost(
         }
         if (backup) log(`Copied the data to ${backup}`);
       }
-      const running = child = await start(config);
+      const running = child = await start(config, secrets);
       const problem = await untilReady(config, running);
       if (signal?.aborted) break;
       if (problem) {
@@ -623,9 +690,9 @@ export async function runHost(
       }
       delay = retryMs;
       const keepFailure = previous.upgradeFailed && previous.release === config.release ? { upgradeFailed: previous.upgradeFailed } : {};
-      await status({ running: true, release: config.release, publicBase: config.publicBase, port: config.port, workerd: WORKERD.version, workerdProcess: running.pid, ...keepFailure });
+      await status({ running: true, release: config.release, publicBase: config.publicBase, pageDomain: config.pageDomain, port: config.port, workerd: WORKERD.version, workerdProcess: running.pid, ...keepFailure, ...(configError ? { configError } : {}) });
       log(`Ready: ${config.publicBase} on 127.0.0.1:${config.port}, release ${config.release.slice(0, 12)}`);
-      for (let since = events; !signal?.aborted && running.ended === null && await wanted() === selected; since = events) await pause(3_600_000, since);
+      for (let since = events; !signal?.aborted && running.ended === null && (await wanted()).text === selected; since = events) await pause(3_600_000, since);
       if (running.ended !== null && !signal?.aborted) { log(`workerd stopped (${running.ended}); starting it again`); await pause(delay); }
       await child?.stop();
     }
@@ -634,7 +701,7 @@ export async function runHost(
     signal?.removeEventListener('abort', notify);
     await child?.stop();
     await status({ ...((await readJson(at.status, {})) as Status), running: false, workerdProcess: null }).catch(() => {});
-    await rm(at.lock, { force: true });
+    await unlock();
   }
 }
 
@@ -662,8 +729,7 @@ export async function upgradeHost(
   await ensureWorkerd(directory, { fetcher, signal });
   const requested = new Date().toISOString();
   await writeJson(at.config, { ...await hostConfig(directory), release: commit });
-  const supervisor = Number(await readFile(at.lock, 'utf8').catch(() => ''));
-  if (!supervisor || !alive(supervisor)) return { upgraded: false, selected: commit, from, next: 'The host is stopped. It upgrades when it next runs.' };
+  if (!await supervisor(at)) return { upgraded: false, selected: commit, from, next: 'The host is stopped. It upgrades when it next runs.' };
   for (const deadline = Date.now() + waitMs; Date.now() < deadline; await new Promise(done => setTimeout(done, 250))) {
     signal?.throwIfAborted();
     const status = (await readJson(at.status, {})) as Status;
@@ -677,10 +743,12 @@ export async function upgradeHost(
 
 export async function hostStatus(directory: string) {
   const at = paths(directory);
-  const config = await hostConfig(directory);
   const status = (await readJson(at.status, {})) as Status;
-  const supervisor = Number(await readFile(at.lock, 'utf8').catch(() => ''));
-  const running = Boolean(supervisor && alive(supervisor));
+  const running = Boolean(await supervisor(at));
+  // A running host goes on with its last good settings, whatever host.json holds now
+  const config = running && status.configError && status.publicBase && status.pageDomain && status.port && status.release
+    ? { publicBase: status.publicBase, pageDomain: status.pageDomain, port: status.port, release: status.release }
+    : await hostConfig(directory);
   const answer = running
     ? await readiness(config).catch((error: Error): Readiness => ({ status: 0, body: { error: error.message } }))
     : null;
@@ -695,6 +763,7 @@ export async function hostStatus(directory: string) {
     ...(answer ? { creation: answer.body.creation?.available === true, ...(answer.status !== 200 ? { problem: answer.body.error ?? answer.body.mode } : {}) } : {}),
     ...(status.upgradeFailed ? { upgradeFailed: status.upgradeFailed } : {}),
     ...(status.problem ? { problem: status.problem } : {}),
+    ...(running && status.configError ? { configError: status.configError } : {}),
     data: at.data,
     backups: await readdir(join(directory, 'backups')).catch(() => [] as string[]),
   };

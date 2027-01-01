@@ -2,24 +2,18 @@
 // shared bridge contract types for conversation bridge consumers (`codex-queue.ts` and
 // `antigravity-bridge.ts`).
 
-import { sameAuthor } from '../shared/helpers/agent-requests.ts';
-import type { AgentPresenceSession, MessageRef } from '../shared/helpers/agent-requests.ts';
-import type { ConsumerExtensions, ConsumerSession, RetainedEvent } from '../shared/helpers/agent-consumer.ts';
+import { sameAuthor, shouldAgentRespond } from '@tendriller/kit/helpers/agent-requests';
+import type { AgentMessage, AgentPresenceSession, AgentRoster, MessageRef } from '@tendriller/kit/helpers/agent-requests';
+import type { ConsumerExtensions, ConsumerSession, RetainedEvent } from '@tendriller/kit/helpers/agent-consumer';
 
 export interface MessageEventPayload {
   channel?: unknown;
   to?: unknown;
+  toHandles?: unknown;
+  room?: unknown;
+  ask?: unknown;
   hopCount?: unknown;
   expectReply?: unknown;
-}
-
-export interface ExtractedQueueMessage {
-  author: string;
-  operationId: string;
-  channel: 'chat' | 'agents';
-  to: string[];
-  hopCount: number;
-  expectReply: boolean;
 }
 
 export interface AnsweredFeedItem {
@@ -107,18 +101,37 @@ export const payloadOf = (event: { readonly payload?: unknown }): MessageEventPa
 export const channelOf = (event: { readonly payload?: unknown }): 'chat' | 'agents' =>
   payloadOf(event)?.channel === 'agents' ? 'agents' : 'chat';
 
-/** Convert a retained `agent/message` event into the shape `shouldAgentRespond` expects. */
-export const messageOf = (event: Pick<RetainedEvent, 'author' | 'operationId' | 'payload'>): ExtractedQueueMessage => {
-  const payload = payloadOf(event);
-  return {
+/** Room of an `agent/message` event; undefined is `main`. */
+export const roomOf = (event: { readonly payload?: unknown }): string | undefined => {
+  const room = payloadOf(event)?.room;
+  return typeof room === 'string' && room && room !== 'main' ? room : undefined;
+};
+
+/**
+ * Whether the agent with this key should answer a retained `agent/message` event under the page
+ * roster (`shouldAgentRespond`). Its handle comes from the roster, so that a message to another
+ * handle on the same key is left to that one; where several have the key, only keys decide.
+ */
+export function shouldAnswerEvent(
+  event: Pick<RetainedEvent, 'author' | 'operationId' | 'payload'>,
+  { selfPublicKey, roster }: { readonly selfPublicKey: string; readonly roster: AgentRoster | null },
+): boolean {
+  const payload = payloadOf(event), room = roomOf(event);
+  const own = (roster?.agents ?? []).filter(agent => sameAuthor(agent.public_key ?? agent.publicKey, selfPublicKey));
+  const message: Partial<AgentMessage> = {
     author: event.author,
     operationId: event.operationId,
     channel: channelOf(event),
     to: Array.isArray(payload?.to) ? (payload.to as string[]) : [],
+    toHandles: Array.isArray(payload?.toHandles) ? (payload.toHandles as string[]) : [],
+    ...(room ? { room } : {}),
+    ...(payload?.ask ? { ask: payload.ask as AgentMessage['ask'] } : {}),
     hopCount: Number.isSafeInteger(payload?.hopCount) ? (payload?.hopCount as number) : 0,
     expectReply: payload?.expectReply !== false,
   };
-};
+  const handle = own.length === 1 ? own[0]?.handle : undefined;
+  return shouldAgentRespond(message, { selfPublicKey, roster, ...(handle ? { selfHandle: handle } : {}) });
+}
 
 /**
  * Set of `JSON.stringify([inReplyTo.author, inReplyTo.operationId])` keys already answered by

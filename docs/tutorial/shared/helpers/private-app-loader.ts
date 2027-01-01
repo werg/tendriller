@@ -904,13 +904,32 @@ export async function bootPrivateApp({
 
   const modules = releaseModules(opened);
   await modules.read(opened.entry);
-  const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, (opened.lazy?.length ?? 0) > 0 ? modules.patch : undefined);
+  /** The files the Service Worker has; `mountAll` hands it all that are here, one call after another. */
+  const served = new Set<string>();
+  let mounting: Promise<unknown> = Promise.resolve();
+  const mountAll = (): Promise<boolean> => {
+    const run = mounting.then(async () => {
+      const paths = [...opened.files.keys()];
+      const mounted = await mountInServiceWorker(opened.rootHash, opened.files, controller, (opened.lazy?.length ?? 0) > 0 ? modules.patch : undefined);
+      if (mounted) for (const path of paths) served.add(path);
+      return mounted;
+    });
+    mounting = run.catch(() => {});
+    return run;
+  };
+  const swMounted = await mountAll();
+  // The browser stops an idle Service Worker, which held these files in memory only: it asks for them again
+  if (swMounted) navigator.serviceWorker.addEventListener('message', event => {
+    const asked = event.data as { t?: unknown; releaseId?: unknown } | null;
+    if (asked?.t !== 'private_remount' || asked.releaseId !== opened.rootHash) return;
+    void mountAll().then(mounted => event.ports[0]?.postMessage({ ok: mounted }), () => event.ports[0]?.postMessage({ ok: false }));
+  });
   const blobUrls = new Map<string, string>();
   const styleNodes: Element[] = [];
 
   const assetUrl = async (path: string): Promise<string | null> => {
     const clean = String(path).replace(/^\.\//u, '');
-    if (swMounted && opened.files.has(clean)) {
+    if (swMounted && served.has(clean)) {
       return new URL(`_tendril/private/${opened.rootHash}/${clean}`, absBaseUrl).href;
     }
     if (blobUrls.has(clean)) return blobUrls.get(clean) as string;
@@ -968,9 +987,10 @@ export async function bootPrivateApp({
   const moduleUrl = async (path: string): Promise<string | null> => {
     const clean = String(path).replace(/^\.\//u, '');
     if (!modules.has(clean)) return null;
-    // The Service Worker serves what it was given: a module read since then has to go there too
-    if (await modules.read(clean) && swMounted) await mountInServiceWorker(opened.rootHash, opened.files, controller, modules.patch);
-    return swMounted ? assetUrl(clean) : buildBlobModule(clean);
+    await modules.read(clean);
+    // The Service Worker serves what it was given: what was read since then, here or for a worker, has to go there too
+    if (swMounted && ([...opened.files.keys()].every(file => served.has(file)) || await mountAll())) return assetUrl(clean);
+    return buildBlobModule(clean);
   };
   /**
    * Where a worker of the release can be started from. A worker cannot ask this page for modules, so

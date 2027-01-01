@@ -50,7 +50,7 @@ fixture's page identities and would deliver their work into the next run's host.
 | `--report PATH` | Report file (default `.results/chaos/chaos-SEED.json`). Evidence goes in the sibling directory of the same name |
 | `--replay REPORT.json` | Re-run exactly the action log of an earlier report |
 | `--shrink [--shrink-budget 40] [--shrink-attempts 1]` | After a failure, delta-debug the action log to a minimal sequence that still fails. For a timing-dependent failure, `--shrink-attempts N` counts a candidate as failing if any of N runs fails |
-| `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.mjs). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
+| `--network` | Add packet-fault actions from the [Docker network lab](../test/e2e/network-qualification/faults.ts). They are only available inside that lab's container; elsewhere the run prints that they are disabled and records the limit |
 | `--preset chaos\|navigation\|membership\|network\|stress\|tabs\|slow\|media\|features\|history\|keys\|open\|hosted\|forks` | Action weights. `chaos` (default) is the registry as defined; `navigation` adds same-document card navigation among drafts, reloads and publications; `membership` favours people joining, being approved and removed; `network` favours traffic shaping, dropped sockets and clock skew; `stress` is sustained concurrent load without kills, pauses or restarts; `tabs` opens and closes many tabs per profile (`tabChurn`); `slow` adds operations whose reducer call runs for seconds (see [Slow reducer preset](#slow-reducer-preset)); `media` and `features` add a call page (see [Media and feature presets](#media-and-feature-presets)); `history`, `keys`, `open`, `hosted` and `forks` exercise checkpoints, key rotation, open-write pages, hosted MCP and forks (see [History, open-write, hosted MCP and fork presets](#history-open-write-hosted-mcp-and-fork-presets)) |
 | `--no-accounts`, `--no-shaping`, `--no-skew` | Leave out the other-account actions, the front-Worker traffic shaping actions, or agent clock skew (all on by default) |
 | `--rate-limit N` | Raise the host's rate limits to at least N (stress runs with many participants) |
@@ -92,7 +92,7 @@ it takes no notes, reloads or navigation until it is approved. A friend navigate
 pages it was approved on. Heal completes approvals and invites that did not finish (for example because the
 guest was offline), using the harness owner profile, and never reopens a page for a device that was removed from it.
 
-Traffic shaping happens in the shared front Worker (`scripts/harness/front-worker.mjs`, also used
+Traffic shaping happens in the shared front Worker (`scripts/harness/front-worker.ts`, also used
 by `npm run bench`). It shapes HTTP requests and WebSocket messages between browsers or the
 agent program and the host. It does not touch direct peer-to-peer RTC traffic; packet-level
 faults remain the Docker lab's job. Its random draws are seeded, but which request draws which
@@ -123,7 +123,7 @@ agent's `query notes` for every page:
 - `no-page-errors`: no uncaught page error, unhandled rejection or crash. Console
   errors are reported separately (`messages.consoleErrors`), and known benign messages
   from deliberate offline or restart are counted under an allowlist
-  (`DEFAULT_CONSOLE_ALLOWLIST` in `test/chaos/invariants.mjs`).
+  (`DEFAULT_CONSOLE_ALLOWLIST` in `test/chaos/invariants.ts`).
 - `draft-survives-reload`, `agent-restarts`: checked by the actions themselves.
 - `agent-stays-up`: the agent program never exits unless the harness stopped it. The
   violation carries the end of its stderr; heal then starts it again.
@@ -195,7 +195,7 @@ previous heal (total, per minute, top routes, injected faults) and the agent pro
 memory. The report holds them as:
 
 - `metrics`: count, p50, p95, max and mean per sample name;
-- `budgets`: soft p95 budgets (`LATENCY_BUDGETS` in `test/chaos/report.mjs`). They are printed
+- `budgets`: soft p95 budgets (`LATENCY_BUDGETS` in `test/chaos/report.ts`). They are printed
   when exceeded but never fail a run: chaos timings include injected faults and a shared CPU;
 - `host` and `resources`: request volume per heal and memory over time;
 - `scenarios`: the samples in the `npm run bench` result shape, one run per observation, so
@@ -212,7 +212,7 @@ comparison, separate run modes.
 ## Slow reducer preset
 
 `--preset slow` exercises long reducer calls. It is not ported to the page log yet: its driver
-(`installSlowReducer` in `test/chaos/driver.mjs`) still binds the topic by submitting to the
+(`installSlowReducer` in `test/chaos/driver.ts`) still binds the topic by submitting to the
 `chronolog.reducers.default` topic with a per-binding budget of 40,000 fuel ticks. On the page log a
 binding is an on-log `bind` register (`log.bind`, `tendril reducers`), and a per-binding fuel budget is
 not on the page log yet. The design is: on first use per page, `reducer.slow` installs a `slow` topic
@@ -231,19 +231,19 @@ presets plan what they planned before.
 `--preset media` and `--preset features` need a fixture with a media page: a fresh `--fixture`
 directory is prepared with one `call` template page beside the notes pages, and every profile is
 launched with Chromium's fake camera, microphone and screen capture. Media actions
-(`media.*`, `viewer.*` in `test/chaos/actions.mjs`) weigh 0 in the registry, so the other presets
+(`media.*`, `viewer.*` in `test/chaos/actions.ts`) weigh 0 in the registry, so the other presets
 plan exactly what they planned before. `media` makes participants open the call, join (a tile
 shows the page member's name, shared by one account's devices, and names its device key, which the
 harness matches against the key each call tab recorded), toggle camera, microphone and screen share, reload, close and leave, under
 dropped sockets, offline spells, shaping, agent kills and host restarts. One call tab in five
 cannot create `RTCPeerConnection`s (a strict-NAT stand-in: there is no TURN locally), so the
-no-link path (captions and chat, no media) is exercised too. At each heal every call tab is observed (`test/chaos/media.mjs`): a
+no-link path (captions and chat, no media) is exercised too. At each heal every call tab is observed (`test/chaos/media.ts`): a
 tile counts as receiving media only if frames of the stream it shows are actually rendered
 (`requestVideoFrameCallback` on a probe fed the tile's own `MediaStream`), its brightness tells a
 live camera from a disabled one, and inbound audio packets and energy come from the receivers of
 that stream. The invariants (`call-*`, `participants-visible`, `media-flows`, `camera-state-shown`,
 `mute-state-shown`, `muted-is-silent`, `screen-share-delivered`, `relay-honest`, `left-disappears`)
-are checked by `checkCallViews` in `test/chaos/invariants.mjs`. `features` mixes read-only
+are checked by `checkCallViews` in `test/chaos/invariants.ts`. `features` mixes read-only
 invitees (`viewer.join` creates a "Can read" invite in an owner tab; `viewer.write` tries Save, and
 when the page refuses, submits through the page's application backend like a modified client;
 `viewer-never-writes`, `viewer-reads`) with a lighter call workload and the usual faults.
@@ -255,16 +255,14 @@ panel (the shared devices view).
 ## History, open-write, hosted MCP and fork presets
 
 These presets weigh actions that are 0 everywhere else, so the other presets plan what they planned
-before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.mjs`, their
-executors and heal checks in `history.mjs`, `open.mjs`, `hosted.mjs` and `forks.mjs`.
+before. Their pure parts (actions, invariant checks) are in `test/chaos/*-actions.ts`, their
+executors and heal checks in `history.ts`, `open.ts`, `hosted.ts` and `forks.ts`.
 
 Parts of these presets still drive commands the page log has replaced or does not have yet, so they are
-not ported: `release.recover` calls `publication-history` and `publication-recover`, `open.close` calls
-`admission close` and `admission submit`, and `source.publish` calls `derive`. The CLI does not have
-those commands, so those actions end as `error` entries. The open page is
-created with `--access write-anonymous` and no admission schedule (history admission is not on the page log yet), and
-`open.close` has weight 0 in the `open`, `hosted` and `forks` presets, so none of them plans it. The `history` and `keys` actions that only save notes and open pages (`history.fill`,
-`history.join`, `history.lateOp`) run on the page log.
+not ported: `release.recover` calls `publication-history` and `publication-recover`, and `source.publish`
+calls `derive`. The CLI does not have those commands, so those actions end as `error` entries. The
+`history` and `keys` actions that only save notes and open pages (`history.fill`, `history.join`,
+`history.lateOp`) run on the page log.
 
 - `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-64 notes in one
   `data load`, sometimes 256 in four), `history.join` (a brand-new owner browser joins a page with a
@@ -279,16 +277,10 @@ created with `--access write-anonymous` and no admission schedule (history admis
   `revoked-writes-refused` and `removal-wipes-device`. Pages are created with the default `visible` key
   history: Tendriller has no switch for `from-join`, so "a joiner cannot read pre-join content" is not tested.
 - `--preset open`: the fixture gets an agent-created open-write page (`square`: `--access write-anonymous`, a
-  public log, with a `signed-frontier` history schedule signed by the agent, which the page log does not take yet; setup checks that its deploy is
-  served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
+  public log; setup checks that its deploy is served and writable to an anonymous visitor). `open.visit` opens its bare origin in a
   browser profile without an account cookie (an anonymous visitor), `open.anonWrite` saves there online or
-  offline, `open.memberWrite` saves as the agent, and `open.close` (weight 0 until history admission is on the
-  page log) closes the history (`admission close` then `admission submit`, through a moment 0-20 s ago). An anonymous note stamped at or before the
-  frontier that the agent had not applied is *closed*; one it applied between its two reads around the
-  close is uncertain. Invariants: `closed-anon-excluded` (a closed note's original operation ID is never
-  applied; an explicitly requested new intent may be), and at heal `open-member-writes-kept`, `open-peers-agree` and
-  `open-readiness-settles` (each visitor tab's waiting-history and excluded dependency counts are
-  recorded).
+  offline, and `open.memberWrite` saves as the agent. Invariants at heal: `open-member-writes-kept`,
+  `open-peers-agree` and `open-readiness-settles` (each visitor tab's catch-up state is recorded).
 - `--preset hosted`: the open page plus hosted MCP. `mcp.connect` mints an OAuth grant and token in the
   isolated host (the synthetic client is configured with `applications:read applications:write`; the
   grant's ML-KEM-768 wrap key travels sealed in the token's `wk` claim, as the token endpoint does), seals a
@@ -336,7 +328,7 @@ invariant as the original. The minimal sequence is written as its own replayable
 
 ## Add an action or invariant
 
-1. **Action** (`test/chaos/actions.mjs`, `ACTIONS`): a `weight`, a pure `pre(model)`, a
+1. **Action** (`test/chaos/actions.ts`, `ACTIONS`): a `weight`, a pure `pre(model)`, a
    `plan(rng, model, context)` that draws every random choice into parameters, and an
    `effect(model, params, result)`. Effects that change the model's structure (which actors
    are running, open, online, where they are, who is a member) must depend only on `params`,
@@ -344,7 +336,7 @@ invariant as the original. The minimal sequence is written as its own replayable
    example a note's status). Extend `paramsStillValid` for every parameter that names a
    profile, tab or administrator tab, so replays and shrinking skip entries that no longer fit.
    - A feature that changes the world for everyone (shaping, accounts, skew) gets a model
-     config flag (`createModel({ ... })`, set from `scripts/test-chaos.mjs`) checked in `pre`,
+     config flag (`createModel({ ... })`, set from `scripts/test-chaos.ts`) checked in `pre`,
      on by default with a `--no-…` switch.
    - Membership and policy decisions come from an administrator device: plan an `admin`
      `{ profile, tab }` from an online owner tab on that page (`adminTabs`/`pickAdmin`) and run
@@ -354,13 +346,13 @@ invariant as the original. The minimal sequence is written as its own replayable
    - Give the action a weight in each preset where it belongs (`PRESETS`): `membership`,
      `network`, `stress`. A feature-specific preset is fine when the default weights would
      rarely draw the action.
-2. **Executor** (`test/chaos/driver.mjs`, `EXECUTORS`, same name): perform it, return a
+2. **Executor** (`test/chaos/driver.ts`, `EXECUTORS`, same name): perform it, return a
    JSON-serializable result plus `violations` for anything the action observes directly.
    Record latencies with `sample(runtime, 'area.metric', ms)`; they appear in `metrics`,
    in `budgets` if listed in `LATENCY_BUDGETS`, and in bench-comparable `scenarios`.
-3. **Invariant** (`test/chaos/invariants.mjs`): add its name and one-sentence claim to
+3. **Invariant** (`test/chaos/invariants.ts`): add its name and one-sentence claim to
    `INVARIANTS`, and write the check as a pure function over observations there. Call it from
-   the runner (`test/chaos/runner.mjs`): `sweep` (after every action; safety), or heal
+   the runner (`test/chaos/runner.ts`): `sweep` (after every action; safety), or heal
    (`membershipAndViews` for checks that need a converged world). Every evaluation calls
    `count(name)`, so an invariant that was never exercised reports `not-checked`, not `passed`.
    State a claim's tolerance explicitly (for example removal checks allow the agent's clock skew
@@ -379,7 +371,7 @@ invariant as the original. The minimal sequence is written as its own replayable
 Its runner can start chaos in place of a qualification profile:
 
 ```sh
-node test/e2e/network-qualification/run.mjs --output NEW_DIR --artifact-root . \
+node test/e2e/network-qualification/run.ts --output NEW_DIR --artifact-root . \
   --memory-mib 4096 --cpus 2 "--chaos=--seed 7 --steps 40 --browsers 2"
 ```
 

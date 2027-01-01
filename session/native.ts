@@ -454,8 +454,7 @@ async function supervise(
         rtcStreams.clear();
       };
       client.rtcCleanup = cleanupRtc;
-      const pumpRtcStream = (streamId: string, stream: TunnelDataStream, ownedByClient: boolean): void => {
-        const pumpAbort = new AbortController();
+      const pumpRtcStream = (streamId: string, stream: TunnelDataStream, ownedByClient: boolean, pumpAbort = new AbortController()): void => {
         rtcStreams.set(streamId, { stream, ownedByClient, abort: pumpAbort });
         void (async () => {
           try {
@@ -553,18 +552,23 @@ async function supervise(
           }
           try {
             const opened = handle.streams.open(label, { ordered: ordered !== false });
+            // Listed while it connects: it counts against the limit, and the client's close or disconnect reaches it
+            const abort = new AbortController();
+            rtcStreams.set(streamId, { stream: opened, ownedByClient: true, abort });
             void (async () => {
               const deadline = Date.now() + 5_000;
-              while (String(opened.readyState) === 'connecting' && !opened.signal?.aborted && !client.failed && !socket.destroyed && Date.now() < deadline) {
+              while (String(opened.readyState) === 'connecting' && !opened.signal?.aborted && !abort.signal.aborted && Date.now() < deadline) {
                 await new Promise(resolve => setTimeout(resolve, 10));
               }
-              if (String(opened.readyState) !== 'open' || opened.signal?.aborted || client.failed || socket.destroyed) {
+              if (abort.signal.aborted) return; // Whoever aborted it closed the stream
+              if (String(opened.readyState) !== 'open' || opened.signal?.aborted) {
+                rtcStreams.delete(streamId);
                 try { opened.close(); } catch {}
                 sendRtc({ type: 'rtc-stream-close', streamId });
                 return;
               }
               sendRtc({ type: 'rtc-stream-open-ack', streamId });
-              pumpRtcStream(streamId, opened, true);
+              pumpRtcStream(streamId, opened, true, abort);
             })();
           } catch {
             sendRtc({ type: 'rtc-stream-close', streamId });
@@ -964,7 +968,7 @@ export async function attachNativeSession<Session extends NativeAttachedSession 
     const stream: TunnelDataStream = {
       label,
       get readyState() { return state; },
-      bufferedAmount: 0,
+      get bufferedAmount() { return socket.writableLength; },
       signal: abort.signal,
       send(data) {
         if (state !== 'open' || closed) throw failure('OWNER_UNREACHABLE', 'Direct peer stream is not open.');
@@ -1221,8 +1225,9 @@ export async function attachNativeSession<Session extends NativeAttachedSession 
 
 const TRUSTED_LOCAL_BINDING_FILE = 'local-caller.json';
 const sleep = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise<void>((resolvePromise, reject) => {
-  const timer = setTimeout(resolvePromise, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  const aborted = (): void => { clearTimeout(timer); reject(signal?.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', aborted); resolvePromise(); }, ms);
+  signal?.addEventListener('abort', aborted, { once: true });
 });
 
 /**

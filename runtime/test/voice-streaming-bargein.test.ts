@@ -1,10 +1,10 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.ts';
 import { SpeechTextChunker, sanitizeForSpeech } from '../src/voice/speech-streamer.ts';
 import { BargeInDetector, isLikelySelfEcho, isStopOnlyCommand } from '../src/voice/barge-in.ts';
-import { AGENT_INTERRUPT_TOPIC, ChatStreamController } from '../src/utility/chat-streams.ts';
+import { ChatStreamController } from '../src/utility/chat-streams.ts';
 import type { SpeechOutputStream } from '../src/voice/types.ts';
 
 const outputBuilt = await build({
@@ -74,6 +74,12 @@ test('SpeechTextChunker updateFullText handles snapshot streams without duplicat
     ['Second sentence arrived cleanly.'],
   );
   assert.deepEqual(chunker.finish(), []);
+});
+
+test('SpeechTextChunker follows a snapshot rewritten in the part not spoken yet', () => {
+  const chunker = new SpeechTextChunker({ firstSentenceMinChars: 10 });
+  assert.deepEqual(chunker.updateFullText('First sentence is ready. Now the old endi'), ['First sentence is ready.']);
+  assert.deepEqual(chunker.updateFullText('First sentence is ready. Now the new ending reads cleanly. '), ['Now the new ending reads cleanly.']);
 });
 
 test('sanitizeForSpeech removes markdown syntax, URLs, and code fences cleanly', () => {
@@ -372,7 +378,6 @@ test('ChatStreamController streams relays and signals to speech, deduplicates du
   });
   assert.equal(late.alreadyHandledForSpeech, true);
 
-  assert.equal(AGENT_INTERRUPT_TOPIC, 'agent/interrupt');
   currentRoom = 'other';
   autoSpeak = false;
   clock += 20_000;
@@ -423,4 +428,108 @@ test('ChatStreamController unified speech pipeline queues non-streamed durable r
   assert.equal(spoken.at(-1)?.immediate, true);
 
   controller.dispose();
+});
+
+// ── Replies whose voice opens late, fails, or is stopped on its own ──
+
+function speechHarness(openSpeechStream: () => Promise<SpeechOutputStream | null>) {
+  let clock = 1_000;
+  const spoken: string[] = [];
+  const snapshots: string[][] = [];
+  const controller = new ChatStreamController({
+    getRoom: () => 'main',
+    isAutoSpeak: () => true,
+    openSpeechStream,
+    speakText: text => { spoken.push(text); return true; },
+    sendInterruptSignal() {},
+    onChange: next => { snapshots.push(next.map(stream => stream.id)); },
+    staleMs: 10_000,
+    now: () => clock,
+  });
+  return { controller, spoken, snapshots, advance(ms: number) { clock += ms; } };
+}
+
+function recordingStream(log: string[]): SpeechOutputStream {
+  return {
+    active: true, spokenText: '',
+    push(delta) { log.push(`push:${delta}`); },
+    update(text) { log.push(`update:${text}`); },
+    end() { log.push('end'); },
+    abort() { log.push('abort'); },
+  };
+}
+
+test('a reply that finishes while the voice is still opening is spoken once', async () => {
+  const log: string[] = [];
+  let open!: (stream: SpeechOutputStream | null) => void;
+  const h = speechHarness(() => new Promise(resolve => { open = resolve; }));
+  const relay = h.controller.beginRelayStream({ requestId: 'r1', senderHandle: 'cloud' });
+  relay.pushDelta('Short answer.');
+  relay.finish('Short answer.');
+  h.controller.handleDurableAgentMessage({ id: 'm1', replyTo: 'r1', senderHandle: 'cloud', role: 'agent', text: 'Short answer.' }, true);
+  open(recordingStream(log));
+  await tick();
+  assert.deepEqual(log, ['update:Short answer.', 'end']);
+  assert.deepEqual(h.spoken, []);
+  h.controller.dispose();
+});
+
+test('a reply whose voice could not open is spoken from its saved message', async () => {
+  for (const savedFirst of [true, false]) {
+    let open!: (stream: SpeechOutputStream | null) => void;
+    const h = speechHarness(() => new Promise(resolve => { open = resolve; }));
+    const relay = h.controller.beginRelayStream({ requestId: 'r1', senderHandle: 'cloud' });
+    relay.pushDelta('Short answer.');
+    relay.finish('Short answer.');
+    const save = () => h.controller.handleDurableAgentMessage({ id: 'm1', replyTo: 'r1', senderHandle: 'cloud', role: 'agent', text: 'Short answer.' }, true);
+    if (savedFirst) save();
+    open(null);
+    await tick();
+    if (!savedFirst) save();
+    await tick();
+    assert.deepEqual(h.spoken, ['Short answer.'], savedFirst ? 'message first' : 'voice failure first');
+    h.controller.dispose();
+  }
+});
+
+test('a second saved reply to the same request is spoken on its own', async () => {
+  const h = speechHarness(async () => recordingStream([]));
+  const relay = h.controller.beginRelayStream({ requestId: 'r1', senderHandle: 'cloud' });
+  relay.pushDelta('First part.');
+  await tick();
+  const message = { replyTo: 'r1', senderHandle: 'cloud', role: 'agent' as const };
+  h.controller.handleDurableAgentMessage({ id: 'm1', ...message, text: 'First part.' }, true);
+  h.controller.handleDurableAgentMessage({ id: 'm2', ...message, text: 'One more thing.' }, true);
+  await tick();
+  assert.deepEqual(h.spoken, ['One more thing.']);
+  h.controller.dispose();
+});
+
+test('an interrupted stream without a message id stays stopped until that agent starts another', async () => {
+  const h = speechHarness(async () => null);
+  h.controller.handleSignalFrame('agent', 'codex', { text: 'A long expl', seq: 4 });
+  assert.equal(h.controller.interrupt('sig:agent'), true);
+  assert.equal(h.controller.interrupt('sig:agent'), false, 'already interrupted');
+  h.controller.handleSignalFrame('agent', 'codex', { text: 'A long explanation', seq: 5 });
+  assert.equal(h.controller.snapshot()[0]?.status, 'interrupted');
+  h.controller.handleSignalFrame('agent', 'codex', { text: 'A new reply', seq: 1 });
+  assert.deepEqual(h.controller.snapshot().map(({ text, status }) => ({ text, status })), [{ text: 'A new reply', status: 'streaming' }]);
+  h.controller.dispose();
+});
+
+test('a relay that thinks for long stays visible and interruptible; a silent signal stream is swept', async () => {
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  try {
+    const h = speechHarness(async () => null);
+    const relay = h.controller.beginRelayStream({ requestId: 'slow', senderHandle: 'cloud' });
+    h.controller.handleSignalFrame('agent', 'codex', { text: 'Gone quiet', seq: 1 });
+    h.advance(60_000);
+    mock.timers.tick(10_000);
+    assert.deepEqual(h.controller.snapshot().map(stream => stream.id), ['relay:slow']);
+    relay.pushDelta('Finally.');
+    assert.equal(h.controller.snapshot()[0]?.text, 'Finally.');
+    assert.equal(h.controller.interruptAll('user_stop'), 1);
+    assert.equal(relay.signal.aborted, true);
+    h.controller.dispose();
+  } finally { mock.timers.reset(); }
 });

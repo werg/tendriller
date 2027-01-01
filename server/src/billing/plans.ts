@@ -260,20 +260,33 @@ export function currentUsagePeriod(now = Date.now()): { period: string; resetsAt
   return { period, resetsAt };
 }
 
-/** Estimate accrued PAYG overage spend in integer cents (rounded up to whole cents). */
+/** The period before this one. */
+export function previousUsagePeriod(now = Date.now()): string {
+  const date = new Date(now);
+  return currentUsagePeriod(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1)).period;
+}
+
+/** An account's own monthly allowances, where they differ from its plan's (`accounts`). */
+export interface AllowanceOverrides {
+  readonly media_bytes_cap?: number | null;
+  readonly mcp_call_cap?: number | null;
+  readonly cloud_agent_turn_cap?: number | null;
+}
+
+/** Estimate accrued PAYG overage spend in integer cents (rounded up to whole cents), past what the account has included. */
 export function estimateOverageCents(
   plan: PlanId,
   usage: { mediaBytes: number; mcpCalls: number; cloudAgentTurns?: number },
+  own: AllowanceOverrides = {},
 ): { mediaCents: number; mcpCents: number; cloudTurnCents: number; totalCents: number; mediaOverageBytes: number; mcpOverageCalls: number; cloudOverageTurns: number } {
   const q = planSpec(plan).quotas;
   if (!q.paygAllowed) {
     return { mediaCents: 0, mcpCents: 0, cloudTurnCents: 0, totalCents: 0, mediaOverageBytes: 0, mcpOverageCalls: 0, cloudOverageTurns: 0 };
   }
-  const mediaOverageBytes = q.mediaBytesPerMonth !== null ? Math.max(0, usage.mediaBytes - q.mediaBytesPerMonth) : 0;
-  const mcpOverageCalls = q.mcpCallsPerMonth !== null ? Math.max(0, usage.mcpCalls - q.mcpCallsPerMonth) : 0;
-  const cloudOverageTurns = q.cloudAgentHostedTurnsPerMonth !== null
-    ? Math.max(0, (usage.cloudAgentTurns ?? 0) - q.cloudAgentHostedTurnsPerMonth)
-    : 0;
+  const past = (used: number, included: number | null): number => included === null ? 0 : Math.max(0, used - included);
+  const mediaOverageBytes = past(usage.mediaBytes, own.media_bytes_cap ?? q.mediaBytesPerMonth);
+  const mcpOverageCalls = past(usage.mcpCalls, own.mcp_call_cap ?? q.mcpCallsPerMonth);
+  const cloudOverageTurns = past(usage.cloudAgentTurns ?? 0, own.cloud_agent_turn_cap ?? q.cloudAgentHostedTurnsPerMonth);
   const mediaCents = mediaOverageBytes > 0 ? Math.ceil((mediaOverageBytes / GB) * q.paygMediaCentsPerGb) : 0;
   const mcpCents = mcpOverageCalls > 0 ? Math.ceil((mcpOverageCalls / 10_000) * q.paygMcpCentsPer10k) : 0;
   const cloudTurnCents = cloudOverageTurns > 0 && q.paygCloudTurnsCentsPer100 > 0

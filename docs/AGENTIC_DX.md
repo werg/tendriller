@@ -173,7 +173,7 @@ tendril config unset oscStatus --scope local
 # Scaffold, document, validate, and hot-apply a repo tool in seconds
 tendril hub tool new bench-viewer --title "Benchmarks" --with-reducer --with-actions
 tendril hub tool docs bench-viewer
-tendril hub tool apply bench-viewer
+tendril hub tool sync bench-viewer
 
 # Instant mobile handoff via crisp terminal Unicode QR code
 tendril qr https://my-hub.tendriller.site/

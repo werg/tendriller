@@ -1115,6 +1115,8 @@ export function forkExtensions(
         const desktopMeta = request.desktopMeta && typeof request.desktopMeta === 'object' ? request.desktopMeta : null;
         const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}/${cleanWindows ? 'cw' : 'full'}/${carryPrivateState ? 'priv' : 'pub'}`;
         if (!prepared.has(key)) {
+          // A sealed copy can hold many megabytes: keep the last few, for a target that asks again
+          for (const old of [...prepared.keys()].slice(0, -2)) prepared.delete(old);
           prepared.set(
             key,
             (async (): Promise<PreparedFork> => {

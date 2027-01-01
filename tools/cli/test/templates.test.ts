@@ -3,8 +3,10 @@ import { test, type TestContext } from 'node:test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { principalIdOf } from '@tendriller/core/principal';
 import type { SourceRepo } from '@tendriller/core/source';
-import { attachOrOpenPageSession, buildAndPublishWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/page-publish.ts';
+import { attachOrOpenPageSession, buildAndPublishWorkspacePage, createPageFromTemplate, initializeWorkspacePage, publishFromCommit, publishFromSource, syncTemplateInstances } from '../lib/page-publish.ts';
+import { copyTemplateToPage, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, listTemplates, loadTemplate, pageSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity } from '../lib/template-registry.ts';
 import type { ConversationReport } from '../lib/conversation-delivery.ts';
 import type { PageContext, Workspace } from '../lib/workspace.ts';
 import { parseArgs } from '../lib/args.ts';
@@ -43,12 +45,19 @@ function stubWorkspace(root: string) {
   const created: Record<string, unknown>[] = [];
   const workspace = fake<Workspace>({
     root, config: { pages }, paths: { pages: join(root, '.tendriller', 'pages') },
+    signer: async () => ({ publicKey: 'ab'.repeat(1952) }),
     async createPage(slug, body) { created.push({ slug, ...body }); pages[slug] = { id: `id${Object.keys(pages).length}`.padEnd(12, 'a') }; return { id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
     async page(slug) { if (!slug || !pages[slug]) throw Object.assign(Error('unknown'), { code: 'page_unknown' }); return { slug, id: pages[slug].id, page_url: `https://${slug}.pages.example/` }; },
     async pageContext(slug) { assert.ok(slug); return { page: { slug, id: pages[slug].id } }; },
   });
   return { workspace, created };
 }
+
+/** This workspace's agent, and a page session whose log shows who sent commit `sha`. */
+const ME = principalIdOf('ab'.repeat(1952))!;
+const sentBy = (authorHex: string, sha: string, outcome = 'accepted') => ({
+  history: async () => ({ commands: [{ authorHex, parts: [{ topic: 'source', outcome, input: { action: 'push', commits: [{ sha }] } }] }], next: '', more: false }),
+});
 
 test('historical custom publication runs the selected commit scripts and rejects encrypted custom builds', async t => {
   const root = await workspaceFolder(t);
@@ -74,10 +83,19 @@ test('historical custom publication runs the selected commit scripts and rejects
     summary: async () => ({ defaultBranch: 'main' }),
     readAllFiles: async () => ({ commit: { sha }, files }),
   });
-  await assert.rejects(() => publishFromCommit(workspace, 'demo', { repo, publicationMode: 'encrypted' }),
+  await assert.rejects(() => publishFromCommit(workspace, 'demo', { repo, publicationMode: 'encrypted', runCommitScripts: true }),
     { code: 'encrypted_publication_unsupported' });
-  const published = await publishFromCommit(workspace, 'demo', { repo, session: fake({}) }) as unknown as { pageBytes?: unknown };
-  assert.equal(published.pageBytes, 'historical build');
+  const publishing = (session: object, options: object = {}, from = repo) =>
+    publishFromCommit(workspace, 'demo', { repo: from, session: fake(session), ...options }) as unknown as Promise<{ pageBytes?: unknown }>;
+  assert.equal((await publishing(sentBy(ME, sha))).pageBytes, 'historical build', 'this agent sent the commit');
+  // Anyone may write any author into a Git commit; who signed the command that carried it is what counts
+  for (const session of [sentBy('b'.repeat(64), sha), sentBy(ME, 'c'.repeat(40)), sentBy(ME, sha, 'rejected'), {}]) {
+    await assert.rejects(publishing(session), { code: 'commit_scripts_refused', message: /build\.mjs and publish\.mjs.*--run-commit-scripts/u });
+  }
+  assert.equal((await publishing({}, { runCommitScripts: true })).pageBytes, 'historical build', 'asked for by name');
+  // What a mirror pulled is somebody else's, though this agent sent it
+  const mirrored = fake<SourceRepo>({ summary: async () => ({ defaultBranch: 'main', mirror: { url: 'https://git.example/x' } }), readAllFiles: async () => ({ commit: { sha }, files }) });
+  await assert.rejects(publishing(sentBy(ME, sha), {}, mirrored), { code: 'commit_scripts_refused' });
 
   const staticDir = join(root, 'static');
   await mkdir(staticDir);
@@ -666,4 +684,49 @@ test('in-log HTML interpolation escapes params, and a page\'s worker-extensions.
   }), 'params');
   assert.ok(plan.params);
   assert.equal((plan.params.configuration as { worker?: { extensions?: string } }).worker?.extensions, './worker-extensions.mjs');
+});
+
+test('a commit whose tendril.json names a file outside the page is refused before anything reads it', async t => {
+  const root = await workspaceFolder(t);
+  const { workspace } = stubWorkspace(root);
+  await workspace.createPage('demo', {});
+  await mkdir(join(root, '.tendriller', 'agent'), { recursive: true });
+  await writeFile(join(root, '.tendriller', 'agent', 'credential.json'), '{"token":"secret"}');
+  const outside = '../agent/credential.json';
+  for (const manifest of [
+    { copy: [outside] }, { entry: outside }, { html: outside }, { modules: [outside] }, { worker: outside },
+    { publication: { encryptedAssets: [outside] } }, { publication: { encryptedBlobs: { x: outside } } }, { copy: ['/etc/hostname'] },
+  ]) {
+    const files = new Map(Object.entries({
+      'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'demo', ...manifest }), 'page.mjs': '',
+    }).map(([name, text]) => [name, { mode: '100644', bytes: Buffer.from(text) }]));
+    const repo = fake<SourceRepo>({ summary: async () => ({ defaultBranch: 'main' }), readAllFiles: async () => ({ commit: { sha: 'a'.repeat(40) }, files }) });
+    await assert.rejects(publishFromCommit(workspace, 'demo', { repo, session: fake({}) }), { code: 'page_path_outside' }, JSON.stringify(manifest));
+  }
+});
+
+test('sync-template applies a changed topic config, keeps one the template does not declare, and says so', async t => {
+  const root = await workspaceFolder(t);
+  const { workspace } = stubWorkspace(root);
+  g.calls = [];
+  await rm(join(root, 'templates', 'tiny', 'domain.mjs')); // as above: a module is cached by its URL
+  await createPageFromTemplate(workspace, { template: 'tiny', slug: 'one' });
+  const id = workspace.config.pages!.one.id;
+  await mkdir(join(root, '.tendriller', 'pages', id), { recursive: true });
+  await writeFile(join(root, '.tendriller', 'pages', id, 'initialized.json'), '{}');
+  const module = 'cas:sha256-' + 'a'.repeat(64);
+  await writeFile(join(root, 'templates', 'tiny', 'domain.mjs'), `export const topics = {
+    changed: { module: '${module}', config: { max: 2 } }, same: { module: '${module}', config: { a: 1, b: 2 } }, kept: { module: '${module}' } };\n`);
+  const seen: { topics: Record<string, unknown> }[] = [];
+  const attach = async () => ({
+    session: { extensions: { call: async (name: string, args: unknown[]) => {
+      if (name === 'log.bindings') return { topics: { changed: { module, config: { max: 1 } }, same: { module, config: { b: 2, a: 1 } }, kept: { module, config: { by: 'owner' } } } };
+      if (name === 'log.bind') { seen.push(args[0] as { topics: Record<string, unknown> }); return { bound: 1, topics: {} }; }
+      throw Error(`unexpected ${name}`);
+    } } },
+    detach: async () => {},
+  });
+  const synced = (await syncTemplateInstances(workspace, { attach: fake(attach) })).instances[0];
+  assert.deepEqual(synced.reducers, { action: 'published', imports: [], topics: ['changed'], bound: 1, configs: ['changed'], keptConfigs: ['kept'] });
+  assert.deepEqual(seen.map(call => call.topics), [{ changed: { module, config: { max: 2 } } }]);
 });

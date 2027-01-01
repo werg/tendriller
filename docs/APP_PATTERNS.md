@@ -4,9 +4,9 @@ Start with [setup](BUILD_AN_APP.md), [ownership/bootstrap](SESSION_BOOTSTRAP.md)
 
 ## Connect the browser
 
-`worker.mjs` calls `servePageWorker` (`@tendriller/kit/helpers/page-worker`), which opens the page's log session with `openLogPage` (`@tendriller/core/log-page`) over the profile's IndexedDB store: a device that holds the page opens locally, then syncs with the page's log service. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.mjs` supplies the same stable profile for every document. Never gate Save on network, discovery, or native-provider reachability.
+`worker.mjs` calls `servePageWorker` (`@tendriller/kit/helpers/page-worker`), which opens the page's log session with `openLogPage` (`@tendriller/core/log-page`) over the profile's IndexedDB store: a device that holds the page opens locally, then syncs with the page's log service. `page.mjs` uses `openBrowserOwner` and installs `createApplicationBackend(session)` into the runtime. `shared/helpers/browser-profile.ts` supplies the same stable profile for every document. Never gate Save on network, discovery, or native-provider reachability.
 
-The Worker also serves the page owner's `admission.*` methods (`pageOwnerExtensions` from `@tendriller/core/log-admission`) as the session's `extensions`. A signed-in browser joins the log with the host's attestation and waits until an online member seals it the page's keys; mount `shared/helpers/devices-view.mjs` (`mountDevices({root, session, pageUrl, onAttention})`; `onAttention()` fires when a new device waits for this administrator or an admit/invite link is opened, so a page can bring its Devices sheet forward) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the paranoid-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
+The Worker also serves the page owner's `admission.*` methods (`pageOwnerExtensions` from `@tendriller/core/log-admission`) as the session's `extensions`. A signed-in browser joins the log with the host's attestation and waits until an online member seals it the page's keys; mount `shared/helpers/devices-view.ts` (`mountDevices({root, session, pageUrl, onAttention})`; `onAttention()` fires when a new device waits for this administrator or an admit/invite link is opened, so a page can bring its Devices sheet forward) for the waiting banner, devices and agents list, New device notices, Remove device (which always rotates every key group the device held), pending Approve, the paranoid-mode switch, invites and invite-link redemption. Device linking is one gesture: a waiting computer shows an "admit me" code and a member device shows a single-use invite, each rendered locally with `tendril.qrSvg(text, { sizePx, label })` and shown as a plain link when the URL is too long for a QR code. A same-account device is usually admitted automatically within seconds, so the code appears only after a short grace period. It re-renders each coherent `{topic:'admission', state}` notice; actions run in the owner. No ordering pause exists. SQL permission grants remain ordinary transactions, separate from crypto membership.
 
 ### Match an application-owned palette
 
@@ -224,7 +224,7 @@ still taken on trust alone, "proved" only with a checked proof and nothing taken
 "checked" only for `verified`, "proved" only for `proven`, and a plain fact with no step reads
 "Signed by Ada" with nothing to verify. "Check the proof again" says the proof holds only when it
 checked one and none failed. A peer's preview (`app.previews`) is labelled as
-that person's preview, never as checked. `scripts/test/trust.test.mjs` mutates each guard.
+that person's preview, never as checked. `scripts/test/trust.test.ts` mutates each guard.
 
 **Previews.** A write may carry a small picture of what its author saw, at most 16 KiB. A
 visitor who has not opened the view sees that picture rather than running anything. It is
@@ -260,15 +260,15 @@ three calls:
 The Worker lets only the page's own documents call `built`, never an app frame or a peer. It
 also accepts only a key it computed from a spec, in that spec's format. Without builds, `key`
 and `find` return null and `built` returns false, so the page shows no comparison. The Desktop's
-terminal records each compile this way (`claimCompile` in `build-note.mjs`, domain `os`, topic
-`os/desktop`). `scripts/test/builds-session.test.mjs` mutates each of these guards.
+terminal records each compile this way (`claimCompile` in `build-note.ts`, domain `os`, topic
+`os/desktop`). `scripts/test/builds-session.test.ts` mutates each of these guards.
 
 Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
 visitor fetches no program until something runs it. Images below the fold use
 `loading="lazy"`, and media from the log uses `whenNearScreen` with `createMediaUrlCache`
 (`@tendriller/kit/helpers/lazy-media`).
 
-`scripts/test/lazy-budgets.mjs` gives a template a budget for each stage (background, open,
+`scripts/test/lazy-budgets.ts` gives a template a budget for each stage (background, open,
 interact), and `lazy-conformance.test.mjs` replays a second device against that table.
 
 The Chronolog OS audit (`docs/notes/lazy-everywhere-audit.md` in Chronolog OS) lists every
@@ -281,12 +281,12 @@ remaining eager path, with its reason and size bound.
 - **Reviewed comparison/edit:** use `shared/ui/` list/detail, inspector and reviewed-edit examples for long domain content. Put previous/current/reviewed values beside one another. Submission captures the reviewed guard values; a new snapshot never silently edits the person's pending guard/draft.
 - **View-state persistence:** `createViewStore({storage,applicationId,profileId,viewId})` stores independent drafts and original operation references. Wrap unavailable/quota-failing browser storage with an honest visible fallback; do not claim a volatile draft survives reload.
 
-Build new views on the design foundation, `@tendriller/kit/ui/design` (`shared/ui/design.mjs`; guide:
+Build new views on the design foundation, `@tendriller/kit/ui/design` (`shared/ui/design.ts`; guide:
 `shared/ui/DESIGN.md`). It provides the app shell with a plain-language sync pill and a ⋯ menu for system
 tools, deep-linkable detail sheets, searchable collections, smart inputs with local and agent suggestions,
 schema-driven field editors, and `renderValue` for humane values. Serve the extracted starter over local
 HTTP and open `/shared/ui/showcase.html` for a living gallery with sample data. The lower-level reviewed-edit
-helpers below (`shared/ui/patterns.mjs`) remain available for long-text review and undo.
+helpers below (`shared/ui/patterns.ts`) remain available for long-text review and undo.
 
 ```js
 import {
@@ -301,7 +301,7 @@ import {
 | Compare | `mountComparison(container, { before, after, label? })` | Readable before/after text with explicit headings. Authored values are inserted as text. `close()` removes it. Adapt the presentation for domain fields or line-level code diffs. |
 | Inline edit, review and undo | `mountInlineReview(container, { label, value, onSave, onUndo? })` | Keeps an editable draft, previews exact before/after values, saves only reviewed text and offers undo only with an injected callback. The callbacks receive `{ before, after }`; confirm local durable storage (the signed operation exists) before returning `{ confirmed: true, value }`. `observe(value)` handles live values without resolving operations. Failure or uncertainty locks the editor until explicit `reconcile(confirmedValue)`; it does not resubmit or pretend a failed write was cancelled. `close()` stops rendering, not a dispatched command. |
 | Empty/loading/error | `mountViewState(container)` then `render({ phase, title, detail?, action? })` | `loading` exposes busy status, `error` exposes an alert, `empty` explains the next action, and `ready` hides the card. An optional action is `{ label, run }`; wire it to a real operation. `close()` removes the view. |
-| Connection | `mountConnectionView(container)` from `connect-view.mjs` | Use the real connection state and action. The specimen renders the same component; [the connection route](#connect-the-browser) stays authoritative. |
+| Connection | `mountConnectionView(container)` from `connect-view.ts` | Use the real connection state and action. The specimen renders the same component; [the connection route](#connect-the-browser) stays authoritative. |
 
 `renderDetail(record, container)` can return **`{ update(record), close() }`**.
 The detail stays mounted while the selected ID is unchanged; fresh coherent
@@ -500,7 +500,7 @@ const final = await op.finalized();             // minutes: the log's signer anc
 if (final.outcome === 'accepted') confirmClaim(); else showTaken(final.rejectionCode);
 ```
 
-The kit's `confirmTransaction(op, { onPending, signal })` (`shared/ui/finality.mjs`)
+The kit's `confirmTransaction(op, { onPending, signal })` (`shared/ui/finality.ts`)
 does the same thing in one call.
 
 Everything else, including saves, chat, edits, process input, file writes, installs, key
@@ -518,7 +518,7 @@ reload. Nothing waits for a verdict to do this.
   refusal itself; the notice leaves that write alone. Don't read the outcome and stay silent.
 - A page with its own place for refusals takes them all with `session.refusedWrites.tell({ show(refusal), hide(operationId) })`.
   `list()`, `dismiss(operationId)` and `sendAgain(operationId)` are beside it. The words the notice uses are in
-  `@tendriller/core/refused-writes` (`describeWrite`, `refusalWords`). The Desktop template does this (`refused-writes.mjs`).
+  `@tendriller/core/refused-writes` (`describeWrite`, `refusalWords`). The Desktop template does this (`refused-writes.ts`).
 - Give a write no person made (a reaction to an event, a report, a transcript) an operation ID that
   starts with `background.`. People are not told when it is refused; diagnostics count it.
 - Agents hear of their own refused writes in the next answer of the CLI and MCP; `tendril --page P refusals`
@@ -608,7 +608,7 @@ closure is not an operation token: an early call followed by a second call in
 original operation; finishing this UI lifecycle does not cancel, retry or declare
 the command accepted. Materialized outcomes remain revisable.
 
-`shared/helpers/submission-state.mjs` deliberately has no peer or current-global-read gate. Use `shared/cli-lifetime.mjs`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
+`shared/helpers/submission-state.ts` deliberately has no peer or current-global-read gate. Use `shared/cli-lifetime.ts`/owned signals for optional native process cleanup. Detaching a view cancels observation, not the durable proposal.
 
 ## 4. Ordinary schema and permission edits
 
@@ -626,17 +626,17 @@ A late earlier DDL transaction can revise an already displayed SQL outcome. Do n
 
 ## 5. Access posture, providers and reviewed media
 
-History admission (closing author time behind a signed frontier or quorum) is not on the page log yet, so the kit has no history panel. `shared/helpers/governance.mjs` (`mountGovernanceBanner({ root, session })`) reads the page's `admission.state` and stays hidden on a private, encrypted page; it says so when the page has no key groups (members only, not encrypted) or the owner's Hosted MCP is active. It is never a write gate.
+History admission (closing author time behind a signed frontier or quorum) is not on the page log yet, so the kit has no history panel. `shared/helpers/governance.ts` (`mountGovernanceBanner({ root, session })`) reads the page's `admission.state` and stays hidden on a private, encrypted page; it says so when the page has no key groups (members only, not encrypted) or the owner's Hosted MCP is active. It is never a write gate.
 
 Camera/file preview and analysis are separate stages. Keep explicit consent before sharing content with a named inference provider, permit cancellation, and let the person edit suggestions before a declared domain command. Missing agents disable only their tools/analysis. Session signals are disposable previews/progress; they do not persist domain state or establish exclusivity. Provisional claims are not authority for irreversible effects. See [reviewed input](AI_INPUT.md), [sensors](SENSORS.md), [signals](APPLICATION_SIGNALS.md), and optional `shared/ui/`/`shared/media/` modules.
 
 ## Full-duplex dashboards
 
 For dashboards where an agent runs on a cloud server or home server and the user
-opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.mjs`,
-the page chat (`window.tendril.chat`; every card's "Ask" hands the card to it through `@tendriller/kit/ui/ask`) and `shared/helpers/dev-telemetry.mjs`. Live readings
+opens the page on a phone, tablet or laptop, compose `shared/ui/dashboard.ts`,
+the page chat (`window.tendril.chat`; every card's "Ask" hands the card to it through `@tendriller/kit/ui/ask`) and `shared/helpers/dev-telemetry.ts`. Live readings
 travel as signals ([Live application signals](APPLICATION_SIGNALS.md)); on-demand or
-larger answers use `shared/helpers/signal-request.mjs`.
+larger answers use `shared/helpers/signal-request.ts`.
 
 ```js
 import { mountDashboardShell, mountMetricCard } from '@tendriller/kit/ui/dashboard';
@@ -658,7 +658,7 @@ These are optional presentation/live-signal consumers, not a second persistence 
 
 ## Real-time WebRTC calls, media & binary streams
 
-For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over direct WebRTC links between members (`attachment.rtc.connect(peerKey)` on both sides, or `owner.rtc` in a native agent; the call room opens them for you), check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.mjs`, `shared/media/call-room.mjs`, and `shared/media/call-agent.mjs` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
+For video/audio calls, screen sharing, or low-latency binary streams (`app:*` DataChannels) over direct WebRTC links between members (`attachment.rtc.connect(peerKey)` on both sides, or `owner.rtc` in a native agent; the call room opens them for you), check the [template catalog](https://cookbooks.tendriller.dev/) for optional starters or compose `shared/ui/call-room.ts`, `shared/media/call-room.ts`, and `shared/media/call-agent.ts` (see the full [WebRTC media cookbook](WEBRTC_MEDIA.md)):
 
 ```js
 // Browser: drop-in call UI with hair-check lobby, video grid, screen share,

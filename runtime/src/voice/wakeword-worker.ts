@@ -3,7 +3,8 @@
 // Model contract: input `chunk` (float32 [1, 1280] = 80 ms @ 16 kHz) + recurrent state tensors,
 // outputs `score` (float32 scalar) + `<state>_out` tensors; 25-frame silence warmup.
 
-const MODEL_CACHE_NAME = "tendril-models-v1";
+import { progressText, verifiedAsset } from "./verified-asset";
+
 const FRAME_SAMPLES = 1280; // 80 ms at 16 kHz
 const WARMUP_FRAMES = 25;   // 2.0 s of silence warmup
 
@@ -45,8 +46,6 @@ interface OrtGlobal {
 }
 
 interface WakeWordWorkerScope {
-  location?: { href: string };
-  caches?: CacheStorage;
   ort?: OrtGlobal;
   postMessage(message: unknown): void;
   importScripts(...urls: string[]): void;
@@ -76,114 +75,10 @@ let glueBlobUrl: string | null = null;
 let loaded: LoadedStream | null = null;
 let busy = false;
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-    .map(b => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function modelCacheKey(expectedSha256: string): string {
-  try {
-    return new URL(`/_tendril/model-cache/${expectedSha256}`, scope.location?.href || "https://tendril.local/").href;
-  } catch {
-    return `https://tendril.local/_tendril/model-cache/${expectedSha256}`;
-  }
-}
-
-async function openModelCache(): Promise<Cache | null> {
-  try {
-    if (typeof scope.caches?.open !== "function") return null;
-    return await scope.caches.open(MODEL_CACHE_NAME);
-  } catch {
-    return null;
-  }
-}
-
-async function readCachedAsset(expected: string, declared: number | null, id: number, label: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const cache = await openModelCache();
-  if (!cache) return null;
-  const key = modelCacheKey(expected);
-  try {
-    const hit = await cache.match(key);
-    if (!hit) return null;
-    scope.postMessage({ id, progress: `Loading cached ${label}…` });
-    const buf = await hit.arrayBuffer();
-    if (declared !== null && declared > 0 && buf.byteLength !== declared) {
-      await cache.delete(key).catch(() => {});
-      return null;
-    }
-    const bytes = new Uint8Array(buf);
-    if (await sha256Hex(bytes) !== expected) {
-      await cache.delete(key).catch(() => {});
-      return null;
-    }
-    return bytes;
-  } catch {
-    await cache.delete(key).catch(() => {});
-    return null;
-  }
-}
-
-async function writeCachedAsset(expected: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-  const cache = await openModelCache();
-  if (!cache) return;
-  try {
-    const response = new Response(bytes.slice().buffer, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Tendril-Sha256": expected,
-      },
-    });
-    await cache.put(modelCacheKey(expected), response);
-  } catch {
-    // Non-fatal in private browsing or tight storage quota.
-  }
-}
-
-async function verified(url: string, expected: string, size: unknown, maximum: number, id: number, label: string): Promise<Uint8Array<ArrayBuffer>> {
-  if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected)) throw new Error("Wake-word asset requires a pinned SHA-256 digest");
-  if (typeof url !== "string" || !/^https?:/.test(new URL(url, scope.location?.href).href)) throw new Error("Invalid wake-word asset URL");
-  const declared = typeof size === "number" && size > 0 ? size : null;
-  if (declared !== null && (!Number.isSafeInteger(declared) || declared > maximum)) throw new Error("Invalid wake-word asset size");
-
-  const cached = await readCachedAsset(expected, declared, id, label);
-  if (cached) return cached;
-
-  const response = await fetch(url, { credentials: "same-origin", redirect: "error" });
-  if (!response.ok) throw new Error(`Wake-word ${label} download failed (${response.status})`);
-  const total = Number(response.headers.get("Content-Length")) || declared || 0;
-  if (total > maximum) throw new Error("Wake-word asset exceeds its download limit");
-  if (!response.body) throw new Error("Wake-word download unavailable");
-  const reader = response.body.getReader();
-  const limit = declared ?? maximum;
-  let bytes: Uint8Array<ArrayBuffer> | null = declared !== null ? new Uint8Array(declared) : null;
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (received + value.length > limit) throw new Error("Wake-word asset exceeds its declared size");
-      if (bytes) bytes.set(value, received);
-      else chunks.push(value);
-      received += value.length;
-      scope.postMessage({ id, progress: `Downloading ${label}… ${total ? `${Math.min(100, Math.round(received / total * 100))}%` : `${(received / 1048576).toFixed(1)} MB`}` });
-    }
-  } catch (error) { await reader.cancel().catch(() => {}); throw error; }
-  finally { reader.releaseLock(); }
-  if (declared !== null && received !== declared) throw new Error("Wake-word asset size mismatch");
-  if (!bytes) {
-    bytes = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  }
-  scope.postMessage({ id, progress: `Verifying ${label}…` });
-  if (await sha256Hex(bytes) !== expected) throw new Error("Wake-word asset hash mismatch");
-  await writeCachedAsset(expected, bytes);
-  return bytes;
-}
+const verified = (url: string, sha256: string, size: number | undefined, maximum: number, id: number, label: string) =>
+  // A custom model may declare no size (0 or absent).
+  verifiedAsset({ url, sha256, size: size || null, maximum, subject: "Wake-word", label },
+    progress => scope.postMessage({ id, progress: progressText(label, progress) }));
 
 async function ensureOrt(ortMeta: {
   script: string; script_sha256: string; script_size: number;

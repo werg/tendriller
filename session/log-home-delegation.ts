@@ -138,10 +138,10 @@ export const signsHomeList = (app: LogApplicationSession, device: LogApplication
 export async function publishHomeDelegation(app: LogApplicationSession): Promise<DelegationPublication> {
   const host = app.session.host;
   if (!host || !signsHomeList(app)) return { published: false, cutTimeMs: null };
-  await app.session.tellFollowed().catch(() => {});
+  const told = await app.session.tellFollowed().then(() => true, () => false);
   await app.sync().catch(() => {});
   const cutTimeMs = app.session.authority?.latest().registers.timeMs ?? Date.now();
-  return { published: true, cutTimeMs };
+  return { published: told, cutTimeMs };
 }
 
 const HOME_LIST_IDLE_MS = 2_000;
@@ -191,7 +191,7 @@ export function watchHomeDelegation(
       const list = JSON.stringify(grants);
       if (list === last) { tell(null); return null; }
       const outcome = await publishHomeDelegation(app);
-      last = list;
+      if (outcome.published) last = list; // Otherwise the next change, or coming back online, tries again
       tell(null);
       if (kept) await kept.set(String(outcome.cutTimeMs ?? '')).catch(() => {});
       return outcome;
@@ -436,22 +436,11 @@ export function approvalRole(
   return request?.role ?? fallback;
 }
 
-/** Refresh this log's view of source `alias`. */
-async function followDelegation(app: LogApplicationSession, alias: FollowedAlias, _source: LogServiceApi, { sync = true }: { readonly sync?: boolean } = {}) {
-  const d = delegationOf(app, alias);
-  if (!d || !app.isMember?.()) return null;
-  const before = d.cutTimeMs;
-  if (sync) await app.sync().catch(() => {});
-  const after = delegationOf(app, alias)?.cutTimeMs ?? before;
+/** Take in what Home says now (a sync of this log hears its sources), and whether that moved it; null when the page does not follow Home. */
+export async function followHomeDelegation(app: LogApplicationSession): Promise<{ readonly cutTimeMs: number; readonly moved: boolean } | null> {
+  const before = homeDelegationOf(app)?.cutTimeMs;
+  if (before === undefined || !app.isMember()) return null;
+  await app.sync();
+  const after = homeDelegationOf(app)?.cutTimeMs ?? before;
   return { cutTimeMs: after, moved: after > before };
-}
-
-/** Refresh this page's Home source (`source`: `homeDelegationSource`). */
-export function followHomeDelegation(app: LogApplicationSession, source: LogServiceApi, options?: { readonly sync?: boolean }) {
-  return followDelegation(app, HOME_DELEGATION_ALIAS, source, options);
-}
-
-/** Refresh this log's roster source (`source`: `rosterDelegationSource`). */
-export function followRosterDelegation(app: LogApplicationSession, source: LogServiceApi, options?: { readonly sync?: boolean }) {
-  return followDelegation(app, ROSTER_DELEGATION_ALIAS, source, options);
 }

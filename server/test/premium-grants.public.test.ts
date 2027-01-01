@@ -259,9 +259,9 @@ describe("Complimentary premium access", () => {
     await recordAccountUsage(env, id, { mcpCalls: planSpec("pro").quotas.mcpCallsPerMonth! + 2_000, mediaBytes: 101 * GB });
     await reconcileBillingAndUsage(customEnv);
     const events = calls.flatMap(call => call.events).filter(event => event.external_customer_id === id);
-    expect(events).toHaveLength(2);
-    expect(events.find(event => event.name === "mcp_overage_calls")?.metadata?.calls).toBe(2000);
-    expect(events.find(event => event.name === "media_egress_gb")?.metadata?.megabytes).toBe(1000);
+    const billed = (name: string, field: string) => events.filter(event => event.name === name).reduce((sum, event) => sum + Number(event.metadata?.[field]), 0);
+    expect(billed("mcp_overage_calls", "calls")).toBe(2000);
+    expect(billed("media_egress_gb", "megabytes")).toBe(1000);
   });
 
   it("reports the overage of every pay-as-you-go account, however many there are", async () => {

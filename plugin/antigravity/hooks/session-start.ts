@@ -153,7 +153,7 @@ async function main(): Promise<void> {
         const pages = Array.isArray(matching.pages) && matching.pages.length ? matching.pages.join(',') : '<pages>';
         notes.push(
           `Tendriller workspace (${root}): previous Antigravity bridge for this conversation is ${lsMismatch ? 'bound to an earlier CLI Language Server' : 'not running'} (pending unanswered requests: ${pendingTotal}). ` +
-          `Restart it in this session with \`node consumers/antigravity-bridge.mjs --workspace ${JSON.stringify(root)} --pages ${pages} --conversation "$ANTIGRAVITY_CONVERSATION_ID" --mode agentapi\`, or run \`--doctor\` to verify sandbox network rules.`,
+          `Restart it in this session with \`node consumers/antigravity-bridge.ts --workspace ${JSON.stringify(root)} --pages ${pages} --conversation "$ANTIGRAVITY_CONVERSATION_ID" --mode agentapi\`, or run \`--doctor\` to verify sandbox network rules.`,
         );
       } else if (pendingTotal > 0) {
         notes.push(`Tendriller workspace (${root}): ${pendingTotal} unanswered page request(s) are pending in the active bridge.`);

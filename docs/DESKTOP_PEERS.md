@@ -4,7 +4,7 @@ Run these commands from Tendriller with Chromium installed for the pinned Playwr
 
 ```sh
 npm run build:artifacts
-node scripts/desktop-e2e-ci.mjs run --variant life --out test-results/desktop-e2e-life
+node scripts/desktop-e2e-ci.ts run --variant life --out test-results/desktop-e2e-life
 ```
 
 Each integration scenario creates a new packed HTTPS service, page log, agent and browser profiles on loopback. A writer signs in using a separate account and key from the owner. The direct case admits the writer to the live channel and observes native RTCDataChannel sends. Other shared edits travel through the signed log and converge on browser replicas. The runner never writes to the public demo. Loopback exercises the actual protocol but cannot establish connectivity across arbitrary NATs.
@@ -23,11 +23,11 @@ The runner writes TAP logs, failure screenshots and the result to `--out`. Each 
 
 ## The browser e2e matrix in CI
 
-`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.mjs` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly and on demand (`workflow_dispatch`). One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
+`.github/workflows/desktop-e2e.yml` runs `scripts/test/browser/desktop-wm-e2e.test.ts` once per variant, and `desktop-canvas-layout.test.mjs`, each in its own job on main: nightly and on demand (`workflow_dispatch`). One flag selects a variant (the test reads exactly one `DESKTOP_*` variable; none is the default scenario). To run one as CI does, after `npm run build:artifacts`:
 
 ```sh
-node scripts/desktop-e2e-ci.mjs inputs --variant notebook
-node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/desktop-e2e-notebook
+node scripts/desktop-e2e-ci.ts inputs --variant notebook
+node scripts/desktop-e2e-ci.ts run --variant notebook --out test-results/desktop-e2e-notebook
 ```
 
 | Variant | Flag | Scenario |
@@ -52,17 +52,17 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | startup | `DESKTOP_STARTUP` | private start, handoff, an unavailable workspace |
 | canvas-layout | none (its own file) | the canvas, taskbar and history layout |
 
-A variant passes only on positive evidence: the TAP summary exists, every test the file declares passed, none failed, was cancelled, skipped or left todo, the variant's own scenario is among the passes (a flag that stops selecting its scenario cannot pass as the default one), and the process exited 0. A run that never finished, a file that declares no test and a variant that never reported all fail. The jobs use the OS packages pinned in `test/artifacts/external.json` and installed into `node_modules`; no sibling `chronolog-os` checkout is used, and the `inputs` step fails if the runtime would resolve from anywhere else. Each job's summary names the workflow step or scenario step it failed in, the last job lists every variant, and a failing job keeps its log, TAP and failure screenshots for seven days (`desktop-e2e-<variant>`). A new variant goes in `VARIANTS` in `scripts/desktop-e2e-ci.mjs` and in the workflow's matrix.
+A variant passes only on positive evidence: the TAP summary exists, every test the file declares passed, none failed, was cancelled, skipped or left todo, the variant's own scenario is among the passes (a flag that stops selecting its scenario cannot pass as the default one), and the process exited 0. A run that never finished, a file that declares no test and a variant that never reported all fail. The jobs use the OS packages pinned in `test/artifacts/external.json` and installed into `node_modules`; no sibling `chronolog-os` checkout is used, and the `inputs` step fails if the runtime would resolve from anywhere else. Each job's summary names the workflow step or scenario step it failed in, the last job lists every variant, and a failing job keeps its log, TAP and failure screenshots for seven days (`desktop-e2e-<variant>`). A new variant goes in `VARIANTS` in `scripts/desktop-e2e-ci.ts` and in the workflow's matrix.
 
 ## Writing and reviewing a Desktop e2e step
 
-Five kinds of test bug have made scenarios fail with nothing wrong in the Desktop. The helpers in `scripts/test/browser/desktop-terminal.mjs` and `desktop-windows.mjs` do the right thing by default; use them rather than a new ad hoc wait.
+Five kinds of test bug have made scenarios fail with nothing wrong in the Desktop. The helpers in `scripts/test/browser/desktop-terminal.ts` and `desktop-windows.ts` do the right thing by default; use them rather than a new ad hoc wait.
 
 1. **Wait for the program's output, not for the command you typed.** The terminal echoes the command after its prompt, so a wait for text the command itself contains is met before the program ran. Match a whole output row: `waitForOutputLine(screen, 'ready-1')`, or `runInTerminal(page, win, 'cmd && echo done', 'done')`, which types the command and waits for a row that is exactly `done`. Have the command print something its own text does not spell as a whole row.
 2. **Act only on a window that is shown.** A window that is off the stage or hidden pauses its app until it is shown, so reading it waits forever or reads stale state. `showWindow(page, id, title)` brings a window on stage (from its own tab, the taskbar or the stack menu); call it for the window you are about to act on, for a collaborator's as well as your own.
 3. **Compare rendered text with rendered text.** `innerText` and `textContent` differ by layout line breaks and hidden text. Use `innerText` on both sides: `expectSameRenderedText(source, target)` polls until two locators render the same text, and `toContainText(text, { useInnerText: true })` pairs a read `innerText` with an assertion that would otherwise use `textContent`.
 4. **Read a dialog once and always close it.** A dialog left open by a failed read is the next step's stale dialog, and a retry that reads the old one passes or fails on yesterday's content. `withDialog(open, read, close?)` closes it however the read ends (the read's failure wins over a failing close); open it fresh on every try and read inside the callback rather than holding its locator. A failed read closes its dialog, so a failure screenshot shows the page after it; the error carries what the read saw.
-5. **Another person's new window may not land on your stage.** While you use the stage a collaborator's window goes to your taskbar with a notice (`docs/tutorial/templates/desktop/stage-arrivals.mjs`; at most two windows on the stage, one on a phone). Assert that it is on stage or in the taskbar, then `showWindow` the one you act on; do not wait for it to appear on stage.
+5. **Another person's new window may not land on your stage.** While you use the stage a collaborator's window goes to your taskbar with a notice (`docs/tutorial/templates/desktop/stage-arrivals.ts`; at most two windows on the stage, one on a phone). Assert that it is on stage or in the taskbar, then `showWindow` the one you act on; do not wait for it to appear on stage.
 
 When a scenario fails in a way that points at the Desktop, rule these five out first by looking at the failing step's wait or read.
 

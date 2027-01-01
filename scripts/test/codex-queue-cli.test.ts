@@ -1,4 +1,4 @@
-// End-to-end CLI qualification for consumers/codex-queue.mjs (#161): spawn the documented
+// End-to-end CLI qualification for consumers/codex-queue.ts (#161): spawn the documented
 // bridge command with valid options against a fake Codex daemon (Unix-socket app-server plus a
 // `codex` executable on PATH) and a fake attached workspace, and assert that it attaches every
 // selected page, wakes the selected conversation for an addressed page request and for a verified

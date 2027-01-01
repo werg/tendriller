@@ -2,6 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { directedRequest, relayedAnswer, requestKey, RELAY_LABELS } from '../../session/chat-relay.ts';
 import { roomAgents, reviewedSharedFile } from '../../docs/tutorial/shared/helpers/room-agents.ts';
+import { createPageAi } from '../../docs/tutorial/shared/helpers/ai.ts';
 import { fake } from './helpers/fake.ts';
 
 // @cloud and @local answer through the person who asked: the answer reaches the page's one
@@ -48,7 +49,7 @@ test('the cloud relay sends no page context or URL credentials to the model endp
       assert.equal((url as URL).href, 'https://page.test/_tendril/agents/cloud');
       if (!opts?.body) return Response.json({ available: true });
       assert.deepEqual(JSON.parse(opts.body as string), { text: '@cloud hi', requestId });
-      return Response.json({ answer: 'ok', requestId });
+      return Response.json({ reply: 'ok', requestId });
     },
   });
   await agents.checkCloud();
@@ -72,13 +73,52 @@ test('a lost cloud response is read by id without repeating the paid post', asyn
       if (!(url as URL).search) return Response.json({ available: true });
       reads++;
       assert.equal((url as URL).searchParams.get('requestId'), requestId);
-      return Response.json({ answer: 'recovered', requestId });
+      return Response.json({ reply: 'recovered', requestId });
     },
   });
   await agents.checkCloud();
   assert.equal((await agents.request('cloud', { text: '@cloud hello', requestId })).answer, 'recovered');
   assert.equal(posts, 1);
   assert.equal(reads, 1);
+});
+
+test('a stream that breaks off is never taken for the whole answer', async (t: TestContext) => {
+  withLocation(t, 'https://page.test/');
+  const requestId = crypto.randomUUID();
+  const urls: string[] = [];
+  let breaks = false;
+  const agents = roomAgents({
+    configuration: { page_url: location.href },
+    fetcher: async (url, options) => {
+      if (options?.method === 'POST') {
+        const frames = ['event: delta\ndata: {"delta":"Do not","text":"Do not"}\n\n'];
+        return new Response(new ReadableStream({
+          pull(controller) {
+            const frame = frames.shift();
+            if (frame) controller.enqueue(new TextEncoder().encode(frame));
+            else if (breaks) controller.error(Error('connection lost'));
+            else controller.close();
+          },
+        }), { headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (!(url as URL).search) return Response.json({ available: true });
+      urls.push((url as URL).search);
+      return Response.json({ reply: 'Do not delete it.', requestId });
+    },
+  });
+  await agents.checkCloud();
+  assert.equal((await agents.request('cloud', { text: '@cloud hello', requestId })).answer, 'Do not delete it.');
+  breaks = true;
+  assert.equal((await agents.request('cloud', { text: '@cloud hello', requestId })).answer, 'Do not delete it.');
+  assert.deepEqual(urls, [`?requestId=${requestId}`, `?requestId=${requestId}`]);
+});
+
+test('a Page AI stream that ends before its last frame is an error, not an empty answer', async () => {
+  const stream = (frames: string) => createPageAi({
+    fetch: async () => new Response(frames, { headers: { 'content-type': 'text/event-stream' } }),
+  }).chatStream({ prompt: 'hello' });
+  await assert.rejects(stream('event: delta\ndata: {"delta":"Do not"}\n\n'), { code: 'stream_incomplete' });
+  assert.deepEqual(await stream('event: done\ndata: {"ok":true,"text":"Hello"}\n\n'), { ok: true, text: 'Hello' });
 });
 
 test('saving a relayed file to shared files never overwrites, and checks the absent path inside the write', async () => {

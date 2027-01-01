@@ -2,7 +2,7 @@
 // their pages: how far it is, the pages that still have it with why and what to do, whose the entries
 // are that nobody could match, and what is left to do elsewhere. After coming back with a recovery code
 // it asks for the lost device first. The work and its record are Home's (`homeRemoval.*`,
-// session/log-home-removal.mjs); this only calls them and shows what they say.
+// session/log-home-removal.ts); this only calls them and shows what they say.
 import type { AdmissionState } from '@tendriller/core/log-admission';
 import type { RemovalPage, RemovalView } from '@tendriller/core/log-home';
 import { accessFeedback, onlyWayIn } from './access-feedback.ts';

@@ -558,7 +558,7 @@ its injected `<base>`, which names the immutable publication graph. So:
 - opening or reloading a canonical page URL, including a Home Screen launch,
   loads the release that is selected **now**; explicit immutable URLs retain their pin;
 - an open tab holds the page's one hibernating publication watch
-  (`contract/publication-watch.mjs`, opened by the hosted `tendril.js` entry; the
+  (`contract/publication-watch.ts`, opened by the hosted `tendril.js` entry; the
   bare `startRuntime` kernel opens it only with `watchPublication: true`) and learns
   of every change of the selected release, rollbacks included. What happens next
   depends on the page's update policy (`publication.policy`):
@@ -612,7 +612,7 @@ switch is an ordinary navigation, so the runtime verifies it as on any load.
 Device keys and retained operations remain in their existing browser storage. Applications must persist drafts explicitly; runtime inspection does not save them. Closed shadow roots, custom/canvas editors, blurred contenteditable content, debounced auto-save timers, in-flight Chronolog writes, and detached controls are not covered by DOM inspection alone. Such an app can:
 - call `const release = tendril.publication.hold('Saving draft')` while work is unsaved or in flight, then `release()`;
 - register `tendril.publication.onBeforeReload(async (update) => { await flushDrafts(); })` to flush debounced edits right before an automatic reload (bounded timeout; returning `false` or acquiring `hold()` vetoes and defers the reload); or
-- import `createDraftGuard` and `holdWhilePendingOperations` from `shared/helpers/live-updates.mjs` to wire custom draft and pending-operation holds cleanly in a few lines (the runtime's own Page options update card surfaces `phase: "deferred" | "pinned"` and `reasons` deterministically).
+- import `createDraftGuard` and `holdWhilePendingOperations` from `shared/helpers/live-updates.ts` to wire custom draft and pending-operation holds cleanly in a few lines (the runtime's own Page options update card surfaces `phase: "deferred" | "pinned"` and `reasons` deterministically).
 
 Update safety is checked on publication changes, input/change/composition/pointer gestures, focus leaving an editor, form reset, visibility changes, page restoration and hold release (zero periodic polling). Form reset is observed at the document level. Native `reset` events from forms inside shadow roots are not composed, so they do not reach that listener; release an application hold after resetting such a form to trigger the safety check. A pending update otherwise waits for another observed trigger. Programmatic changes that do not emit these events must use a hold while unsaved: persist the draft, update native form defaults to the saved values when appropriate, then release the hold. Custom editors and closed shadow roots require this explicit lifetime. Alternatively, `publication.update()` is an explicit decision to switch immediately; it bypasses these protections rather than detecting whether programmatic work was saved.
 `publication.onUpdate(listener)` lets an app show its own notice;

@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core/broadcasts';
-import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.ts';
+import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, readBroadcastState, saveBroadcastState, syncWorkspaceBroadcasts } from '../lib/workspace.ts';
 import type { WorkspaceBroadcastFeedOptions } from '../lib/system-broadcasts.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
@@ -415,4 +415,18 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   assert.equal(afterChannelAck.acknowledged, true);
   assert.equal((await read()).releaseChannel.active.length, 0);
   assert.equal((await command('--ack-advisory', id)).scope, 'release-channel');
+});
+
+test('a save from a stale copy loses no acknowledgement, and the baseline stays', async t => {
+  const secret = join(tempDir(t, 'tendriller-bc-merge-'), '.tendriller');
+  const workspace = { paths: { secret, broadcasts: join(secret, 'agent/broadcasts.json') } };
+  const id = (letter: string) => 'bc_' + letter.repeat(26);
+  await saveBroadcastState(workspace, { lastSeq: 7, baselineSeq: 3 });
+  await Promise.all([
+    acknowledgeWorkspaceBroadcast(workspace, id('a')),
+    acknowledgeWorkspaceBroadcast(workspace, id('b')),
+    saveBroadcastState(workspace, { lastSeq: 5, acknowledged: [] }),
+  ]);
+  const kept = await readBroadcastState(workspace);
+  assert.deepEqual([kept.lastSeq, kept.baselineSeq, [...kept.acknowledged].sort()], [7, 3, [id('a'), id('b')]]);
 });

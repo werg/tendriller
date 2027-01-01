@@ -214,6 +214,9 @@ const IMMUTABLE_WASM_URL_RE = /(?:\/_tendril\/(?:runtime|assets)\/[^/]+\/|\/_pub
 
 const isImmutableWasmUrl = (href: string): boolean => /^https?:/u.test(href) && IMMUTABLE_WASM_URL_RE.test(href);
 
+/** The file's name without the content hash a build puts in it. */
+const wasmName = (href: string): string => new URL(href).pathname.split('/').pop()!.replace(/-[A-Za-z0-9_]{8,}\.wasm$/u, '.wasm');
+
 async function openWasmCodeCache(href: string): Promise<Cache | null> {
   if (!isImmutableWasmUrl(href)) return null;
   try {
@@ -278,6 +281,9 @@ const downloadWasm = async (href: string): Promise<WebAssembly.Module> => {
             headers: { 'Content-Type': 'application/wasm' },
           });
       await cache.put(href, cacheRes);
+      // An earlier build's file of the same name is never asked for again
+      const name = wasmName(href);
+      for (const { url } of await cache.keys()) if (url !== href && wasmName(url) === name) await cache.delete(url);
     };
     void store().catch(() => { void forCache.body?.cancel?.().catch(() => {}); });
   }
@@ -869,6 +875,9 @@ export function servePageWorker({
                       const plugin = await import(/* @vite-ignore */ url);
                       const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
                       if (register) attachRegistered(await register(await extensionCtx()));
+                    } catch (error) {
+                      loadedPlugins.delete(res.treeRoot ?? extName); // the next open tries again, and never passes without it
+                      throw error;
                     } finally {
                       URL.revokeObjectURL(url);
                     }

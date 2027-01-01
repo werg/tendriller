@@ -17,9 +17,12 @@ import type {
   PrivateReleasesState,
   PublishedPrivateRelease,
 } from '../contract/private-publication.ts';
+import { escapeTemplateText } from '../contract/page-template.ts';
 import type { ReleaseChannelSource } from '../contract/release-channel.ts';
 import type { SourceCommit, SourceRepo, SourceSession } from '../contract/source-types.d.mts';
-import { createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.ts';
+import type { UpstreamListing } from '../contract/source-upstreams-types.d.mts';
+import { parseManifest, templateUpstream, upstreamLayers } from '../contract/source-layers.ts';
+import { PAGE_MANIFEST_FILE, createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.ts';
 import type { Caught, LogApplicationSession } from './log-primitives.ts';
 import { logReleaseHistory, preparePublication, publicationFileHash, releaseFileRecord, uploadReleaseAssets } from './publication.ts';
 import type { PublicationAsset, PublicationEntry, PublicationFile } from './publication.ts';
@@ -149,10 +152,6 @@ function isAllowedHttpUrl(raw: string): boolean {
   }
 }
 
-function escapeHtml(text: unknown): string {
-  return String(text).replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;');
-}
-
 /** Validate and normalize an upstream template specification. */
 export function normalizeUpstreamSpec(value: unknown): UpstreamSpec | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -210,11 +209,14 @@ export function normalizeUpstreamSpec(value: unknown): UpstreamSpec | null {
     sourceCommit,
     policy,
     trustedSigners,
+    ...(raw.listed === true ? { listed: true as const } : {}),
   });
 }
 
 /**
- * Resolve the effective upstream spec from `source` (`tendril.json` + refs) or `configuration.params.upstream`.
+ * The upstream this page is compared with: the template an older `tendril.json` names, else the release its
+ * published configuration follows (`params.upstream`), else the page its `tendril.json` lists as its base
+ * (`listed`), which also stands for the same page named in the configuration.
  */
 export async function resolveConfiguredUpstream(
   session: UpstreamReadSession | null | undefined,
@@ -231,15 +233,26 @@ export async function resolveConfiguredUpstream(
     return spec;
   };
   if (upstream) return withDomCommit(normalizeUpstreamSpec(upstream));
+  let listed: UpstreamSpec | null = null;
   if (session) {
-    let fromSource = null;
+    let template = null;
     try {
-      fromSource = await sourceRepo(session).upstream();
+      const manifest = parseManifest((await sourceRepo(session).read(null, PAGE_MANIFEST_FILE)).bytes);
+      template = templateUpstream(manifest);
+      const base = upstreamLayers(manifest).find((entry) => !entry.as);
+      listed = base ? normalizeUpstreamSpec({
+        name: 'base', url: base.from, logId: base.log, branch: base.branch, baseCommitSha: base.pin, policy: base.update === 'auto' ? 'auto' : 'prompt', listed: true,
+      }) : null;
     } catch { /* source topic optional */ }
-    if (fromSource) return withDomCommit(normalizeUpstreamSpec(fromSource));
+    if (template) return withDomCommit(normalizeUpstreamSpec(template));
   }
   const paramUpstream = configuration?.params?.upstream;
-  if (paramUpstream) return withDomCommit(normalizeUpstreamSpec(paramUpstream));
+  if (paramUpstream) {
+    const spec = normalizeUpstreamSpec(paramUpstream);
+    const samePage = spec && listed && (spec.logId ? spec.logId === listed.logId : `${spec.url.replace(/\/+$/u, '')}/` === listed.url);
+    if (!samePage) return withDomCommit(spec);
+  }
+  if (listed) return listed;
   // Hosted & self-hosted Homes without an explicit upstream still track the host's Home bundle manifest
   // (including pre-upstream Homes once accountOverview supplies serviceOrigin).
   const effectiveOrigin = serviceOrigin || configuration?.serviceOrigin || null;
@@ -406,7 +419,7 @@ async function fetchTendrilUpstream(
         type: String(f.type || 'application/octet-stream'),
         size: Number(f.size || 0),
         hash: String(f.hash),
-        url: new URL(path, base).href,
+        url: new URL(path.split('/').map(encodeURIComponent).join('/'), base).href,
       }));
     const descriptor: UpstreamDescriptor = {
       kind: 'tendril',
@@ -428,6 +441,33 @@ async function fetchTendrilUpstream(
   } finally {
     await reader.close();
   }
+}
+
+/**
+ * A page that lists its upstreams: whether any has a newer version, as the page's owner finds (`upstreams.list`).
+ * What is newer is source, which an update merges and the page then builds: never a fast-forward.
+ */
+async function inspectListedUpstreams(session: UpstreamReadSession | null | undefined, upstream: UpstreamSpec): Promise<UpstreamInspection> {
+  const settled = { fastForwardEligible: false, blockedReason: null, ahead: 0, behind: 0, changelog: [] } as const;
+  const owner = ownerExtensions(session);
+  if (!owner) return { ...settled, status: 'none', upstream: null, remote: null, verified: false };
+  const { upstreams } = (await owner.call('upstreams.list', [{ check: true }])) as UpstreamListing;
+  const base = upstreams.find((entry) => !entry.as && entry.log === upstream.logId);
+  if (base?.status === 'unreachable') throw fail('UPSTREAM_FETCH_FAILED', base.error?.message ?? `${base.from} did not answer.`);
+  const newer = upstreams.filter((entry) => entry.status === 'available');
+  const shown = base?.status === 'available' ? base : newer[0];
+  return {
+    ...settled,
+    status: newer.length > 0 ? 'diverged' : 'up-to-date',
+    upstream,
+    remote: {
+      kind: 'tendril', branch: upstream.branch, revision: null, version: null,
+      sourceCommit: shown?.latest?.commit ?? upstream.baseCommitSha, treeRoot: null, verified: true,
+    },
+    behind: newer.length,
+    changelog: newer.map((entry) => `${entry.name}: ${entry.latest?.message ?? ''}`),
+    verified: true,
+  };
 }
 
 async function boundedResponseBytes(response: Response, maximum: number): Promise<Uint8Array> {
@@ -469,6 +509,7 @@ export async function inspectUpstream(
   if (!resolved) {
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
+  if (resolved.listed) return inspectListedUpstreams(session, resolved);
   if (resolved.kind === 'home-bundle' && !resolved.releaseChannel && !resolved.manifestHash) {
     return {
       status: 'blocked',
@@ -658,7 +699,7 @@ export async function applyFastForwardUpgrade(
     original.push({ path: file.path, bytes, type: file.type });
     if (file.path === 'configuration.json') continue;
     if (file.path === 'index.html' && upstream.kind === 'home-bundle') {
-      bytes = encoder.encode(decoder.decode(bytes).replaceAll('{{title}}', escapeHtml(title)));
+      bytes = encoder.encode(decoder.decode(bytes).replaceAll('{{title}}', escapeTemplateText(title)));
     }
     entries.push({ path: file.path, bytes, type: file.type });
   }
@@ -1168,8 +1209,8 @@ export async function promotePreviewBranch(
       const page = await repo.refs();
       const preview = page.refs.find((ref) => ref.name === `refs/heads/${branch}`);
       const target = page.refs.find((ref) => ref.name === `refs/heads/${targetBranch}`);
-      if (!preview) throw Error('Preview source branch is missing.');
-      if (preview.sha !== target?.sha) {
+      // A preview built from another branch's commit has none of its own to land
+      if (preview && preview.sha !== target?.sha) {
         await repo.push({ ref: `refs/heads/${targetBranch}`, newSha: preview.sha, expectedOldSha: target?.sha ?? null });
       }
       // Keep the preview ref as a recovery point; discarding is a separate reviewed action.

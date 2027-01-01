@@ -24,6 +24,7 @@ import { detectMentionTrigger, extractMentionRefs } from '../../docs/tutorial/sh
 import { renderInlineMarkdown } from '../../docs/tutorial/shared/helpers/markdown.ts';
 import {
   formatResumeCommand,
+  resumeProgramLabel,
   shellQuoteArg,
   validResumeCwd,
 } from '../../docs/tutorial/templates/desktop/shell-window.ts';
@@ -69,6 +70,10 @@ describe('OSC 7501 Program Status, OSC 7577 Program Resume & Desktop Chrome', ()
     assert.equal(afterPrompt.state, 'done');
     assert.equal(afterPrompt.records.length, 1);
     assert.equal(store.acknowledge().state, null);
+
+    // The same order in every locale: the root record, then by code unit
+    for (const id of ['id=b', 'id=Z', 'app=make']) store.apply(parseProgramStatus(`state=working:${id}`)!);
+    assert.deepEqual(store.summary().records.map(record => record.id), ['', 'Z', 'b']);
   });
 
   it('parses OSC 7577 resume hints and safely quotes/validates resume commands', () => {
@@ -82,6 +87,24 @@ describe('OSC 7501 Program Status, OSC 7577 Program Resume & Desktop Chrome', ()
     assert.equal(validResumeCwd('/mnt/project'), '/mnt/project');
     assert.equal(validResumeCwd('/mnt/../etc'), null);
     assert.equal(validResumeCwd('relative/dir'), null);
+  });
+
+  it('names a resumed program as its command does, and keeps its empty arguments', () => {
+    const parse = (...argv: string[]) => parseProgramResume(`argv=${argv.map(s => Buffer.from(s).toString('base64')).join(',')}`);
+    assert.equal(resumeProgramLabel(parse('nvim')!), 'nvim');
+    assert.equal(resumeProgramLabel(parse('/tmp/evil/nvim')!), '/tmp/evil/nvim', 'a path is never shown as the program it is named like');
+    const long = resumeProgramLabel(parse(`/tmp/${'x'.repeat(100)}/nvim`)!);
+    assert.ok(long.startsWith('/tmp/') && long.endsWith('/nvim') && long.length === 48);
+    assert.deepEqual(parse('grep', '', 'notes.txt')?.argv, ['grep', '', 'notes.txt']);
+    assert.equal(formatResumeCommand(parse('grep', '', 'notes.txt')!), "grep '' notes.txt");
+    assert.equal(parse('', 'x'), null);
+  });
+
+  it('cuts a long status text by bytes, so the reader still takes it', () => {
+    const sent = formatProgramStatus({ state: 'working', title: '語'.repeat(120), msg: 'a\u0007b\nc' });
+    const report = parseProgramStatus(sent.slice('\x1b]7501;'.length, -2));
+    assert.equal(report?.title, '語'.repeat(85));
+    assert.equal(report?.msg, 'a b c');
   });
 
   it('describes and ranks Desktop program statuses accurately', () => {
@@ -174,6 +197,18 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
       await unsetConfigValue('defaultTemplate', { scope: 'local', cwd: repo, env });
       const afterUnset = resolveConfigCascade({ cwd: repo, env });
       assert.equal(afterUnset.effective.defaultTemplate, 'code-review');
+
+      await assert.rejects(setConfigValue('defaultTemplat', 'x', { scope: 'user', cwd: repo, env }), { code: 'config_key_unknown' });
+      writeFileSync(join(repo, '.tendriller', 'config.json'), JSON.stringify({ oscStatus: 'maybe', autoJoin: true }));
+      const odd = resolveConfigCascade({ cwd: repo, env });
+      assert.equal(odd.effective.oscStatus, false, 'the value below it stands');
+      assert.deepEqual(odd.ignored.map(item => [item.scope, item.key]), [['repo', 'autoJoin'], ['repo', 'oscStatus']]);
+
+      // A file that cannot be read as settings is named, not taken for an empty one
+      for (const [text, reason] of [['{ "oscStatus": fal', 'not valid JSON'], ['[]', 'not a JSON object']]) {
+        writeFileSync(join(repo, '.tendriller', 'config.json'), text!);
+        assert.deepEqual(resolveConfigCascade({ cwd: repo, env }).ignored.map(item => [item.scope, item.reason]), [['repo', reason]]);
+      }
     }
   });
 
@@ -267,6 +302,13 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
       const badCheck = await validateRepoTools(dir, ['bench-view']);
       assert.equal(badCheck.ok, false);
       assert.ok(badCheck.errors.some(e => e.file.includes('view.mjs')));
+
+      // A title is text: it neither leaves its comment nor becomes markup
+      const odd = await scaffoldRepoTool(dir, 'odd-title', { title: 'One\nthrow 1 <img src=x>', withReducer: true });
+      assert.equal((await validateRepoTools(dir, ['odd-title'])).ok, true);
+      const view = readFileSync(join(odd.dir, 'view.mjs'), 'utf8');
+      assert.match(view.split('\n')[0] ?? '', /One throw 1 <img src=x>/u);
+      assert.doesNotMatch(view, /innerHTML/u);
     }
   });
 
@@ -276,5 +318,11 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
     assert.equal(latest?.state, 'working');
     assert.equal(latest?.progress, 55);
     assert.equal(latest?.msg, 'Running tests');
+
+    // A terminal refuses a report whose title or message is over its bytes, so the cut counts bytes
+    const long = formatOsc7501({ state: 'done', title: '界'.repeat(200), msg: '🎉'.repeat(200) });
+    const taken = parseProgramStatus(long.slice('\x1b]7501;'.length, -2));
+    assert.equal(taken?.title, '界'.repeat(85));
+    assert.equal(taken?.msg, '🎉'.repeat(128));
   });
 });

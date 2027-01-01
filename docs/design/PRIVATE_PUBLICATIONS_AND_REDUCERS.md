@@ -33,7 +33,7 @@ Hints.
 
 A topic binding names its module by content address (`cas:sha256-...`), and only a holder of `bind`
 changes it. The module source and its dependencies are public content on the log, on private pages
-too (`contentImports`, `session/log-page.mjs`), and the host reads them to announce the builtins a
+too (`contentImports`, `session/log-page.ts`), and the host reads them to announce the builtins a
 page needs (`server/src/log-builtins.ts`). So a reducer must hold no secrets or personal data: its
 rules, field names and texts are not hidden. Its topics' data is encrypted.
 
@@ -54,7 +54,7 @@ screening, zero-setup Git clones). The loader opens either kind alike.
   that nobody without the key can read.
 - **The release record is topic state.** Paths, hashes, content references, entry, CSS and params
   are the state of `tendriller.releases`, bound to the `tendriller/releases` program
-  (`contract/private-publication.mjs`): only members of the group read it, so paths and branch names
+  (`contract/private-publication.ts`): only members of the group read it, so paths and branch names
   never reach the host. An administrator publishes or unpublishes a branch, sets encrypted
   participant or invite routes, and sets the default branch.
 - **`treeRoot` names the release.** `tree:sha256-<hex>` is the hash of the `chronolog-tree/v1` of path
@@ -104,7 +104,7 @@ are public.
 ## The `publication` block of `tendril.json`
 
 A page declares how it publishes under `publication` (a mode string or an object). Read by
-`tools/cli/lib/page-publish.mjs`, `sandbox-build.mjs` and `contract/sandbox-package.mjs`:
+`tools/cli/lib/page-publish.ts`, `sandbox-build.ts` and `contract/sandbox-package.ts`:
 
 - `mode`: `auto` (the default; encrypted on a private log), `public` or `encrypted`.
 - `publicBranding` (`{ title, icon, themeColor }` or `true`) and `publicAssets` (paths such as PWA
@@ -117,11 +117,11 @@ A page declares how it publishes under `publication` (a mode string or an object
 
 ## Where it lives
 
-- Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.mjs`, re-exported
-  by `session/private-publication.mjs`: publish, unpublish, open, copy, capture, routes and the default branch), `contract/sandbox-package.mjs`
+- Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.ts`, re-exported
+  by `session/private-publication.ts`: publish, unpublish, open, copy, capture, routes and the default branch), `contract/sandbox-package.ts`
   (`generateEncryptedPublicShell`, `packageEncryptedSandboxBuild`), the page Worker's `privatePub.*`
-  extension (`docs/tutorial/shared/helpers/page-worker.mjs`), the shell and loader
-  (`docs/tutorial/shared/helpers/private-shell.mjs`, `private-app-loader.mjs`), and the build
-  (`tools/cli/lib/page-derivation.mjs`, `tools/cli/lib/page-config.mjs`,
-  `tools/cli/lib/sandbox-build.mjs`).
+  extension (`docs/tutorial/shared/helpers/page-worker.ts`), the shell and loader
+  (`docs/tutorial/shared/helpers/private-shell.ts`, `private-app-loader.ts`), and the build
+  (`tools/cli/lib/page-derivation.ts`, `tools/cli/lib/page-config.ts`,
+  `tools/cli/lib/sandbox-build.ts`).
 - Chronolog: content groups (`ContentPutOptions.group`) and the CAS-mirror content source.

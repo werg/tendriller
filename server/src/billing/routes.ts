@@ -6,7 +6,7 @@ import { parseJsonObject } from "../../../contract/json.ts";
  */
 import type { Env } from "../env";
 import { errorResponse, HttpError, json, readBody, toErrorResponse } from "../http";
-import { publicBase } from "../urls";
+import { publicBase, requireServiceOrigin } from "../urls";
 import { serviceSession } from "../accounts/auth";
 import { accountNav, darkCss, icon, renderShell, servicePage } from "../accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "../site-copy";
@@ -22,20 +22,10 @@ import {
   processPolarWebhook,
 } from "./polar";
 import { GB, PLANS, planSpec, type BillingInterval } from "./plans";
-
-function escape(s: string): string {
-  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-}
+import { escapeHtml as escape } from "../escape";
 
 function redirect(location: string, status = 303): Response {
   return new Response(null, { status, headers: { Location: location, "Cache-Control": "no-store" } });
-}
-
-function sameOrigin(req: Request, env: Env): void {
-  const expected = new URL(publicBase(env)).origin;
-  if (req.headers.get("Origin") !== expected) {
-    throw new HttpError(403, "bad_origin", "Invalid request origin.");
-  }
 }
 
 function fmtBytes(bytes: number): string {
@@ -980,7 +970,7 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
       return await renderBillingDashboard(req, env, url, session.accountId, session.email);
     }
     if (url.pathname === "/dashboard/billing/checkout" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
@@ -998,7 +988,7 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
       return redirect(checkout.url, 303);
     }
     if (url.pathname === "/dashboard/billing/portal" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       const portal = await startAccountPortal(env, session.accountId, "/dashboard/billing");
       if ((req.headers.get("Accept") ?? "").includes("application/json")) {
         return json({ url: portal.customer_portal_url });
@@ -1006,7 +996,7 @@ export async function routeBillingDashboard(req: Request, env: Env, url: URL): P
       return redirect(portal.customer_portal_url, 303);
     }
     if (url.pathname === "/dashboard/billing/payg" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { isJson, params } = parseFormOrJson(req, raw);

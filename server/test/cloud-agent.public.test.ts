@@ -209,6 +209,7 @@ describe("Cloud Agents (pi-durable)", () => {
     });
 
     const a2 = await createCloudAgent(env, proAcct.id, { handle: "reviewer", provider: "anthropic", modelId: "claude-sonnet-4-6" });
+    await expect(updateCloudAgent(env, proAcct.id, a2.id, { handle: "atlas" })).rejects.toMatchObject({ status: 409, code: "handle_taken" });
     const a3 = await createCloudAgent(env, proAcct.id, { handle: "ops", provider: "workers-ai", modelId: "@cf/qwen/qwen3-30b-a3b-fp8" });
     expect(a2.is_byok).toBe(true);
     expect(a3.model_id).toBe("@cf/qwen/qwen3-30b-a3b-fp8");
@@ -260,7 +261,7 @@ describe("Cloud Agents (pi-durable)", () => {
         bio: "Cross-tendril engineer",
         provider: "workers-ai",
         modelId: DEFAULT_WORKERS_AI_MODEL,
-        dailyTurnCap: 2,
+        dailyTurnCap: 3,
       });
 
       await attachCloudAgentToPage(env, h1.account!, agent.id, {
@@ -380,19 +381,36 @@ describe("Cloud Agents (pi-durable)", () => {
       expect(history.entries.some(e => e.role === "assistant")).toBe(true);
       expect(history.entries.some(e => e.role === "toolResult")).toBe(true);
 
-      // Turn 2 succeeds (reaches dailyTurnCap = 2)
+      // Turn 2 succeeds
       const turn2 = await invokeAccountCloudAgent(env, rawAgent!, {
         pageId: h1.id,
+        caller: "owner",
         room: "main",
         prompt: "Second turn check.",
       });
       expect(turn2.ok).toBe(true);
 
-      // Turn 3 exceeds dailyTurnCap = 2 -> 429 daily_turn_cap_exceeded
+      // Somebody else on the page reaches that page alone: not the owner's other pages, their
+      // account's tools or what the owner's own conversation holds
+      const visitorTurn = await invokeAccountCloudAgent(env, rawAgent!, {
+        pageId: h1.id,
+        caller: { writes: false, administers: false },
+        room: "main",
+        prompt: "What else are you attached to?",
+      });
+      expect(visitorTurn.ok).toBe(true);
+      const asked = JSON.stringify(aiMock.mock.calls.at(-1)![1]);
+      expect(asked).toContain(h1.id);
+      expect(asked).not.toContain(h2.id);
+      expect(asked).not.toContain("list_external_connections");
+      expect(asked).not.toContain("Second turn check.");
+
+      // Turn 4 exceeds dailyTurnCap = 3 -> 429 daily_turn_cap_exceeded
       await expect(invokeAccountCloudAgent(env, rawAgent!, {
         pageId: h1.id,
+        caller: "owner",
         room: "main",
-        prompt: "Third turn should hit daily cap.",
+        prompt: "Fourth turn should hit daily cap.",
       })).rejects.toMatchObject({ status: 429, code: "daily_turn_cap_exceeded" });
 
       // Reset conversation works cleanly
@@ -508,26 +526,31 @@ describe("Cloud Agents (pi-durable)", () => {
         body: JSON.stringify({ requestId: newId(), text: "@cloud Say hello from the modern model." }),
       });
       expect(res.status, await res.clone().text()).toBe(200);
-      const body = await res.json<{ ok: boolean; model: string; answer: string }>();
+      const body = await res.json<{ ok: boolean; modelId: string; reply: string; answer: string }>();
       expect(body.ok).toBe(true);
-      expect(body.model).toBe(DEFAULT_WORKERS_AI_MODEL);
-      expect(body.answer).toContain(DEFAULT_WORKERS_AI_MODEL);
+      expect(body.modelId).toBe(DEFAULT_WORKERS_AI_MODEL);
+      expect(body.reply).toContain(DEFAULT_WORKERS_AI_MODEL);
+      expect(body.answer).toBe(body.reply);
       expect(demoAi).toHaveBeenCalledWith(DEFAULT_WORKERS_AI_MODEL, expect.any(Object), expect.any(Object));
     } finally {
       await app.close();
     }
   });
 
-  it("validateBaseUrl rejects private, loopback, CGNAT, ULA, link-local, unspecified and IPv4-mapped IPv6 hosts", async () => {
+  it("validateBaseUrl takes a public DNS name over https, and no address literal or internal name", async () => {
     const { validateBaseUrl } = await import("../src/cloud-agents/types");
     expect(validateBaseUrl("")).toBeNull();
     expect(validateBaseUrl("https://api.example.com/v1/")).toBe("https://api.example.com/v1");
-    expect(validateBaseUrl("https://[2001:4860:4860::8888]/v1")).toBe("https://[2001:4860:4860::8888]/v1");
     for (const bad of [
       "http://api.example.com",
       "https://user:pass@api.example.com",
       "https://localhost/v1",
       "https://localhost./v1",
+      "https://ollama/v1",
+      "https://metadata.google.internal../v1",
+      "https://8.8.8.8/v1",
+      "https://0x08080808/v1",
+      "https://[2001:4860:4860::8888]/v1",
       "https://sub.localhost/v1",
       "https://0.0.0.0/v1",
       "https://0.1.2.3/v1",
@@ -554,8 +577,5 @@ describe("Cloud Agents (pi-durable)", () => {
     ]) {
       expect(() => validateBaseUrl(bad), bad).toThrow();
     }
-    // Public IPv4-mapped IPv6 and public 100.x outside 100.64.0.0/10 remain allowed
-    expect(validateBaseUrl("https://100.63.255.255/v1")).toBe("https://100.63.255.255/v1");
-    expect(validateBaseUrl("https://100.128.0.1/v1")).toBe("https://100.128.0.1/v1");
   });
 });

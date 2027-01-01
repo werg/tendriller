@@ -5,7 +5,6 @@
 // data once a member's device has sealed it the page key. Its device state (folded topics, SQLite
 // pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
 // each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
-import { cachedGenesis } from './log-authority';
 import './quickjs';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -18,12 +17,12 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox, createWorkerReducerHost } from '@chronolog/peer-session/sandbox';
+import { cachedGenesis } from './log-authority';
 import { centralKeysForJoin } from './central-access';
 import { finishHostedPageLog } from './hosted-page-log';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
-import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
-import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
+import { bytesToHex, hexToBytes as parseHex, normalizeSigningSeedHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
 import { type heldSignals, pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
 import { shellRunLane } from './shell/lane';
@@ -37,7 +36,85 @@ export const SIGNED_RESULTS = { mode: 'trust', trustedSigners: '*', threshold: 1
 
 /** The account a hosted MCP connection's device joins the page log as. */
 export const MCP_ACCOUNT_PREFIX = 'mcp:';
-export const DEVICE_PREFIX = (grant: string) => `device/${grant}/`;
+
+/** Where the page keeps one hosted device's state: its rows in `mcp_store`, and the count of its saves. */
+export interface DeviceRows { readonly prefix: string; readonly revKey: string }
+export const connectionDevice = (grant: string): DeviceRows => ({ prefix: `device/${grant}/`, revKey: `mcp_store_rev:${grant}` });
+const cloudAgentDevice = (agentId: string): DeviceRows => ({ prefix: `cloud_device/${agentId}/`, revKey: `mcp_store_rev:cloud:${agentId}` });
+
+/** A device's state as it is stored: every value sealed under the device's signing seed. */
+export interface SealedRow { readonly key: string; readonly sealed: Uint8Array }
+export interface SealedChanges { readonly writes: readonly SealedRow[]; readonly removals: readonly string[] }
+/** A device's state in RAM, for one call. */
+export interface OpenDevice {
+  readonly store: MemoryBytesStore;
+  /** What of it is stored, by the digest of each value. */
+  readonly saved: ReadonlyMap<string, string>;
+  /** What the call changed, sealed again. */
+  changes(): Promise<SealedChanges>;
+}
+
+/** Unseal a hosted device's state. A row that doesn't open (another log's, or another key's) is as if it were not there. */
+export async function openDevice(rows: readonly SealedRow[], signingSeedHex: string, context: (key: string) => string): Promise<OpenDevice> {
+  const store = new MemoryBytesStore(), saved = new Map<string, string>();
+  const opened = await Promise.all(rows.map(async ({ key, sealed }) => {
+    const plain = await unsealHostedRequests(signingSeedHex, context(key), sealed);
+    return plain === null ? null : { key, plain, digest: await digestHex(plain) };
+  }));
+  for (const item of opened) {
+    if (item === null) continue;
+    await store.put(item.key, item.plain);
+    saved.set(item.key, item.digest);
+  }
+  return {
+    store, saved,
+    async changes() {
+      const now: { key: string; value: Uint8Array }[] = [];
+      for await (const entry of store.iteratePrefix('')) now.push(entry);
+      const kept = new Set(now.map(({ key }) => key));
+      const writes = await Promise.all(now.map(async ({ key, value }): Promise<SealedRow | null> =>
+        saved.get(key) === await digestHex(value) ? null : { key, sealed: await sealHostedRequests(signingSeedHex, context(key), value) }));
+      return { writes: writes.filter(row => row !== null), removals: [...saved.keys()].filter(key => !kept.has(key)) };
+    },
+  };
+}
+
+/** A device's rows, and the save they are from. */
+export function readDevice(t: Tendril, { prefix, revKey }: DeviceRows): { readonly rows: readonly SealedRow[]; readonly rev: number } {
+  return {
+    rows: t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix))
+      .map(row => ({ key: row.k.slice(prefix.length), sealed: asBytes(row.v) })),
+    rev: t.db.get<number>(revKey, 0),
+  };
+}
+
+/**
+ * Save what a call changed of the device it read at `rev`. False where another call saved in between:
+ * its state stands whole, and this one's, which the log has anyway, is read again by the next call.
+ * `current` refuses a device that was taken off the page meanwhile.
+ */
+export async function saveDevice(t: Tendril, { prefix, revKey }: DeviceRows, rev: number, { writes, removals }: SealedChanges,
+  { storeRoom, current = () => {} }: { readonly storeRoom: (bytes: number) => Promise<void>; readonly current?: () => void }): Promise<boolean> {
+  if (writes.length > 0) await storeRoom(writes.reduce((sum, { sealed }) => sum + sealed.byteLength, 0));
+  // Nothing waits between these looks and the writes
+  current();
+  if (writes.length === 0 && removals.length === 0) return true;
+  if (t.db.get<number>(revKey, 0) !== rev) return false;
+  t.transaction(() => {
+    for (const { key, sealed } of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + key, sealed.slice().buffer);
+    for (const key of removals) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
+    t.db.set(revKey, rev + 1);
+  });
+  return true;
+}
+
+function forgetDevice(t: Tendril, { prefix, revKey }: DeviceRows): void {
+  t.transaction(() => {
+    t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
+    // A call that still runs saves nothing
+    t.db.set(revKey, t.db.get<number>(revKey, 0) + 1);
+  });
+}
 
 export interface HostedConnection {
   readonly grant_id: string;
@@ -96,7 +173,7 @@ export function hostedReducerSandbox(watchdogMs?: number): QuickJsSandbox {
   });
 }
 
-export function prefixUpperBound(prefix: string): string {
+function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }
 
@@ -176,49 +253,7 @@ export async function publishAgentPresence(
 }
 
 /**
- * Persist only keys whose bytes changed or were removed relative to `saved`.
- */
-async function persistChangedStoreEntries(
-  t: Tendril,
-  store: MemoryBytesStore,
-  saved: ReadonlyMap<string, string>,
-  prefix: string,
-  signingSeedHex: string,
-  context: (key: string) => string,
-  storeRoom: (bytes: number) => Promise<void>,
-): Promise<void> {
-  const seen = new Set<string>();
-  const mutated: { key: string; value: Uint8Array }[] = [];
-  const removals: string[] = [];
-  for await (const entry of store.iteratePrefix('')) {
-    seen.add(entry.key);
-    mutated.push(entry);
-  }
-  for (const key of saved.keys()) if (!seen.has(key)) removals.push(key);
-  const sealedEntries = await Promise.all(mutated.map(async ({ key, value }) => {
-    const digest = await digestHex(value);
-    if (saved.get(key) === digest) return null;
-    const sealed = await sealHostedRequests(signingSeedHex, context(key), value);
-    return { key, sealed };
-  }));
-  const writes: { key: string; sealed: Uint8Array }[] = [];
-  let added = 0;
-  for (const item of sealedEntries) {
-    if (item === null) continue;
-    writes.push(item);
-    added += item.sealed.byteLength;
-  }
-  if (writes.length > 0 || removals.length > 0) {
-    await storeRoom(added);
-    t.transaction(() => {
-      for (const w of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.sealed.slice().buffer);
-      for (const key of removals) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
-    });
-  }
-}
-
-/**
- * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
+ * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs as the
  * device state is saved (the connection may have been revoked meanwhile). `admit` refuses where what
  * let the call in was taken back: before `work`, and before each thing the session states or sends,
  * however long `work` took to get there. A call it refused fails with that refusal.
@@ -265,22 +300,8 @@ export async function withHostedLogSession<T>(
   if (logId === null) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
 
-  // The device's state, unsealed into RAM in parallel
-  const store = new MemoryBytesStore();
-  const prefix = DEVICE_PREFIX(row.grant_id);
-  const saved = new Map<string, string>();
-  const rows = t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
-  const unsealed = await Promise.all(rows.map(async r => {
-    const key = r.k.slice(prefix.length);
-    const plain = await unsealHostedRequests(material.signingSeedHex, context(key), asBytes(r.v));
-    if (plain === null) return null;
-    return { key, plain, digest: await digestHex(plain) };
-  }));
-  for (const item of unsealed) {
-    if (item === null) continue;
-    await store.put(item.key, item.plain);
-    saved.set(item.key, item.digest);
-  }
+  const rows = connectionDevice(row.grant_id), kept = readDevice(t, rows);
+  const device = await openDevice(kept.rows, material.signingSeedHex, context), { store, saved } = device;
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -330,8 +351,7 @@ export async function withHostedLogSession<T>(
     if (refused !== undefined) throw refused;
     await app.sync();
     if (refused !== undefined) throw refused;
-    ensureCurrent();
-    await persistChangedStoreEntries(t, store, saved, prefix, material.signingSeedHex, context, storeRoom);
+    await saveDevice(t, rows, kept.rev, await device.changes(), { storeRoom, current: ensureCurrent });
     return value;
   } catch (error) {
     throw refused ?? error;
@@ -359,11 +379,12 @@ export async function newHostedDevice(wrapPublicKey: string, context: string): P
 
 /** Forget a disconnected connection's device state. */
 export function deleteHostedDevice(t: Tendril, grantId: string): void {
-  const prefix = DEVICE_PREFIX(grantId);
-  t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
+  forgetDevice(t, connectionDevice(grantId));
 }
 
-const CLOUD_DEVICE_PREFIX = (agentId: string) => `cloud_device/${agentId}/`;
+/** Forget the device state of a Cloud Agent that left the page. */
+export const deleteCloudAgentDevice = (t: Tendril, agentId: string): void => forgetDevice(t, cloudAgentDevice(agentId));
+
 export const CLOUD_AGENT_ACCOUNT_PREFIX = 'cloud:';
 
 export interface CloudAgentLogIdentity {
@@ -401,29 +422,8 @@ export async function withCloudAgentLogSession<T>(
 
   const accountId = `${CLOUD_AGENT_ACCOUNT_PREFIX}${agent.agentId}`;
   const context = (key: string) => `${t.tid}:${logId}:cloud:${agent.agentId}:${identity.publicKeyHex}:device:${key}`;
-  const prefix = CLOUD_DEVICE_PREFIX(agent.agentId);
-
-  const store = new MemoryBytesStore();
-
-  const saved = new Map<string, string>();
-  if (!agent.ephemeralGuest) {
-    const rows = t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>(
-      'SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?',
-      prefix,
-      prefixUpperBound(prefix),
-    );
-    const unsealed = await Promise.all(rows.map(async r => {
-      const key = r.k.slice(prefix.length);
-      const plain = await unsealHostedRequests(agent.signingSeedHex, context(key), asBytes(r.v));
-      if (plain === null) return null;
-      return { key, plain, digest: await digestHex(plain) };
-    }));
-    for (const item of unsealed) {
-      if (item === null) continue;
-      await store.put(item.key, item.plain);
-      saved.set(item.key, item.digest);
-    }
-  }
+  const rows = cloudAgentDevice(agent.agentId), kept = agent.ephemeralGuest ? { rows: [], rev: 0 } : readDevice(t, rows);
+  const device = await openDevice(kept.rows, agent.signingSeedHex, context), { store, saved } = device;
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -454,7 +454,7 @@ export async function withCloudAgentLogSession<T>(
     const value = await work(withStops(app), store);
     await app.sync();
     if (!agent.ephemeralGuest) {
-      await persistChangedStoreEntries(t, store, saved, prefix, agent.signingSeedHex, context, storeRoom);
+      await saveDevice(t, rows, kept.rev, await device.changes(), { storeRoom });
     }
     return value;
   } finally {
@@ -524,10 +524,7 @@ export async function withPublicGuestLogSession<T>(
 }
 
 export async function digestHex(bytes: Uint8Array): Promise<string> {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  let out = '';
-  for (const b of d) out += b.toString(16).padStart(2, '0');
-  return out;
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
 }
 
 /** Public, read-only release log connection for the scheduled MCP notice refresh. */

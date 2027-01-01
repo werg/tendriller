@@ -15,13 +15,15 @@
 //
 // Everything here is pure: bytes in, bytes out. contract/source-upstreams.ts fetches, keeps and
 // updates the pinned copies.
-import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath } from './source.ts';
+import { BRANCH_NAME } from './publication.ts';
+import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath, redactGitRemoteUrl } from './source.ts';
 import type {
   Composed,
   ComposedLayer,
   LoadLayer,
   MergeConflict,
   SourceFiles,
+  TemplateUpstream,
   UpstreamEntry,
   UpstreamManifest,
 } from './source-upstreams-types.d.mts';
@@ -33,6 +35,7 @@ export type {
   MergeConflict,
   SourceFile,
   SourceFiles,
+  TemplateUpstream,
   UpstreamEntry,
   UpstreamManifest,
 } from './source-upstreams-types.d.mts';
@@ -79,14 +82,14 @@ const HOST_CONFIGURATION = new Set([
   'upstreamStart',
 ]);
 /** Root files that run on, or steer, the machine that builds the page: a build script, a template's inputs. */
-const WITHHELD_FILES = new Set(['tendril.json', 'build.mjs', 'publish.mjs', 'setup.mjs', 'agent.mjs', 'instance.json', 'template.json', 'origin.json', 'package-lock.json']);
+const WITHHELD_FILES = new Set(['tendril.json', ...['build', 'publish', 'setup', 'agent'].flatMap(name => [`${name}.ts`, `${name}.mjs`]), 'instance.json', 'template.json', 'origin.json', 'package-lock.json']);
 
 const HEX40 = /^[0-9a-f]{40}$/u;
 const HEX64 = /^[0-9a-f]{64}$/u;
 const TREE_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 const LAYER_NAME = /^[a-z][a-z0-9-]{0,47}$/u;
 const RESERVED_NAMES = new Set(['tendriller', 'chronolog', 'constructor', 'prototype', 'base', 'node']);
-const ENTRY_KEYS = new Set(['from', 'log', 'pin', 'tree', 'as', 'update', 'inherit', 'omit']);
+const ENTRY_KEYS = new Set(['from', 'log', 'pin', 'tree', 'as', 'branch', 'update', 'inherit', 'omit']);
 const SCRIPT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/u;
 
 const encoder = new TextEncoder();
@@ -157,6 +160,7 @@ function validateEntry(value: unknown, at: number): UpstreamEntry {
   if (value.as !== undefined && (typeof value.as !== 'string' || !LAYER_NAME.test(value.as) || RESERVED_NAMES.has(value.as))) {
     throw bad('"as" must be a free name of lowercase letters, digits and dashes.');
   }
+  if (value.branch !== undefined && (typeof value.branch !== 'string' || !BRANCH_NAME.test(value.branch))) throw bad('"branch" must be the name of a branch.');
   if (value.update !== undefined && value.update !== 'auto' && value.update !== 'ask') throw bad('"update" must be "auto" or "ask".');
   if (value.inherit !== undefined) {
     if (value.as !== undefined) throw bad('"inherit" is for a base layer; a library gives files only.');
@@ -176,6 +180,7 @@ function validateEntry(value: unknown, at: number): UpstreamEntry {
     pin: value.pin,
     tree: value.tree,
     ...(as !== undefined ? { as } : {}),
+    ...(value.branch !== undefined ? { branch: value.branch as string } : {}),
     update: value.update === 'auto' ? 'auto' : 'ask',
     inherit: Object.freeze([...new Set(inherit)]),
     omit: Object.freeze(omit.map(path => normalizeSourcePath(path.replace(/\/+$/u, '')))),
@@ -183,8 +188,8 @@ function validateEntry(value: unknown, at: number): UpstreamEntry {
 }
 
 /**
- * The upstream layers a manifest lists, validated: `[]` when it has none. A `upstream` object (not a
- * list) is the older template upstream (session/upstream.mjs), which this module leaves alone.
+ * The upstream layers a manifest lists, validated: `[]` when it has none, also where `upstream` is the
+ * older object (`templateUpstream`), which an update turns into a list.
  */
 export function upstreamLayers(manifest: { readonly upstream?: unknown } | null | undefined): readonly UpstreamEntry[] {
   const list = manifest?.upstream;
@@ -200,11 +205,55 @@ export function upstreamLayers(manifest: { readonly upstream?: unknown } | null 
   return Object.freeze(entries);
 }
 
+/**
+ * The template an older manifest names: `"upstream": { "url": … }`, or `"upstreamUrl"` alone. Null where it
+ * has a list. Nothing writes this form any more: an update puts the template in the list
+ * (`updateUpstreams`), and until then the page compares releases with it (session/upstream.ts).
+ */
+export function templateUpstream(manifest: UpstreamManifest | null | undefined): TemplateUpstream | null {
+  if (!manifest || Array.isArray(manifest.upstream)) return null;
+  const raw = isObject(manifest.upstream) ? manifest.upstream : {};
+  const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const url = text(raw.url) ?? text(manifest.upstreamUrl);
+  if (!url) return null;
+  return {
+    name: text(raw.name) ?? 'upstream',
+    url: redactGitRemoteUrl(url),
+    ...(typeof raw.logId === 'string' && HEX64.test(raw.logId) ? { logId: raw.logId } : {}),
+    ...(raw.kind === 'home-bundle' ? { kind: 'home-bundle' as const } : {}),
+    ...(typeof raw.releaseKey === 'string' ? { releaseKey: raw.releaseKey } : {}),
+    ...(isObject(raw.releaseChannel) ? { releaseChannel: raw.releaseChannel } : {}),
+    ...(typeof raw.manifestHash === 'string' && HEX64.test(raw.manifestHash) ? { manifestHash: raw.manifestHash } : {}),
+    branch: text(raw.branch) ?? 'main',
+    baseCommitSha: typeof raw.baseCommitSha === 'string' && HEX40.test(raw.baseCommitSha) ? raw.baseCommitSha : null,
+    baseReleaseRev: typeof raw.baseReleaseRev === 'number' && Number.isInteger(raw.baseReleaseRev) ? raw.baseReleaseRev : null,
+    baseTreeRoot: typeof raw.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
+    policy: raw.policy === 'auto' || raw.policy === 'auto-ff' || raw.policy === 'manual' ? raw.policy : 'prompt',
+    ...(Array.isArray(raw.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter((s): s is string => typeof s === 'string') } : {}),
+  };
+}
+
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => (
+  isObject(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item
+));
+
+/**
+ * The fields of `own` that say what `theirs`, the manifest it was copied from, says: `{ same, inherit }`, where
+ * `inherit` are those of `same` that carry authority. Left out of `own`, and named in the entry's `inherit`, they
+ * follow the upstream. `configuration` stays the page's: part of it is never taken from an upstream.
+ */
+export function copiedFields(own: UpstreamManifest, theirs: UpstreamManifest): { same: string[]; inherit: string[] } {
+  const same = [...new Set([...BUILD_FIELDS, ...INHERITABLE_FIELDS])].filter(field =>
+    field !== 'configuration' && own[field] !== undefined && own[field] !== null && canonical(own[field]) === canonical(theirs[field]));
+  return { same, inherit: same.filter(field => isAuthority(field, own[field])) };
+}
+
 // ---- composition -------------------------------------------------------------------------------
 
 /** Whether a path of an upstream's tree stays out of every composition (docs/SELF_HOSTED_SOURCE.md). */
 export function withheldUpstreamPath(path: string): boolean {
-  return WITHHELD_FILES.has(path) || path.split('/').some(segment => segment.startsWith('.')) || isIgnoredSourcePath(path) || /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path);
+  return WITHHELD_FILES.has(path.toLowerCase()) || // `Build.mjs` is `build.mjs` on a disk that ignores case
+    path.split('/').some(segment => segment.startsWith('.')) || isIgnoredSourcePath(path) || /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path);
 }
 
 const ancestors = (path: string): string[] => {
@@ -660,7 +709,12 @@ export function planLayerUpdate({
 
 /** The program files of a composition: its reducers and Worker entry points with every file they import. */
 function programFiles({ files, manifest }: Pick<Composed, 'files' | 'manifest'>): Set<string> {
-  const roots = ['domain.mjs', 'worker.mjs', 'worker-extensions.mjs'];
+  const roots = ['domain', 'worker', 'worker-extensions'].flatMap(name => [`${name}.mjs`, `${name}.ts`]);
+  // A builder takes `x.mjs` or `x.js` for the source `x.ts` it is compiled from
+  const held = (path: string): string | null => {
+    const source = path.replace(/\.m?js$/u, '.ts');
+    return files.has(path) ? path : files.has(source) ? source : null;
+  };
   const note = (value: unknown) => { if (typeof value === 'string') roots.push(value.replace(/^\.\//u, '')); };
   for (const spec of Object.values(isObject(manifest?.reducers) ? manifest.reducers : {})) {
     if (isObject(spec)) Object.values(spec).forEach(note);
@@ -669,7 +723,7 @@ function programFiles({ files, manifest }: Pick<Composed, 'files' | 'manifest'>)
   if (isObject(manifest?.worker)) note(manifest.worker.extensions);
   else note(manifest?.worker);
   const seen = new Set<string>();
-  const queue = roots.filter(path => files.has(path));
+  const queue = roots.flatMap(path => held(path) ?? []);
   while (queue.length) {
     const path = queue.pop()!;
     if (seen.has(path)) continue;
@@ -683,8 +737,8 @@ function programFiles({ files, manifest }: Pick<Composed, 'files' | 'manifest'>)
         if (part === '..') parts.pop();
         else if (part !== '.') parts.push(part);
       }
-      const target = parts.join('/');
-      if (files.has(target)) queue.push(target);
+      const target = held(parts.join('/'));
+      if (target) queue.push(target);
     }
   }
   return seen;
@@ -695,9 +749,6 @@ function programFiles({ files, manifest }: Pick<Composed, 'files' | 'manifest'>)
  * program files (reducers, Worker). An update that changes any of them waits for an explicit yes.
  */
 export function changedRules(before: Pick<Composed, 'files' | 'manifest'>, after: Pick<Composed, 'files' | 'manifest'>) {
-  const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => (
-    isObject(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item
-  ));
   const fields = INHERITABLE_FIELDS.filter(field => canonical(before.manifest?.[field] ?? null) !== canonical(after.manifest?.[field] ?? null));
   const files = [...new Set([...programFiles(before), ...programFiles(after)])]
     .filter(path => !sameBytes(before.files.get(path)?.bytes, after.files.get(path)?.bytes))

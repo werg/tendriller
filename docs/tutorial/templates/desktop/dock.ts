@@ -178,8 +178,33 @@ export function mountDesktopDock({
   const paletteList = $('palette-list');
   let paletteItems: PaletteItem[] = [];
   let paletteIdx = 0;
-
   let paletteSeq = 0;
+  let cachedFileItems: { at: number; items: PaletteItem[] } | null = null;
+
+  /** Score a palette item against query `q`: higher is better, -1 means no match. */
+  function scorePaletteItem(item: PaletteItem, q: string): number {
+    const label = item.label.toLowerCase();
+    const hay = `${item.label} ${item.cat} ${item.hint}`.toLowerCase();
+    if (label === q) return 1000;
+    if (label.startsWith(q)) return 800;
+    const idx = label.indexOf(q);
+    if (idx >= 0) return (idx === 0 || /[\s·/._-]/u.test(label[idx - 1] ?? '')) ? 650 - idx : 500 - idx;
+    const hayIdx = hay.indexOf(q);
+    if (hayIdx >= 0) return 350 - Math.min(200, hayIdx);
+    // Token prefix / subsequence match (e.g. "ksh" -> "Keyboard shortcuts", "exd" -> "Excalidraw")
+    let qi = 0, score = 150, streak = 0;
+    for (let hi = 0; hi < hay.length && qi < q.length; hi++) {
+      if (hay[hi] === q[qi]) {
+        if (hi === 0 || /[\s·/._-]/u.test(hay[hi - 1] ?? '')) score += 15;
+        score += streak * 4;
+        streak++;
+        qi++;
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === q.length ? score : -1;
+  }
 
   function buildStaticPaletteItems(): PaletteItem[] {
     const priorityItems: PaletteItem[] = [];
@@ -228,11 +253,18 @@ export function mountDesktopDock({
     return items;
   }
 
-  function renderPalette(): void {
+  function renderPalette(preserveSelection = false): void {
     const rawQuery = paletteInput.value.trim();
     const q = rawQuery.toLowerCase();
+    const prevSelectedLabel = preserveSelection
+      ? paletteList.querySelector('.palette-item.selected .palette-label')?.textContent ?? null
+      : null;
     const filtered = q
-      ? paletteItems.filter(i => `${i.cat} ${i.label} ${i.hint}`.toLowerCase().includes(q))
+      ? paletteItems
+        .map((item, order) => ({ item, order, score: scorePaletteItem(item, q) }))
+        .filter(entry => entry.score >= 0)
+        .sort((a, b) => b.score - a.score || a.order - b.order)
+        .map(entry => entry.item)
       : [...paletteItems];
     if (openBrowser && /^(?:https?:\/\/\S+|(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/\S*)?)$/iu.test(rawQuery)) {
       const targetUrl = /^https?:\/\//iu.test(rawQuery) ? rawQuery : `http://${rawQuery}`;
@@ -244,7 +276,12 @@ export function mountDesktopDock({
         run: () => openBrowser(targetUrl),
       });
     }
-    paletteIdx = Math.max(0, Math.min(paletteIdx, filtered.length - 1));
+    if (prevSelectedLabel) {
+      const keptIdx = filtered.slice(0, 24).findIndex(i => i.label === prevSelectedLabel);
+      if (keptIdx >= 0) paletteIdx = keptIdx;
+    }
+    const visible = filtered.slice(0, 24);
+    paletteIdx = Math.max(0, Math.min(paletteIdx, visible.length - 1));
     if (filtered.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'palette-empty';
@@ -253,7 +290,7 @@ export function mountDesktopDock({
       paletteInput.removeAttribute('aria-activedescendant');
       return;
     }
-    paletteList.replaceChildren(...filtered.slice(0, 24).map((item, idx) => {
+    const nodes: HTMLElement[] = visible.map((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}${item.tone ? ' palette-attention' : ''}`;
@@ -282,7 +319,14 @@ export function mountDesktopDock({
         item.run();
       };
       return btn;
-    }));
+    });
+    if (filtered.length > 24) {
+      const more = document.createElement('p');
+      more.className = 'palette-empty';
+      more.textContent = `Showing 24 of ${filtered.length} matches — keep typing to narrow.`;
+      nodes.push(more);
+    }
+    paletteList.replaceChildren(...nodes);
     const selected = paletteList.querySelector('.palette-item.selected');
     if (selected) paletteInput.setAttribute('aria-activedescendant', selected.id);
     else paletteInput.removeAttribute('aria-activedescendant');
@@ -311,17 +355,25 @@ export function mountDesktopDock({
     paletteInput.focus();
     const os = getOs();
     if (!os) return;
+    if (cachedFileItems && Date.now() - cachedFileItems.at < 8_000) {
+      if (cachedFileItems.items.length > 0) {
+        paletteItems = [...paletteItems, ...cachedFileItems.items];
+        renderPalette(true);
+      }
+      return;
+    }
     void os.tree('/shared').walk(3).then(files => {
-      if (seq !== paletteSeq || paletteEl.hidden) return;
       const fileItems: PaletteItem[] = [];
       for (const f of files) {
         if (f.kind === 'file') {
           fileItems.push({ cat: 'File', icon: 'folder', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
         }
       }
+      cachedFileItems = { at: Date.now(), items: fileItems };
+      if (seq !== paletteSeq || paletteEl.hidden) return;
       if (fileItems.length > 0) {
         paletteItems = [...paletteItems, ...fileItems];
-        renderPalette();
+        renderPalette(true);
       }
     }).catch(() => {});
   }
@@ -346,6 +398,7 @@ export function mountDesktopDock({
   });
   paletteInput.addEventListener('input', () => { paletteIdx = 0; renderPalette(); });
   paletteInput.addEventListener('keydown', ev => {
+    if (ev.isComposing) return;
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePalette(); return; }
     const buttons = paletteList.querySelectorAll('.palette-item');
     if (ev.key === 'ArrowDown') { ev.preventDefault(); paletteIdx = Math.min(buttons.length - 1, paletteIdx + 1); renderPalette(); }

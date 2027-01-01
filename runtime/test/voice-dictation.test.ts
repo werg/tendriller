@@ -65,6 +65,9 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply }:
       } else if (message.action === 'transcribe') {
         const reply = transcribeReply ? transcribeReply(message, this) : 'hello from cactus';
         queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, text: reply } }));
+      } else {
+        // The real worker answers every action; these fakes do not stream.
+        queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ok: true, native: false } }));
       }
     }
     terminate() { this.terminated = true; }

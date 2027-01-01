@@ -9,6 +9,10 @@ const NEURAL_MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce431
 const DUCK_GAIN = 0.22;
 const MAX_LOOKAHEAD_SEC = 1.1;
 const RECENT_SPOKEN_MAX_CHARS = 360;
+/** Longest wait for browser speech to end before a local voice starts; some engines never report the end. */
+const BROWSER_SPEECH_WAIT_MS = 30_000;
+/** The system took the audio device (a call, another app): the voice model itself is fine. */
+class AudioPausedError extends Error {}
 
 type LocalTtsEngine = Exclude<VoiceOutputEngine, "browser">;
 
@@ -78,7 +82,6 @@ interface SegmentQueue {
   readonly done: boolean;
   readonly aborted: boolean;
   shift(): string | undefined;
-  drainRemaining(): string[];
   waitNext(): Promise<void>;
   cancel(): void;
 }
@@ -109,7 +112,8 @@ export function createSpeechOutput(
   let disposed = false;
   let loadEpoch = 0;
   const sources = new Set<AudioBufferSourceNode>();
-  const browserUtterances = new Set<SpeechSynthesisUtterance>();
+  /** Utterances handed to the browser, with the `cancel` of the stream each belongs to. */
+  const browserUtterances = new Map<SpeechSynthesisUtterance, () => void>();
   let neuralSpeaking = false;
   let ducked = false;
   let liveOutputLevel = 0;
@@ -344,7 +348,7 @@ export function createSpeechOutput(
   const stop = () => stopInternal(false);
   const interrupt = () => stopInternal(true);
 
-  const browserSpeak = (text: string, options?: { deferComplete?: () => boolean; onDone?: (completed: boolean) => void }) => {
+  const browserSpeak = (text: string, owner: () => void, options?: { deferComplete?: () => boolean; onDone?: (completed: boolean) => void }) => {
     try {
       if (prefs().audio === false || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
         options?.onDone?.(false);
@@ -355,7 +359,7 @@ export function createSpeechOutput(
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = language();
       const token = epoch;
-      browserUtterances.add(utterance);
+      browserUtterances.set(utterance, owner);
       utterance.onstart = () => {
         if (token === epoch && browserUtterances.has(utterance)) {
           liveOutputLevel = 0.35;
@@ -381,15 +385,17 @@ export function createSpeechOutput(
     }
   };
 
-  const drainBrowserStream = async (segments: SegmentQueue, active: () => boolean) => {
+  /** Speak `first`, then every segment as it arrives, in the browser voice. Returns whether any was spoken. */
+  const drainBrowserStream = async (segments: SegmentQueue, active: () => boolean, first: string[] = []): Promise<boolean> => {
     let streamOpen = true;
     let spokeAny = false;
     let lastCompleted = true;
     try {
       while (active()) {
-        for (let seg = segments.shift(); seg !== undefined && active(); seg = segments.shift()) {
+        const next = () => first.shift() ?? segments.shift();
+        for (let seg = next(); seg !== undefined && active(); seg = next()) {
           spokeAny = true;
-          browserSpeak(seg, {
+          browserSpeak(seg, segments.cancel, {
             deferComplete: () => streamOpen,
             onDone: ok => { if (!ok) lastCompleted = false; },
           });
@@ -403,6 +409,13 @@ export function createSpeechOutput(
         emitSpeaking(false, lastCompleted);
       }
     }
+    return spokeAny;
+  };
+
+  /** Never start a local voice over browser speech that is still being read out. */
+  const browserSpeechEnded = async (active: () => boolean) => {
+    const until = Date.now() + BROWSER_SPEECH_WAIT_MS;
+    while (active() && browserUtterances.size > 0 && window.speechSynthesis?.speaking && Date.now() < until) await pause(50);
   };
 
   /** Schedule one local streaming TTS segment (AtlasTTS or PhononTTS) onto `ctx` using a shared monotonic `cursor.at`. */
@@ -413,8 +426,9 @@ export function createSpeechOutput(
     text: string,
     abort: AbortController,
     active: () => boolean,
-    cursor: { at: number; played: boolean },
+    cursor: { at: number; played: boolean; segmentPlayed: boolean },
   ): Promise<void> => {
+    cursor.segmentPlayed = false;
     recordSpoken(text);
     const stream = tts.stream(text, { signal: abort.signal });
     const iterator = stream[Symbol.asyncIterator]();
@@ -428,7 +442,7 @@ export function createSpeechOutput(
         // Limit scheduled audio lookahead so Stop and user speech barge-in interrupt promptly.
         while (cursor.at - ctx.currentTime > MAX_LOOKAHEAD_SEC && active() && ctx.state === "running") await pause(25);
         if (!active()) break;
-        if (ctx.state !== "running") throw new Error("Audio playback paused");
+        if (ctx.state !== "running") throw new AudioPausedError("Audio playback paused");
         const buffer = ctx.createBuffer(1, pcm.length, tts.sampleRate);
         buffer.copyToChannel(new Float32Array(pcm), 0);
         const source = ctx.createBufferSource();
@@ -446,7 +460,7 @@ export function createSpeechOutput(
         liveOutputLevel = chunkLevel;
         if (!neuralSpeaking) { neuralSpeaking = true; emitSpeaking(true); }
         cursor.at += buffer.duration;
-        cursor.played = true;
+        cursor.played = cursor.segmentPlayed = true;
       }
     } catch (err) {
       streamAborted = true;
@@ -497,10 +511,12 @@ export function createSpeechOutput(
     const abort = new AbortController();
     generation = abort;
     let completed = false;
-    const cursor = { at: 0, played: false };
-    let currentSeg: string | null = null;
+    const cursor = { at: 0, played: false, segmentPlayed: false };
+    /** Segments taken from the queue that produced no sound. */
+    const unheard: string[] = [];
     try {
       const tts = await waitFor(load(target), abort.signal);
+      await browserSpeechEnded(active);
       if (!active()) return;
       const ctx = audioContext();
       if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), pause(3000)]);
@@ -520,35 +536,45 @@ export function createSpeechOutput(
       }
       cursor.at = ctx.currentTime + .03;
 
-      let sawSegment = false;
       while (active()) {
         const seg = segments.shift();
         if (seg !== undefined) {
-          sawSegment = true;
-          currentSeg = seg;
+          unheard.push(seg);
           await synthesizeStreamingSegment(tts, target, ctx, seg, abort, active, cursor);
-          currentSeg = null;
+          // Once anything has been heard, a silent segment (an emoji, a lone dash) has nothing to say.
+          if (cursor.played) unheard.length = 0;
           continue;
         }
         if (segments.done) break;
         await segments.waitNext();
       }
-      if (active() && sawSegment && !cursor.played) throw new Error("No local speech audio was produced");
+      if (active() && unheard.length > 0) throw new Error("No local speech audio was produced");
       if (active() && cursor.played) {
         while (active() && ctx.currentTime < cursor.at && ctx.state === "running") await pause(25);
         completed = active() && ctx.currentTime >= cursor.at;
       }
-    } catch {
+    } catch (error) {
       if (!active()) return;
-      model?.dispose();
-      model = null;
-      modelEngine = null;
-      report("error", ENGINE_COPY[target].errorRuntime);
-      // Never repeat a partially played reply in a second voice.
-      if (!cursor.played) {
-        const rest = [currentSeg, ...segments.drainRemaining()].filter((s): s is string => Boolean(s));
-        for (const seg of rest) browserSpeak(seg);
+      if (error instanceof AudioPausedError) {
+        // Drop what was scheduled, or it would play over a later reply once audio resumes.
+        for (const source of sources) { try { source.stop(); source.disconnect(); } catch { /* already ended */ } }
+        sources.clear();
+        report("ready", ENGINE_COPY[target].autoplay);
+      } else {
+        model?.dispose();
+        model = null;
+        modelEngine = null;
+        report("error", ENGINE_COPY[target].errorRuntime);
       }
+      // Let scheduled audio finish, then read the rest, including text still to arrive, in the
+      // browser voice. A segment that was partly heard is never repeated.
+      while (active() && context?.state === "running" && context.currentTime < cursor.at && cursor.played) await pause(25);
+      if (!active()) return;
+      if (cursor.segmentPlayed) unheard.length = 0;
+      const was = neuralSpeaking;
+      neuralSpeaking = false;
+      const spoke = await drainBrowserStream(segments, active, unheard);
+      if (was && !spoke && active() && browserUtterances.size === 0) emitSpeaking(false, false);
     } finally {
       abort.abort();
       if (activeCancel === segments.cancel) activeCancel = null;
@@ -582,7 +608,6 @@ export function createSpeechOutput(
       get done() { return ended; },
       get aborted() { return aborted; },
       shift: () => pending.shift(),
-      drainRemaining: () => pending.splice(0),
       waitNext: () => new Promise(resolve => {
         if (pending.length > 0 || ended || aborted || token !== epoch || disposed) { resolve(); return; }
         wakeResolver = resolve;
@@ -623,8 +648,10 @@ export function createSpeechOutput(
         wake();
       },
       abort() {
+        // Only what this stream is saying stops; one still waiting its turn just leaves the queue.
+        const audible = activeCancel === cancel || [...browserUtterances.values()].includes(cancel);
         cancel();
-        if (token === epoch) interrupt();
+        if (token === epoch && audible) interrupt();
       },
     };
   };
@@ -664,7 +691,6 @@ export function createSpeechOutput(
         get done() { return true; },
         get aborted() { return cancelled; },
         shift: () => items.shift(),
-        drainRemaining: () => items.splice(0),
         waitNext: () => Promise.resolve(),
         cancel: () => { cancelled = true; items.length = 0; },
       };

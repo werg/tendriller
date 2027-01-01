@@ -48,7 +48,7 @@ test('agent handles, keys and grants are constrained, and agent rows cascade wit
   applyMigrations(db);
   for (const table of [
     'integration_oauth_access', 'integration_oauth_codes', 'integration_oauth_refresh',
-    'integration_oauth_grants', 'integration_oauth_intents', 'integration_oauth_clients', 'mcp_connections', 'mcp_page_opt_outs', 'mcp_page_removals', 'agents', 'agent_grants', 'agent_join_codes', 'agent_access_requests', 'agent_actions',
+    'integration_oauth_grants', 'integration_oauth_intents', 'integration_oauth_clients', 'mcp_connections', 'mcp_page_removals', 'agents', 'agent_grants', 'agent_join_codes', 'agent_access_requests', 'agent_actions',
     'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
     'subscriptions', 'billing_events', 'usage_periods',
     'premium_grants', 'service_usage_daily', 'service_inventory_daily',
@@ -74,6 +74,29 @@ test('agent handles, keys and grants are constrained, and agent rows cascade wit
   db.exec("DELETE FROM accounts WHERE id='owner'");
   assert.equal(queryOne(db, 'SELECT COUNT(*) AS n FROM agents')?.n, 0);
   assert.equal(queryOne(db, 'SELECT COUNT(*) AS n FROM agent_join_codes')?.n, 0);
+});
+
+test("a month's usage keeps the billing terms the month ended with", (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const file of MIGRATIONS.filter(name => name < '0065')) db.exec(readFileSync(new URL('../../server/migrations/' + file, import.meta.url), 'utf8'));
+  const month = queryOne(db, "SELECT strftime('%Y-%m', 'now') AS now")?.now as string;
+  const use = (account: string, period: string) => db.prepare('INSERT INTO usage_periods(account_id,period,mcp_calls,updated_at) VALUES(?,?,1,1)').run(account, period);
+  const terms = (account: string, period: string) => Object.values(queryOne(db, 'SELECT plan,payg_enabled,payg_spend_cap_cents,mcp_call_cap FROM usage_periods WHERE account_id=? AND period=?', account, period) ?? {});
+  for (const id of ['old', 'new']) db.exec(`INSERT INTO accounts(id,created_at,email,plan,payg_enabled,payg_spend_cap_cents,mcp_call_cap) VALUES('${id}',1,'${id}@example.test','pro',1,900,7)`);
+  use('old', '2020-01');
+  use('old', month);
+  db.exec(readFileSync(new URL('../../server/migrations/0065_usage_terms.sql', import.meta.url), 'utf8'));
+  assert.deepEqual(terms('old', month), ['pro', 1, 900, 7], 'the running month is filled in');
+  assert.deepEqual(terms('old', '2020-01'), [null, 0, null, null], 'nobody knows what an earlier month was billed by');
+  use('new', '2020-01');
+  use('new', month);
+  db.exec("UPDATE accounts SET plan='team', payg_spend_cap_cents=NULL, mcp_call_cap=8 WHERE id='new'");
+  assert.equal(queryOne(db, 'SELECT changes() AS n')?.n, 1, 'a batch that asks changes() sees only the account');
+  assert.deepEqual(terms('new', month), ['team', 1, null, 8]);
+  assert.deepEqual(terms('new', '2020-01'), ['pro', 1, 900, 7]);
+  assert.match(String(queryOne(db, "EXPLAIN QUERY PLAN SELECT account_id FROM usage_periods WHERE period='2020-01' AND payg_enabled=1 AND account_id>'' ORDER BY account_id LIMIT 100")?.detail), /usage_periods_payg/);
 });
 
 test('configurable account limits default to production caps and allow unlimited NULL caps for localhost', (t) => {

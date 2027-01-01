@@ -6,7 +6,7 @@ import { cleanStart } from '@chronolog/wasm-os/run-output';
 import type { PermissionRule, ProcMap, ProcPermissions, ProcRecord, VfsEntry, VfsRange } from '@chronolog/wasm-os/shapes';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.ts';
 
-// Who writes here as a guest, from the page's grants (as session/log-grants.mjs guestWritesOf):
+// Who writes here as a guest, from the page's grants (as session/log-grants.ts guestWritesOf):
 // `writer` below the page for `@anyone` or `@signed-in`, on topics (`topics`) or all of the page (null)
 export function guestsOf(
   app: { grants?: () => ReturnType<LogApplicationSession['grants']> },
@@ -321,7 +321,7 @@ export function localProcessBranch(session: SandboxClient, { fork = null }: { fo
  * File Explorer (`workspace-apps.mjs`), backed directly by the private persisted `os` branch.
  */
 export function localVfsAdapter(
-  branch: Pick<ReturnType<typeof localProcessBranch>, 'submit' | 'simulate' | 'query'>,
+  branch: Pick<ReturnType<typeof localProcessBranch>, 'submit' | 'simulate' | 'query'> & Partial<Pick<ReturnType<typeof localProcessBranch>, 'content'>>,
   vfsTopic = 'vfs',
   { osTopic = 'os/desktop' }: { osTopic?: string } = {},
 ) {
@@ -365,6 +365,13 @@ export function localVfsAdapter(
         query: 'readRange',
         arguments: { path, offset, length: Math.min(262144, size - offset) },
       })) as (Partial<VfsRange> & { bytes?: unknown; base64?: unknown; text?: unknown }) | null | undefined;
+      // A large file that a shell command wrote is stored by reference: the answer names its blob only
+      const blob = part && !part.pageRoot && /^cas:sha256-([0-9a-f]{64})$/u.exec(part.ref ?? '')?.[1];
+      if (blob) {
+        const whole = await branch.content?.get(blob, { maxBytes: size });
+        if (whole?.byteLength !== size) throw new Error(`The contents of ${path} are not on this device.`);
+        return new Uint8Array(whole);
+      }
       const data = part?.bytes instanceof Uint8Array
         ? part.bytes
         : typeof part?.base64 === 'string'
@@ -372,7 +379,8 @@ export function localVfsAdapter(
           : typeof part?.text === 'string'
             ? utf8Enc.encode(part.text)
             : new Uint8Array(0);
-      if (!data.byteLength) break;
+      // Part of a file must never pass for all of it: it would be saved back that way
+      if (!data.byteLength) throw new Error(`${path} could not be read past ${offset} of ${size} bytes.`);
       chunks.push(data);
       offset += data.byteLength;
     }
@@ -525,19 +533,19 @@ export function localSandboxExtensions({ app, names, store = null, persistId = '
   const utf8Enc = new TextEncoder();
   const utf8Dec = new TextDecoder();
   const tmpStoreKey = `sandbox-tmp:${app.logId}:${persistId}`;
-  let ownTmpLoaded = false;
+  let ownTmpLoading: Promise<void> | null = null;
   let ownTmpRoot: string | null = null;
   const forkTmpRoots = new Map<string, string | null>();
   const readTmpRaw = async (fork: string | null): Promise<string | null> => {
     if (fork !== null) return forkTmpRoots.get(fork) ?? null;
-    if (!ownTmpLoaded) {
-      ownTmpLoaded = true;
+    // Everyone who asks meanwhile waits for the same read: "none yet" would drop the saved `/tmp`
+    await (ownTmpLoading ??= (async () => {
       try {
         const raw = store ? await store.get(tmpStoreKey) : null;
         const text = raw ? utf8Dec.decode(raw).trim() : '';
         ownTmpRoot = CAS_REF_RE.test(text) ? text : null;
       } catch { ownTmpRoot = null; }
-    }
+    })());
     return ownTmpRoot;
   };
   const writeTmpRaw = async (fork: string | null, next: string | null): Promise<string | null> => {
@@ -547,7 +555,7 @@ export function localSandboxExtensions({ app, names, store = null, persistId = '
       else forkTmpRoots.delete(fork);
       return valid;
     }
-    ownTmpLoaded = true;
+    await readTmpRaw(null); // a read still on its way would put the old one back
     ownTmpRoot = valid;
     if (store) {
       try {

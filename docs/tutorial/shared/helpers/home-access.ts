@@ -1,7 +1,7 @@
 // Home's control over access, on the page logs (docs/design/HOME_KEYRING.md):
 // - `mountCentralAccess`: Home's own central access (the host as a key courier), on or off;
 // - `mountConnectedPageAccess`: who holds access to each of the account's pages, agents asking to
-//   publish and read one (helpers/agent-asks-view.mjs), join requests,
+//   publish and read one (helpers/agent-asks-view.ts), join requests,
 //   removing devices, central access per page, whether the page follows Home's list of people,
 //   acting as each page's Home keyring (`homePages.*`);
 // - `mountGovernance`: roles by default, or "require N of M approvers", and the proposals waiting.
@@ -33,7 +33,7 @@ export interface CentralState {
   centralOnLog?: boolean;
 }
 
-/** What `governance.state` answers (session/log-governance.mjs). */
+/** What `governance.state` answers (session/log-governance.ts). */
 export interface GovernanceState {
   quorum: { readonly need?: number | readonly [number, number]; readonly threshold?: number; readonly renewOwnKeyrings?: true } | null;
   /** The quorum as `governance.setQuorum` takes it. */

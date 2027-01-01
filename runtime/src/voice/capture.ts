@@ -1,6 +1,6 @@
 // Push-to-talk recording and in-browser streaming Cactus Whistle transcription.
 // Uses direct 16 kHz PCM capture via AudioWorklet with live streaming partials when supported,
-// keeping MediaRecorder only as a legacy fallback when AudioWorklet fails to initialize.
+// with MediaRecorder for browsers where AudioWorklet fails to initialize.
 import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { mediaRequestSettled } from "../sensors";
 import { SPEECH_LANGUAGES, type ResolvedTinyAsrResources } from "./resources";
@@ -162,7 +162,7 @@ export class SpeechCapture {
 
   private missingCapabilities(): string[] {
     const missing: string[] = [];
-    if (!this.speech) missing.push("on-device speech model");
+    if (!this.speech && !this.extra?.loadTinyAsr) missing.push("on-device speech model");
     if (!navigator.mediaDevices?.getUserMedia) missing.push("microphone capture");
     const hasWorklet = !!this.workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
     if (!hasWorklet) {
@@ -602,6 +602,10 @@ export class SpeechCapture {
       return true;
     } catch {
       try { void ctx?.close().catch(() => {}); } catch {}
+      const opened = this.streamHandle;
+      this.streamHandle = null;
+      if (opened) void opened.cancel();
+      this.streamPendingChunks = []; this.streamPendingSamples = 0;
       this.teardownPcm();
       return false;
     }
@@ -658,7 +662,6 @@ export class SpeechCapture {
         this.releaseStream();
         if (this.cancelled || session !== this.session) return;
         if (handle?.native) {
-          this.streamHandle = null;
           await this.finalizeNativeStream(handle, total, session);
           return;
         }
@@ -687,8 +690,8 @@ export class SpeechCapture {
   }
 
   private async finalizeNativeStream(handle: SpeechStreamHandle, totalSamples: number, session: number): Promise<void> {
-    if (this.cancelled || session !== this.session) { void handle.cancel(); return; }
     if (!totalSamples) {
+      if (this.streamHandle === handle) this.streamHandle = null;
       void handle.cancel();
       this.processing = false;
       this.h.onError("No audio was recorded. Try again or type instead.");
@@ -698,8 +701,10 @@ export class SpeechCapture {
     const ac = new AbortController();
     this.transcribeAbort = ac;
     try {
+      // The queued pushes check `streamHandle`, so it stays set until the last chunk is in.
       await this.streamPushTail;
       if (this.cancelled || session !== this.session) { void handle.cancel(); return; }
+      this.streamHandle = null;
       const text = await handle.stop({ signal: ac.signal });
       if (this.cancelled || session !== this.session) return;
       if (text) this.h.onFinal(text);

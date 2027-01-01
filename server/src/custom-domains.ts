@@ -24,7 +24,7 @@ import { heldForAnother } from "./released-names";
 const customDomainRows = new TtlCache<CustomDomainRow | null>(20_000, 10_000, 1024);
 
 import { requireWritesOpen } from "./service-state";
-import { barePageUrl, publicBase, type PageRoute } from "./urls";
+import { barePageUrl, publicBase, requireServiceOrigin, type PageRoute } from "./urls";
 import {
   checkSubdomainAvailability,
   listAccountSubdomains,
@@ -32,6 +32,7 @@ import {
   subdomainPlanAllowed,
   type PageSubdomainRow,
 } from "./subdomains";
+import { escapeHtml as escape } from "./escape";
 
 export interface CustomDomainRow {
   hostname: string;
@@ -51,19 +52,8 @@ export interface CustomDomainRow {
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
-function escape(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-}
-
 function redirect(location: string, status = 303): Response {
   return new Response(null, { status, headers: { Location: location, "Cache-Control": "no-store" } });
-}
-
-function sameOrigin(req: Request, env: Env): void {
-  const expected = new URL(publicBase(env)).origin;
-  if (req.headers.get("Origin") !== expected) {
-    throw new HttpError(403, "bad_origin", "Invalid request origin.");
-  }
 }
 
 function fallbackOriginHost(env: Env): string {
@@ -636,7 +626,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     }
 
     if (url.pathname === "/dashboard/domains/subdomains" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
@@ -657,7 +647,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     }
 
     if (url.pathname === "/dashboard/domains/subdomains/delete" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
@@ -668,7 +658,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     }
 
     if (url.pathname === "/dashboard/domains" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
@@ -678,7 +668,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     }
 
     if (url.pathname === "/dashboard/domains/verify" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
@@ -688,7 +678,7 @@ export async function routeCustomDomains(req: Request, env: Env, url: URL): Prom
     }
 
     if (url.pathname === "/dashboard/domains/delete" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       const raw = new TextDecoder().decode(await readBody(req, 4096));
       const { params } = parseFormOrJson(req, raw);
       const deleted = await deleteAccountCustomDomain(env, session.accountId, String(params.hostname ?? ""));

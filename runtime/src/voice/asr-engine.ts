@@ -3,13 +3,17 @@
 // Default engine: Telegram TinyASR v10 (pure Rust WASM + Silero VAD + EOU, 75 languages, streaming + second-pass).
 // Lightweight option: Streaming Cactus Whistle v4 (18.2 MB, 7 EU langs, single-thread WASM).
 // Optional zero-download accelerator: Browser-local SpeechRecognition (processLocally: true, desktop only).
+import type { RuntimeApi } from "../../../contract/index.ts";
 import {
+  loadSpeechResources,
+  loadTinyAsrResources,
   resolveTinyAsrPack,
   SPEECH_DOWNLOAD_BYTES,
   SPEECH_LANGUAGES,
   TINYASR_DOWNLOAD_BYTES,
   TINYASR_LANGUAGES,
 } from "./resources";
+import { getSharedSpeechWorker, type SharedSpeechWorker } from "./shared-worker";
 import type { AsrEngineDescriptor, AsrEngineId, PageVoiceConfig } from "./types";
 export type { AsrEngineDescriptor, AsrEngineId } from "./types";
 
@@ -103,6 +107,54 @@ export function resolveSpeechLanguage(
     if (engine === "auto" && SPEECH_LANGUAGES.includes(fbPrimary)) return fbPrimary;
   }
   throw new UnsupportedLanguageError(raw || primary || "unknown", TINYASR_LANGUAGES);
+}
+
+/** The tag to recognize: the requested one, or the caller's fallback when no engine covers it. Throws when neither is supported. */
+export function supportedSpeechTag(
+  requested: string,
+  options: { fallbackLanguage?: string; engine?: AsrEngineId; voiceConfig?: PageVoiceConfig } = {},
+): string {
+  try {
+    resolveSpeechLanguage(requested, { engine: options.engine, voiceConfig: options.voiceConfig });
+    return requested;
+  } catch (error) {
+    if (!options.fallbackLanguage) throw error;
+    resolveSpeechLanguage(options.fallbackLanguage, { engine: options.engine, voiceConfig: options.voiceConfig });
+    return options.fallbackLanguage;
+  }
+}
+
+export interface OpenSpeechEngine {
+  readonly worker: SharedSpeechWorker;
+  /** The language code this engine's worker calls take. */
+  readonly language: string;
+  release(): void;
+}
+
+/** Hold the tab's shared worker for a backend with the language's verified model loaded. Release it when done. */
+export async function openSpeechEngine(
+  runtime: RuntimeApi,
+  backend: "tinyasr" | "whistle",
+  languageTag: string,
+  options: { voiceConfig?: PageVoiceConfig; signal?: AbortSignal; onProgress?: (text: string) => void } = {},
+): Promise<OpenSpeechEngine> {
+  const { voiceConfig, signal, onProgress } = options;
+  const workerUrl = runtime.assetUrl("voice-worker.js");
+  const hold = async (worker: SharedSpeechWorker, language: string, init: () => Promise<void>): Promise<OpenSpeechEngine> => {
+    const release = worker.retain();
+    try { await init(); }
+    catch (error) { release(); throw error; }
+    return { worker, language, release };
+  };
+  if (backend === "tinyasr") {
+    const tiny = await loadTinyAsrResources(runtime, languageTag, voiceConfig, signal);
+    const worker = getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, backend);
+    return hold(worker, tiny.pack.language, () => worker.ensureInitTinyAsr(tiny, { onProgress, signal }));
+  }
+  const language = resolveSpeechLanguage(languageTag, { engine: backend, voiceConfig });
+  const speech = await loadSpeechResources(runtime, signal);
+  const worker = getSharedSpeechWorker(workerUrl, speech.sha256, backend);
+  return hold(worker, language, () => worker.ensureInit(speech, { onProgress, signal }));
 }
 
 type LocalSpeechRecognitionCtor = PageSpeechRecognitionConstructor;

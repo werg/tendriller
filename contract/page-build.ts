@@ -11,7 +11,7 @@
 import { runPageCompiler } from './page-compiler.ts';
 import { preparePublication, publicationType } from './publication.ts';
 import { defaultRuntimeImportmap, interpolateHtml, sortJsonKeys } from './sandbox-package.ts';
-import { generatedPageWorker, SANDBOX_BUILD_PROTOCOL } from './sandbox-tools.ts';
+import { DOMAIN_MODULES, generatedPageWorker, SANDBOX_BUILD_PROTOCOL } from './sandbox-tools.ts';
 import type { SandboxBuildReport, SandboxBuildResult } from './sandbox-tools-types.d.mts';
 import { kitImportProblem } from './sdk-importmap.ts';
 
@@ -108,9 +108,9 @@ export async function buildPageFiles(
   }
   if (problems.length) return failed(problems);
 
-  const domain = files.has('domain.mjs') ? [`--lint`, `${PAGE}/domain.mjs`] : [];
+  const domain = DOMAIN_MODULES.find(name => files.has(name));
   const run = await runPageCompiler(compiler, {
-    argv: ['tendril-build', 'page', PAGE, '--out', OUT, '--minify', ...domain, ...(configuration ? ['--config', CONFIG] : []), '--importmap', IMPORTMAP],
+    argv: ['tendril-build', 'page', PAGE, '--out', OUT, '--minify', ...(domain ? ['--lint', `${PAGE}/${domain}`] : []), ...(configuration ? ['--config', CONFIG] : []), '--importmap', IMPORTMAP],
     files: staged,
   });
   const report = parse<SandboxBuildReport & { readonly lint?: { readonly files?: readonly LintFile[] } }>(run.stdout);

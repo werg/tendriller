@@ -23,6 +23,7 @@ import { listAccountPages } from './page-lifecycle';
 import { requireWritesOpen } from './service-state';
 import { lookupSubdomainLabel } from './subdomains';
 import { parsePageHostLabel, publicBase } from './urls';
+import { escapeHtml as escape } from './escape';
 
 /** How long a request waits for its person, who may see the link hours later. */
 export const ACCESS_REQUEST_TTL = DAY;
@@ -45,7 +46,6 @@ interface AccessRow {
 const COLUMNS = 'id,user_code,agent_id,key_hash,handle,bio,target,role,state,account_id,page_ids,list_pages,created_at,expires_at';
 
 const ip = (req: Request) => req.headers.get('CF-Connecting-IP') ?? 'unknown';
-const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const keyHash = (publicKey: string, wrapKey: string) => sha256Hex(`${publicKey}.${wrapKey}`);
 const showCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`.toUpperCase();
 const readCode = (value: string | null) => (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');

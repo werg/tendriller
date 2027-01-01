@@ -256,12 +256,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let finishCanSend: boolean | null = null;
   const startVoiceCapture = (adapter: VoiceAdapter) => {
     finishCanSend = null;
-    adapter.setAsrEngine?.(asrEngine);
+    adapter.setAsrEngine(asrEngine);
     return adapter.startCapture();
   };
   const startWakeVoice = (adapter: VoiceAdapter, mode: WakeMode) => {
     finishCanSend = null;
-    adapter.setAsrEngine?.(asrEngine);
+    adapter.setAsrEngine(asrEngine);
     return adapter.startWake({
       phrase: wakePhrase,
       mode,
@@ -1151,6 +1151,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     return voice;
   };
 
+  /** Stop every reply being written or spoken here, and tell the agents writing them. */
+  const interruptReplies = (reason: "user_speech" | "wake" | "user_stop") => {
+    chatStreams.interruptAll(reason);
+    voice?.interruptOutput(reason);
+  };
+
   const startHoldVoice = () => {
     if (disposed) return;
     if (chatSnap()?.composerNotice?.disableComposer) {
@@ -1170,9 +1176,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     void ensureVoice().then(v => {
       if (disposed || !holdRecordingActive) return;
       if (v.speaking || chatStreams.hasActiveStreams) {
-        chatStreams.interruptAll("user_speech");
-        if (v.interruptOutput) v.interruptOutput("user_speech");
-        else v.stop();
+        interruptReplies("user_speech");
       }
       return startVoiceCapture(v);
     }).catch(err => {
@@ -1310,9 +1314,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     voiceError = "";
     errorKind = "voice";
     if (voice?.speaking || chatStreams.hasActiveStreams) {
-      chatStreams.interruptAll("user_speech");
-      if (voice?.interruptOutput) voice.interruptOutput("user_speech");
-      else voice?.stop();
+      interruptReplies("user_speech");
     }
     if (captureState === "recording") {
       holdRecordingActive = false;
@@ -1388,7 +1390,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (disposed || !autoSpeak) return null;
       const ok = v.muted ? await v.enableOutput(voiceOutputEngine) : true;
       if (!ok || disposed || !autoSpeak) return null;
-      return v.beginSpeechStream?.() ?? null;
+      return v.beginSpeechStream();
     } catch {
       return null;
     }
@@ -1988,6 +1990,18 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       replyTo: ref.operationId,
     });
     let streamedText = "";
+    // Keep what an interrupted agent had already written.
+    const savePartial = async (text: string) => {
+      const partial = text.trim();
+      if (disposed || !partial) return;
+      await feedFor().send({
+        channel: "chat", to: [], text: `${partial}\n\n_(interrupted)_`,
+        relay: { handle: direct.target, label },
+        inReplyTo: ref,
+        ...(room !== "main" ? { room } : {}),
+      });
+      await refreshSessionFeed();
+    };
     try {
       const rawReply = await relay!.request({
         requestId: ref.operationId,
@@ -1996,7 +2010,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         signal: live.signal,
         onEvent(ev) {
           if (disposed || live.signal.aborted) return;
-          if (ev.type === "delta" && ev.delta) {
+          if (ev.type === "delta" && typeof ev.text === "string" && ev.text !== streamedText + (ev.delta ?? "")) {
+            // The agent started its message over, so this text replaces what was shown.
+            streamedText = ev.text;
+            live.setText(ev.text);
+          } else if (ev.type === "delta" && ev.delta) {
             streamedText += ev.delta;
             live.pushDelta(ev.delta);
           } else if (ev.type === "thinking") {
@@ -2013,16 +2031,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       });
       if (disposed) return;
       if (rawReply?.interrupted || live.signal.aborted) {
-        const partial = (rawReply?.answer || streamedText).trim();
-        if (partial) {
-          await feedFor().send({
-            channel: "chat", to: [], text: `${partial}\n\n_(interrupted)_`,
-            relay: { handle: direct.target, label },
-            inReplyTo: ref,
-            ...(room !== "main" ? { room } : {}),
-          });
-          await refreshSessionFeed();
-        }
+        live.interrupt("user_stop");
+        await savePartial(rawReply?.answer || streamedText);
         return;
       }
       const answer = relayedAnswer(rawReply);
@@ -2039,18 +2049,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     } catch (err) {
       if (live.signal.aborted) {
         // User interrupted via speech barge-in or Stop button: persist partial answer if meaningful.
-        const partial = streamedText.trim();
-        if (!disposed && partial) {
-          try {
-            await feedFor().send({
-              channel: "chat", to: [], text: `${partial}\n\n_(interrupted)_`,
-              relay: { handle: direct.target, label },
-              inReplyTo: ref,
-              ...(room !== "main" ? { room } : {}),
-            });
-            await refreshSessionFeed();
-          } catch { /* best effort */ }
-        }
+        await savePartial(streamedText).catch(() => {});
         return;
       }
       live.fail();
@@ -2572,7 +2571,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     stopBtn.setAttribute("aria-label", "Stop streaming reply");
     stopBtn.addEventListener("click", () => {
       chatStreams.clearSpeechQueue();
-      voice?.interruptOutput?.("user_stop");
       chatStreams.interrupt(stream.id, "user_stop");
       renderControls();
       emitDockState();
@@ -3183,7 +3181,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   });
   bargeInCheck.addEventListener("change", () => {
     bargeInEnabled = bargeInCheck.checked;
-    voice?.setBargeIn?.(bargeInEnabled ? "auto" : "off");
+    voice?.setBargeIn(bargeInEnabled ? "auto" : "off");
     saveVoicePrefs();
     renderControls();
   });
@@ -3194,7 +3192,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   });
   asrSelect.addEventListener("change", () => {
     asrEngine = asrSelect.value === "whistle" ? "whistle" : "auto";
-    voice?.setAsrEngine?.(asrEngine);
+    voice?.setAsrEngine(asrEngine);
     saveVoicePrefs();
   });
   wakePresetSelect.addEventListener("change", () => {
@@ -3346,9 +3344,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   });
   stopSpeakBtn.addEventListener("click", () => {
     clearHandsFree();
-    chatStreams.interruptAll("user_stop");
-    if (voice?.interruptOutput) voice.interruptOutput("user_stop");
-    else voice?.stop();
+    interruptReplies("user_stop");
     speaking = false;
     renderControls();
     emitDockState();
@@ -3406,9 +3402,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     voiceError = "";
     errorKind = "voice";
     if (voice?.speaking || chatStreams.hasActiveStreams) {
-      chatStreams.interruptAll("user_speech");
-      if (voice?.interruptOutput) voice.interruptOutput("user_speech");
-      else voice?.stop();
+      interruptReplies("user_speech");
     }
     if (captureState === "recording") { finishVoiceCapture(); return; }
     if (captureState === "working") { cancelHoldVoice(); return; }
@@ -3542,10 +3536,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (disposed) return;
     clearHandsFree();
     if (req.streamId) chatStreams.interrupt(req.streamId, req.reason);
-    else chatStreams.interruptAll(req.reason);
-    if (voice?.interruptOutput) voice.interruptOutput(req.reason);
-    else voice?.stop();
-    speaking = false;
+    else { interruptReplies(req.reason); speaking = false; }
     renderControls();
     emitDockState();
   }) ?? (() => {});

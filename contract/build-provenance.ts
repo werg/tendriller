@@ -303,10 +303,14 @@ export async function verifySlsaBuildProvenance(
     mismatches.push('Build provenance lacks a passing test receipt.');
   }
 
+  let reproduced = false;
   if (reproducedBuild) {
     const expectedTreeRoot = provenance.subject?.treeRoot ?? null;
-    if (expectedTreeRoot && reproducedBuild.treeRoot && canonicalDigestRef(reproducedBuild.treeRoot) !== canonicalDigestRef(expectedTreeRoot)) {
-      mismatches.push(`Reproduced treeRoot mismatch (expected ${expectedTreeRoot}, got ${reproducedBuild.treeRoot}).`);
+    if (expectedTreeRoot && reproducedBuild.treeRoot) {
+      reproduced = true;
+      if (canonicalDigestRef(reproducedBuild.treeRoot) !== canonicalDigestRef(expectedTreeRoot)) {
+        mismatches.push(`Reproduced treeRoot mismatch (expected ${expectedTreeRoot}, got ${reproducedBuild.treeRoot}).`);
+      }
     }
     const attestedDigests = provenance.subject?.outputFileDigests ?? {};
     if (reproducedBuild.entries) {
@@ -314,6 +318,7 @@ export async function verifySlsaBuildProvenance(
       for (const entry of reproducedBuild.entries) {
         reproducedDigests[entry.path] = `sha256-${await sha256HexBytes(entry.bytes)}`;
       }
+      if (Object.keys(attestedDigests).length > 0) reproduced = true;
       const allPaths = new Set([...Object.keys(attestedDigests), ...Object.keys(reproducedDigests)]);
       for (const path of [...allPaths].sort()) {
         if (attestedDigests[path] !== reproducedDigests[path]) {
@@ -321,12 +326,13 @@ export async function verifySlsaBuildProvenance(
         }
       }
     }
+    if (!reproduced) mismatches.push('The reproduced build has nothing that the provenance attests to compare.');
   }
 
   return {
     ok: mismatches.length === 0,
     verified: mismatches.length === 0,
-    reproduced: Boolean(reproducedBuild),
+    reproduced,
     provenanceDigest: recomputedDigest,
     mismatches,
   };

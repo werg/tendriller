@@ -104,10 +104,10 @@ The log names only hashes. The design adds no trust in the host:
 
 Who fills the shared store, once per host per image:
 
-1. **At deploy.** The release step fetches the image tarball with `scripts/fetch-artifacts.mjs`
+1. **At deploy.** The release step fetches the image tarball with `scripts/fetch-artifacts.ts`
    (SHA-256 pinned in `test/artifacts/external.json`). It converts the tarball with
    `imagePackages` into nodes, sends the ones the host names missing
-   (`scripts/fill-shared-images.mjs`), and lists the root in the release manifest. This is the
+   (`scripts/fill-shared-images.ts`), and lists the root in the release manifest. This is the
    normal path. It is idempotent: a host that holds the root whole answers the first ask.
 2. **From setup or the kit, if the host lacks it.** Setup knows the image root: it ships as a
    small constant in the kit with its SHA-256, or it reads it from the installed package.
@@ -257,19 +257,19 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   a held root, and nothing of the image is stored under the page. When a page's bindings change,
   the roots its bindings name as `config.osImage` (and the host holds) are recorded under
   `refs/v1/`, and released when it stops naming them or is deleted.
-- **Setup** (`docs/tutorial/shared/helpers/shared-os-image.mjs`, called by
+- **Setup** (`docs/tutorial/shared/helpers/shared-os-image.ts`, called by
   `provisionDeclarativeSandbox` with `context.host`): `GET /api/agent/pages/<id>/shared-images`
   lists the release's roots and what the host holds of each. A device whose image the release
   admits sends the nodes the host lacks (`POST .../shared-images/<root>`, JSON, 64 a call, any
   agent of the page) and names the root; a device without the image package names a root the host
   holds whole; otherwise the OS pins its image in the page as before.
-- **Release and deploy.** `scripts/build.mjs` writes the roots of the installed image (base and
+- **Release and deploy.** `scripts/build.ts` writes the roots of the installed image (base and
   `wasm-eh-v1` profiles, cached in `.cache/os-images.json` under a digest of the installed packages' files and the builder's code, so a package swapped in place is hashed again) as `osImages`.
-  After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host. It asks first
+  After each deploy, `scripts/fill-shared-images.ts <service>` fills the host. It asks first
   and hashes the checkout's image only when a root is lacking, so a filled host costs a few
   requests. Local hosts fill themselves the same way, in the background once they are ready
   (`npm run dev`, `npm run dev:host`). The bench's and the browser e2e's Miniflare hosts get
-  their images before their first page (`provideImages`, scripts/lib/fixture-host-images.mjs):
+  their images before their first page (`provideImages`, scripts/lib/fixture-host-images.ts):
   the first host with a given set of admitted roots fills and leaves its bucket in
   `.cache/host-images/<key>`; later hosts start from a copy, checked file by file against its
   recorded digests, and must then answer that they hold every root whole.
@@ -292,7 +292,7 @@ one copy of it for all pages, like an image:
 - **Release.** `docs/tutorial/shared/helpers/kit-content.ts` `kitContentRoot` puts every module
   of the installed `@chronolog/wasm-os-tools` (each `.wasm`, each `.lib.zip` as a tree) and every
   program of `@chronolog/wasm-os-apps` exactly as a setup puts them, under one root node.
-  `scripts/build.mjs` writes it as `kitContent` beside `osImages` (cached with them). The host
+  `scripts/build.ts` writes it as `kitContent` beside `osImages` (cached with them). The host
   admits it like an image (`releaseSharedRoots`), and the deploy fill sends it first: it hashes
   in seconds.
 - **Setup.** Each part goes through `putUnlessHostHolds`: the device puts the part in a scratch
@@ -317,8 +317,8 @@ one copy of it for all pages, like an image:
 themselves are one archive on its release page. The host holds them once, under one root, and a page
 installs one by naming its ref.
 
-- **Release.** `scripts/build.mjs` writes the index's root as `nixCatalogue`. It needs the index only,
-  not the packages. The deploy fill (`scripts/fill-shared-images.mjs`) downloads the archive and sends
+- **Release.** `scripts/build.ts` writes the index's root as `nixCatalogue`. It needs the index only,
+  not the packages. The deploy fill (`scripts/fill-shared-images.ts`) downloads the archive and sends
   it when the host lacks the root, so once per catalogue: a release with the same catalogue sends
   nothing. A failed catalogue fill does not hold up the images.
 - **Install.** `applyEnv` names the package's ref, and the host answers "do I hold it" from the same
@@ -355,7 +355,7 @@ games and media, its bundles and the kit's runtime. The host keeps one copy of e
   Desktop, an official template page) released, sends none of them; another account's first
   Desktop on a host where no open page released them sends them once.
 - **The official Desktop page** makes the template's files public on every host: the operator
-  publishes it open (`scripts/publish-official-templates.mjs`, `template-desktop`, `--access read`,
+  publishes it open (`scripts/publish-official-templates.ts`, `template-desktop`, `--access read`,
   from the checkout's whole template, which the kit ships without its game payloads) after the
   fill. The bench does the same in the same order (fill, the template page, then Desktops of
   `--accounts` accounts, private by default) and fails when a Desktop after the template page sends

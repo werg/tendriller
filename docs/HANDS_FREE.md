@@ -136,7 +136,7 @@ around missing local support.
 | Operation or property | Behavior |
 | --- | --- |
 | `prepareCapture()` | Requests transcription consent and prepares verified local resources, with no microphone request. |
-| `startCapture()` / `finishCapture()` | Requests fresh recording consent, records at most 30 seconds, and delivers the local transcription to the page callback. |
+| `startCapture()` / `finishCapture()` | Requests fresh recording consent, records at most 120 seconds with the default on-device engine (30 seconds with Whistle), and delivers the local transcription to the page callback. |
 | `cancelCapture()` | Cancels preparation, recording, decoding, or a pending transcription result. |
 | `startWake({ phrase, mode })` | Requests fresh consent and starts the explicitly selected foreground phrase detector. |
 | `stopWake()` | Stops wake input without changing an unrelated tap-to-talk recording. |
@@ -184,7 +184,7 @@ command** before continuing. A phrase followed by a command in the same utteranc
 also works. Only the command is delivered. An unrelated speech result remains
 inside the worker and is discarded; it is not returned as a page transcript.
 
-The immutable registry is [`runtime/resources.mjs`](../runtime/resources.mjs):
+The immutable registry is [`runtime/resources.ts`](../runtime/resources.ts):
 
 | Asset | Exact download bytes |
 | --- | ---: |
@@ -348,7 +348,7 @@ Neither a mobile viewport nor a generated MediaStream is a physical phone or
 microphone test.
 
 `npm run test:e2e:speech-real` separately exercises the actual pinned model in a
-browser. After `npm run build`, `node scripts/qualify-speech-node.mjs` can verify
+browser. After `npm run build`, `node scripts/qualify-speech-node.ts` can verify
 and run the same worker/WASM/model against the pinned speech fixture in a Node
 VM, including a matching phrase, a nonmatching phrase, silence, and sound-gated
 audio. That alternative records hashes, runtime identity, timings, and transcript

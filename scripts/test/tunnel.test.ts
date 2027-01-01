@@ -105,12 +105,14 @@ function createInMemorySignalBus(members: Record<string, MemberEntry>) {
 }
 
 class MockWebSocket extends EventTarget {
+  static opened: MockWebSocket[] = [];
   url: string;
   protocol: string;
   readyState = 0;
   binaryType = 'arraybuffer';
   constructor(url: string, protocols?: string | string[]) {
     super();
+    MockWebSocket.opened.push(this);
     this.url = url;
     this.protocol = Array.isArray(protocols) ? (protocols[0] || '') : (protocols || '');
     queueMicrotask(() => {
@@ -132,6 +134,8 @@ class MockWebSocket extends EventTarget {
     });
   }
   close(code = 1000, reason = ''): void {
+    // As the platform's own: any other code throws and leaves the socket open
+    if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException('Invalid close code', 'InvalidAccessError');
     if (this.readyState === 3) return;
     this.readyState = 3;
     const ev = Object.assign(new Event('close'), { code, reason });
@@ -305,10 +309,18 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   await oversized.send(new Uint8Array(24 * 1024));
   assert.equal(closeCode, 1009);
 
+  await assert.rejects(client.fetch({ method: 'POST', path: '/api/echo', body: new Uint8Array(4 * 1024 * 1024 + 1) }), { code: 'TUNNEL_REQUEST_TOO_LARGE' });
+
+  // A socket still open when the tunnel stops is closed at the local server too
+  let lastOpen = false;
+  client.openWebSocket('/@vite/hmr', [], { onOpen: () => { lastOpen = true; } });
+  await until(() => lastOpen, 'a WebSocket is open as the tunnel stops');
+
   // 8. Clean shutdown broadcasts offline immediately -> watcher clears without waiting for TTL!
   await tunnel.close();
   await new Promise(r => setTimeout(r, 40));
   assert.equal(watcher.list().length, 0);
+  assert.equal(MockWebSocket.opened.at(-1)?.readyState, 3);
 });
 
 test('serveLocalTunnel authorHeader names the authenticated requester to the local server, over HTTP and WebSocket opens', { timeout: 30_000 }, async t => {

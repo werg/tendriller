@@ -155,15 +155,18 @@ export async function readVerifiedReleaseChannel(
       }
     }
     const finality = app.session.finality(pin.domain);
-    const cutTimeMs = finality.finalThroughMs ?? Date.now();
-    if (persisted && typeof persisted.cutTimeMs === 'number' && cutTimeMs < persisted.cutTimeMs) {
+    const clock = now ?? Date.now;
+    const finalThroughMs = finality.finalThroughMs;
+    const cutTimeMs = finalThroughMs ?? clock();
+    // Only what the log made final is a floor: this reader's clock runs ahead of every later final cut
+    if (finalThroughMs !== null && persisted && typeof persisted.cutTimeMs === 'number' && cutTimeMs < persisted.cutTimeMs) {
       throw error('RELEASE_CHANNEL_ROLLBACK', `Release channel cut (${cutTimeMs}) is older than the previously verified cut (${persisted.cutTimeMs}).`);
     }
-    if (store && typeof cutTimeMs === 'number') {
+    if (store && finalThroughMs !== null) {
       await store.put(cutKey, textEncoder.encode(JSON.stringify({ cutTimeMs }))).catch(() => {});
     }
     const staleChannel = typeof pin.expectedCadenceMs === 'number' && pin.expectedCadenceMs > 0
-      && finality.finalThroughMs !== null && Date.now() - finality.finalThroughMs > pin.expectedCadenceMs;
+      && finalThroughMs !== null && clock() - finalThroughMs > pin.expectedCadenceMs;
     const viewRoot = String(cutTimeMs);
     const cut: ReleaseChannelCut = {
       logId: pin.logId,

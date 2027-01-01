@@ -1,5 +1,6 @@
 // Pure, layer-neutral sandbox packaging & shared defaults (`contract/` layer).
 // Usable from Cloudflare Workers (`server/src/`), browsers, Web Workers, and Node (`session/`, `tools/`).
+import { sha256Hex } from './codec.ts';
 import { SANDBOX_BUILD_PROTOCOL } from './sandbox-tools.ts';
 import { buildSdkImportmap } from './sdk-importmap.ts';
 import type { SandboxFile } from './sandbox-tools-types.d.mts';
@@ -194,14 +195,6 @@ export function sortJsonKeys<T>(value: T): T {
   if (!value || typeof value !== 'object') return value;
   const fields = value as Record<string, unknown>;
   return Object.fromEntries(Object.keys(fields).sort().map(k => [k, sortJsonKeys(fields[k])])) as T;
-}
-
-async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', view as Uint8Array<ArrayBuffer>));
-  let hex = '';
-  for (let i = 0; i < digest.length; i++) hex += (digest[i] ?? 0).toString(16).padStart(2, '0');
-  return hex;
 }
 
 const PRIVATE_STATIC_SHELL_SOURCE = `import { bootPrivateShell } from '@tendriller/kit/helpers/private-shell';
@@ -431,7 +424,7 @@ export async function packageEncryptedSandboxBuild(
   }
 
   const outputs = await Promise.all(
-    encryptedFiles.map(async f => ({ path: f.path, size: f.bytes.byteLength, sha256: await sha256HexBytes(f.bytes) })),
+    encryptedFiles.map(async f => ({ path: f.path, size: f.bytes.byteLength, sha256: await sha256Hex(f.bytes) })),
   );
   outputs.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const receipt: BundleReceipt = {

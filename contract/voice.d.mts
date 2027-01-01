@@ -233,6 +233,8 @@ export interface VoiceAdapter {
   readonly muted: boolean;
   readonly speaking: boolean;
   readonly listening: boolean;
+  /** True from `startCapture` until its text, error or cancellation: preparing, recording or transcribing. */
+  readonly capturing: boolean;
   readonly microphoneActive: boolean;
   readonly wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode; modelId?: string | null };
   readonly captureStatus: { state: string; message: string };
@@ -241,16 +243,17 @@ export interface VoiceAdapter {
   mute(): void;
   speak(text: string): void;
   /** Open a progressive speech stream for live streaming chat replies (uses PhononTTS streaming when neural is active). */
-  beginSpeechStream?(): SpeechOutputStream | null;
+  beginSpeechStream(): SpeechOutputStream | null;
   /** Immediately interrupt spoken output (click-free fade-out) and notify `onInterrupt`. */
-  interruptOutput?(reason?: "user_speech" | "wake" | "user_stop"): void;
+  interruptOutput(reason?: "user_speech" | "wake" | "user_stop"): void;
   stop(): void;
   stopWake(): void;
   language(tag: string): void;
-  setAsrEngine?(engine: AsrEngineId): void;
-  setBargeIn?(mode: BargeInMode): void;
+  setAsrEngine(engine: AsrEngineId): void;
+  setBargeIn(mode: BargeInMode): void;
   prepareCapture(): Promise<void>;
   startCapture(options?: { seedPcm?: Float32Array; stream?: MediaStream | null; autoFinishOnEou?: boolean }): Promise<void>;
+  /** Stop recording and transcribe it. Before recording has begun, this cancels the capture. */
   finishCapture(): void;
   cancelCapture(): void;
   startWake(settings: StartWakeSettings): Promise<boolean>;
@@ -403,6 +406,8 @@ export interface StreamTranscriber {
   pause(): void;
   resume(): void;
   flush(): void;
+  /** Flush the current segment, wait for everything heard to be transcribed, then dispose. */
+  finish(): Promise<void>;
   setLanguage(tag: string): void;
   dispose(): void;
 }

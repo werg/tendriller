@@ -1,12 +1,11 @@
 /**
  * Account REST API for configuring per-tendril stateless Page AI Compute (`/api/account/page-ai/*`).
  */
-import { serviceSession } from "../accounts/auth";
 import { getAccountEntitlements } from "../billing/entitlements";
+import { requireAccount } from "../cloud-agents/routes";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
 import { TENDRIL_ID_RE } from "../ids";
-import { publicBase } from "../urls";
 import {
   deletePageAiConfig,
   getAccountPageAiConfig,
@@ -14,20 +13,6 @@ import {
   upsertPageAiConfig,
 } from "./service";
 import { DEFAULT_PAGE_AI_MODELS, PAGE_AI_CURATED_MODELS } from "./types";
-
-function sameOrigin(req: Request, env: Env): void {
-  const origin = req.headers.get("Origin");
-  if (!origin || origin !== publicBase(env)) {
-    throw new HttpError(403, "bad_origin", "Request must originate from this service.");
-  }
-}
-
-async function requireAccount(req: Request, env: Env, mutating: boolean): Promise<{ accountId: string }> {
-  if (mutating) sameOrigin(req, env);
-  const session = await serviceSession(req, env, true, !mutating);
-  if (!session) throw new HttpError(401, "auth_required", "Sign in to manage Page AI Compute.");
-  return { accountId: session.accountId };
-}
 
 /** Route `/api/account/page-ai` and `/api/account/page-ai/:pageId`. */
 export async function routeAccountPageAi(req: Request, env: Env, url: URL): Promise<Response> {

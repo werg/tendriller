@@ -299,7 +299,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     mediaBytes: Math.max(0, usage.mediaBytes - usage.complimentaryMediaBytes),
     mcpCalls: Math.max(0, usage.mcpCalls - usage.complimentaryMcpCalls),
     cloudAgentTurns: Math.max(0, usage.cloudAgentTurns - usage.complimentaryCloudAgentTurns),
-  });
+  }, account ?? {});
   const withinSpendCap = paygEnabled && (paygSpendCapCents === null || est.totalCents < paygSpendCapCents);
 
   return {

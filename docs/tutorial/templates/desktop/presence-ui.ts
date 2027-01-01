@@ -94,9 +94,9 @@ export function mountWindowPresence(body: HTMLElement, { group, tabId, label, ki
   const typingLine = document.createElement('div');
   typingLine.className = 'live-typing';
   typingLine.hidden = true;
+  if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
   const keepAttached = () => {
     if (stop.signal.aborted) return;
-    if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
     if (layer.parentNode !== body) body.append(layer);
     if (typingLine.parentNode !== body) body.append(typingLine);
   };
@@ -111,7 +111,10 @@ export function mountWindowPresence(body: HTMLElement, { group, tabId, label, ki
     const seen = new Set<string>();
     const canvas = body.querySelector('canvas');
     const target = body.querySelector('[data-presence-target]');
+    // Read all layout geometry BEFORE any DOM writes to prevent forced synchronous reflows per viewer.
     const area = body.getBoundingClientRect();
+    const canvasBox = canvas ? canvas.getBoundingClientRect() : null;
+    const isStill = reducedMotion();
     // The app draws what only it can place (an exact cell): it gets every viewer's fields
     const shared = list.map(v => ({ key: v.key, label: v.label, color: v.color, cell: v.cell, at: v.at, on: v.on, typing: v.typing }));
     for (const el of body.querySelectorAll('[data-presence-target]')) el.dispatchEvent(new CustomEvent('live-presence', { detail: shared }));
@@ -123,10 +126,10 @@ export function mountWindowPresence(body: HTMLElement, { group, tabId, label, ki
       if (!el) { el = cursorEl(viewer); cursors.set(viewer.key, el); layer.append(el); }
       el.style.setProperty('--who', viewer.color);
       const tag = el.querySelector('span');
-      if (tag) tag.textContent = viewer.label;
-      el.classList.toggle('still', reducedMotion());
+      if (tag && tag.textContent !== viewer.label) tag.textContent = viewer.label;
+      el.classList.toggle('still', isStill);
       // A point on the drawing surface lands on the same cell here, whatever the window's size
-      const box = viewer.on === 'canvas' && canvas ? canvas.getBoundingClientRect() : area;
+      const box = viewer.on === 'canvas' && canvasBox ? canvasBox : area;
       const x = box.left - area.left + viewer.at[0] * box.width, y = box.top - area.top + viewer.at[1] * box.height;
       el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     }

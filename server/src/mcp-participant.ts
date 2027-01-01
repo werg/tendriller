@@ -11,9 +11,9 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { capable, type ApplicationDefinition } from '@chronolog/peer-session';
+import type { ApplicationDefinition } from '@chronolog/peer-session';
 import { principalIdOf } from '../../contract/principal.ts';
-import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { activeGrant } from './accounts/oauth-data';
 import { assistantLogAccounts, forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
@@ -24,18 +24,14 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { base64url } from './accounts/oauth-support';
 import { asBytes } from './bytes';
 import { unbase64url } from './mcp-crypto';
-import { withHostedUpstreams } from './source-upstreams';
 import { startHostedPageLog } from './hosted-page-log';
-import { DEVICE_PREFIX, HOSTED_EXHAUSTED_RETRY_MS, HOSTED_RUN_KEY, hostedReducerSandbox, NO_LOG, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
-import { computerRoutes, rawAccessAllowed } from '../../contract/page-computer.ts';
-import { checkReducerModule } from '../../contract/source-tools.ts';
-import { allPublic, readersOf } from '../../contract/topic-readers.ts';
-import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
-import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
-import { findOsTopic } from '../../contract/sandbox-tools.ts';
+import { connectionEmail, connectionSelf, grantCheck, limitsOf, pageHost, requireCallAllowance, requireRawAccess, requireRoom, requireWrapKey, runHostedCall, waitForKeys } from './mcp-calls';
+import { connectionDevice, deleteCloudAgentDevice, HOSTED_EXHAUSTED_RETRY_MS, HOSTED_RUN_KEY, NO_LOG, readDevice, saveDevice, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
+import { allPublic } from '../../contract/topic-readers.ts';
+import { createSourceRepo } from '../../contract/source.ts';
 import { isSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
-import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
+import { mcpOAuth, REQUEST_LIMIT, string, type McpPrincipal } from './mcp-shared';
 import { heldSignals, pageLogId, pageLogParanoid, serveSettledReleases } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
@@ -43,22 +39,19 @@ import { publicBase } from './urls';
 import { notifySetupChanged } from './setup-watch';
 import { archivedError, isArchived } from './page-archive';
 import type { Tendril } from './tendril';
-import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
-import { cancelOwnerWait, checkOwnerWait, pageLabel, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
+import { getAccountEntitlements, recordAccountUsage } from './billing/entitlements';
+import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wait';
 import { extractNewFeedMessages, type IncomingFeedMessage } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
-import { hostedPageEnvKit } from './page-env-kit';
-import { MAX_LINE, NO_SHELL, type ShellInput } from '../../contract/command-line.ts';
-import { TENDRIL_COMMANDS } from '../../contract/tendril-commands.ts';
+import { NO_SHELL } from '../../contract/command-line.ts';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
-import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
-import { checkPageSource, readPageSource } from './shell/page-check';
+import { accessOf, declared, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
+import { readPageSource } from './shell/page-check';
 import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack, servedBranches } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
-import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
-import { hostedCallError, namedError, onlyHere, readsBehind } from './mcp-programs';
+import { hostedCallError, namedError } from './mcp-programs';
 
 export interface McpConnectionRow {
   grant_id: string;
@@ -106,10 +99,6 @@ export function readStoredCapabilities(row: Pick<McpConnectionRow, 'capabilities
   catch { return { ...DEFAULT_CAPABILITIES }; }
 }
 
-function prefixUpperBound(prefix: string): string {
-  return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
-}
-
 function mcpStoreBytes(t: Tendril): number {
   return t.db.one<{ n: number }>('SELECT COALESCE(SUM(LENGTH(v)), 0) AS n FROM mcp_store')?.n ?? 0;
 }
@@ -119,103 +108,17 @@ async function refuseParanoidPage(t: Tendril): Promise<void> {
   if (await pageLogParanoid(t)) throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which turns hosted MCP off.');
 }
 
-/**
- * The page's Git source repository as this hosted connection sees it on the page log
- * (`createSourceRepo` over the connection's log session): what the page owner's `source.*` and
- * `branches.list` extensions answer on a device, from the log's registers. A hosted connection never
- * binds the source topic, and pushes only where the log lets it publish (`bind`).
- */
-export function hostedSourceSession(app: LogApplicationSession) {
-  const registers = () => app.session.authority?.latest().registers;
-  const meta = () => {
-    const binding = registers()?.bindings?.get('source');
-    const bound = Boolean(binding && binding.exportName === 'sourceRepo');
-    return {
-      log: true,
-      bound,
-      privateLog: (registers()?.groups.size ?? 0) > 0 || !allPublic(app.genesis),
-      paranoid: app.admissionMode === 'approval',
-      // Writers push; the first push binds the topic, which needs `bind`
-      canPush: app.can('writer') && (bound || app.can('bind')),
-    };
-  };
-  const branches = () => {
-    const routes = app.routes();
-    const releases = app.releases();
-    const policies = app.branchPolicies?.() ?? {};
-    const names = [...new Set([...Object.keys(releases), ...Object.keys(policies)])].sort();
-    return {
-      defaultBranch: routes.default ?? 'main',
-      branches: names.map(name => ({ name, ...(releases[name] ? { treeRoot: releases[name].treeRoot } : {}), policy: policies[name] ?? { read: { mode: 'all' } } })),
-      routes: Object.fromEntries(Object.entries(routes).filter(([key]) => key !== 'default')),
-    };
-  };
-  return {
-    identity: { publicKey: app.publicKeyHex },
-    content: app.content,
-    query: (topic: string, input: unknown) => app.query(topic, input),
-    submit: (params: Parameters<LogApplicationSession['submit']>[0]) => app.submit(params),
-    extensions: {
-      call: async (name: string, args: unknown[] = []) => {
-        if (name === 'source.meta') return meta();
-        if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
-        if (name === 'source.put') {
-          // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
-          const readers = readersOf(app.genesis, 'source');
-          return putContentBatch(app, args[1] as ContentBatchItem[], sourceContentOptions(meta().privateLog, readers === 'public' ? null : readers.group));
-        }
-        if (name === 'branches.list') return branches();
-        if (name === 'source.init') {
-          throw new HttpError(409, 'source_uninitialized', 'This page has no source repository yet: its owner or agent program pushes first (tendril source push, git push).');
-        }
-        throw new HttpError(409, 'source_method_unavailable', `${name} is not available to a hosted connection.`);
-      },
-    },
-  };
-}
-
 /** The page as the server holds it for `self`, whose commits carry `email`. */
-export function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
-  return {
-    app, self, definition: pageDefinition(t) as ApplicationDefinition | null, pageId: t.tid,
-    agents: () => pageAgents(t).agents.map(({ id, handle, public_key: publicKey }) => ({ id, handle, publicKey })),
-    source: hostedSourceSession(app) as unknown as PageHost['source'],
-    envKit: async () => hostedPageEnvKit(t.env),
-    withUpstreams: work => withHostedUpstreams(t.env, t.ctx, work),
-    commits: {
-      author: { name: self.label, email, timestampSec: Math.floor(t.now() / 1000), tzOffset: '+0000' },
-      // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
-      dryRunReducer: async (path, code) => {
-        const sandbox = hostedReducerSandbox(watchdogMs);
-        try {
-          const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
-          if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
-        } finally { sandbox.dispose(); }
-      },
-    },
-  };
-}
-
-/** How long a call waits for the page's keys before it says that they are missing. */
-export const KEYS_WAIT_MS = 4_000;
-/** Why an assistant that may use the page can't read it yet, or null: nobody who governs the page has let it in, or handed it the keys. */
-export function notLetIn(env: Tendril['env'], app: LogApplicationSession): string | null {
-  if (!app.can('read')) {
-    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(env)}/home), or this page if it is not linked to Home; then try again.`;
-  }
-  const groups = app.session.authority?.latest().registers.groups;
-  if (!app.status.awaitingKeys || !groups?.size || [...groups].some(([group, { currentEpoch }]) => app.session.getGroupKey(group, currentEpoch) !== null)) return null;
-  return 'The assistant waits for the keys of this page. A device of its owner hands them over while the page is open there; then try again.';
-}
+export const hostedPage = (t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost => pageHost({
+  env: t.env, ctx: t.ctx, app, self, email, watchdogMs, pageId: t.tid, nowMs: t.now(),
+  definition: pageDefinition(t) as ApplicationDefinition | null, roster: () => pageAgents(t),
+});
 
 /** The `tendril.json` of a commit's `patch`, if it has one that reads. */
 function committedManifest(patch: unknown): Record<string, unknown> | null {
   const text = isPlainObject(patch) ? patch['tendril.json'] : null;
   try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
 }
-
-
-export const commandsFor = (tools: readonly string[]): string[] => TENDRIL_COMMANDS.filter(({ tool }) => tools.includes(tool)).map(({ name }) => name);
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
@@ -309,22 +212,13 @@ async function requireMcpStoreRoom(t: Tendril, addedBytes: number): Promise<void
   if (addedBytes <= 0) return;
   const ownerAccount = t.db.get<string | null>('owner_account', null);
   const ent = ownerAccount ? await getAccountEntitlements(t.env, ownerAccount, t.now()) : null;
-  const storeCap = ent?.quotas.mcpStoreBytes ?? null;
-  if (storeCap === null) return;
-  const used = mcpStoreBytes(t);
-  if (used + addedBytes <= storeCap) return;
-  throw quotaError({
-    env: t.env,
-    status: 413,
-    quota: 'mcp_store',
-    plan: ent?.plan ?? 'free',
-    used,
-    limit: storeCap,
-    resetsAt: null,
-    message: `Hosted MCP encrypted sync storage limit reached for this page (${Math.round(storeCap / (1024 * 1024))} MB on ${ent?.plan ?? 'free'}).`,
-    localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
-  });
+  if (ent) requireRoom(t.env, ent, mcpStoreBytes(t), addedBytes);
 }
+
+/** What only the page's object does: it starts and publishes the page. */
+const PAGE_OBJECT_CALLS: ReadonlySet<string> = new Set(['page_start', 'page_publish', 'page_rollback']);
+/** A call's changed device state at most. */
+const STATELESS_COMMIT_LIMIT = 64 * 1024 * 1024;
 
 export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const payload = await readJson<{
@@ -350,16 +244,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const authorizedAt = t.now();
   await refuseParanoidPage(t);
   const oauth = await mcpOAuth(t.env);
-  /** The scopes this call was let in with. */
-  const asked = new Set<string>();
-  const checkGrant = async (scope: string) => {
-    requireScope(principal, scope);
-    const grant = oauth && await activeGrant(t.env, oauth, principal.grant, principal.account);
-    if (!grant?.scope.split(' ').includes(scope) || grant.client_id !== principal.client) {
-      throw new HttpError(403, 'authorization_revoked');
-    }
-    asked.add(scope);
-  };
+  const { checkGrant, asked } = grantCheck(t.env, principal, oauth);
 
   if (!conn) {
     await checkGrant(OWNED_WAIT_SCOPE);
@@ -367,13 +252,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: await ownedWaitRequest(t, method, params) });
   }
   const caps = readStoredCapabilities(conn);
-  /** A tool that names its own topic, command or SQL: refused past an owner's approved queries or commands. */
-  const requireRawAccess = (kind: 'read' | 'write') => {
-    if (!rawAccessAllowed(caps, kind)) {
-      throw new HttpError(403, 'operation_not_approved', `This connection may use only its approved ${caps.queries !== null ? 'queries' : 'commands'}; ${method} reaches past them.`);
-    }
-  };
-
   // A wait task's poll (`tasks/get`) or cancel (`tasks/cancel`, mcp-wait.ts): envelope reads / memo
   // updates only, not metered: listening is free
   if (method === WAIT_CHECK_METHOD || method === WAIT_CANCEL_METHOD) {
@@ -394,23 +272,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   // already-admitted complimentary call into billable usage.
   const ent = await getAccountEntitlements(t.env, principal.account, authorizedAt);
   const mcpComplimentary = Boolean(ent.premiumGrant);
-  if (method !== WAIT_TOOL && !canConsumeMcpCall(ent).allowed) {
-    const cap = ent.quotas.mcpCallsPerMonth ?? 0;
-    const isPaygCapped = ent.paygEnabled && !ent.overage.withinSpendCap;
-    throw quotaError({
-      env: t.env,
-      status: 429,
-      quota: 'mcp_calls',
-      plan: ent.plan,
-      used: ent.usage.mcpCalls,
-      limit: cap,
-      resetsAt: ent.usage.resetsAt,
-      message: isPaygCapped
-        ? `Monthly pay-as-you-go spend cap reached on ${ent.plan}. Raise or disable your spend cap in billing settings, or use a local agent.`
-        : `Monthly hosted MCP call allowance reached (${ent.usage.mcpCalls}/${cap} on ${ent.plan}).`,
-      localAlternative: 'Run `tendril agent run` locally for unlimited zero-host-quota access, or self-host on your own machine or Cloudflare account.',
-    });
-  }
+  if (method !== WAIT_TOOL) requireCallAllowance(t.env, ent);
 
   // Account when work is metered, so queued calls do not land in a closed month.
   // The captured grant decision remains stable even across same-ms revocation.
@@ -418,33 +280,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     t.ctx.waitUntil(recordAccountUsage(t.env, principal.account, { mcpCalls: 1 }, t.now(), { mcpComplimentary }));
   };
 
-  /** Refuse a write that the connection's own storage has no room to remember. */
-  const requireStoreRoom = () => {
-    if (ent.quotas.mcpStoreBytes === null || mcpStoreBytes(t) < ent.quotas.mcpStoreBytes) return;
-    throw quotaError({
-      env: t.env,
-      status: 413,
-      quota: 'mcp_store',
-      plan: ent.plan,
-      used: mcpStoreBytes(t),
-      limit: ent.quotas.mcpStoreBytes,
-      resetsAt: null,
-      message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
-      localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
-    });
-  };
+  const requireStoreRoom = () => requireRoom(t.env, ent, mcpStoreBytes(t));
 
   /** The files that this call commits as the page's source. */
   let committed: unknown = params.patch;
   const definition = pageDefinition(t) as ApplicationDefinition | null;
-  /** Refuse where this connection was taken off the page, or given other rights, since the call was admitted. */
-  const ensureCurrent = () => {
-    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
-      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
-    if (!current || current.public_key !== conn.public_key || current.capabilities !== conn.capabilities || current.updated_at !== conn.updated_at) {
-      throw new HttpError(403, 'authorization_revoked');
-    }
-  };
+  const ensureCurrent = () => requireCurrent(t, { grantId: conn.grant_id, publicKey: conn.public_key, capabilities: conn.capabilities, updatedAt: conn.updated_at });
   /** Ask again what let the call in: the connection, its grant scopes, and for one that writes, that writes are open. */
   const admit = async () => {
     for (const scope of asked) await checkGrant(scope);
@@ -460,80 +301,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
     if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     return withHostedLogSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, applicationId, async (app, store) => {
-      let outside = method === 'describe_application' ? null : notLetIn(t.env, app);
-      // A device of the owner that has the page open hands over the keys in a moment
-      for (const until = Date.now() + KEYS_WAIT_MS; outside && app.can('read') && Date.now() < until; outside = notLetIn(t.env, app)) {
-        await new Promise(resolve => setTimeout(resolve, 250));
-        await app.sync();
-      }
-      if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
-      const label = conn.handle || conn.label || 'Tendriller MCP';
-      const page = { ...hostedPage(t, app, { key: conn.public_key, label }, `${conn.handle || 'mcp'}@tendriller.local`, ent.quotas.mcpSandboxTimeoutMs),
-        // Who may not read learns nothing of what the page holds, and who may not write is offered no command
-        limits: { queries: caps.read ? caps.queries : [], commands: caps.write ? caps.commands : [] }, requests: store };
+      if (method !== 'describe_application') await waitForKeys(t.env, app);
+      const page: PageHost = { ...hostedPage(t, app, connectionSelf(conn), connectionEmail(conn), ent.quotas.mcpSandboxTimeoutMs), limits: limitsOf(caps), requests: store };
       try { return await work(page); } catch (error) { throw hostedCallError(app, error); }
     }, { ensureCurrent, admit, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
       ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
-
-  if (method === 'agents_list') {
-    await checkGrant('applications:read');
-    meterCall();
-    const roster = pageAgents(t);
-    return json({ value: { applicationId, pageId: t.tid, self: `mcp:${conn.grant_id}`, selfHandle: conn.handle, ...roster } });
-  }
-
-  if (method === 'describe_application') {
-    await checkGrant('applications:read');
-    meterCall();
-    type Described = { readonly stopped: readonly { readonly details: string | null }[] };
-    const seen = principal.wrapPrivateKey && pageLogId(t) !== null ? await t.serializeMcp(() => hosted(async page => {
-      const registers = page.app.session.authority?.latest().registers;
-      return {
-        // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
-        mayTakeBack: registers !== undefined && capable(page.app.genesis, registers, page.app.publicKeyHex, 'moderate'),
-        behind: readsBehind(page.app) ?? notLetIn(t.env, page.app),
-        described: await runPageOperation(page, method, {}) as Described,
-      };
-    })).catch((error: { code?: unknown }) => {
-      console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
-      return null;
-    }) : null;
-    const mayTakeBack = seen?.mayTakeBack === true, behind = seen?.behind ?? null, described = seen?.described, stated = declared(definition, caps);
-    const computer = computerRoutes(definition, caps);
-    const roster = pageAgents(t);
-    return json({
-      value: {
-        applicationId,
-        pageId: t.tid,
-        label: conn.label,
-        hostedParticipant: {
-          agentId: `mcp:${conn.grant_id}`,
-          accountId: `mcp:${conn.grant_id}`,
-          handle: conn.handle,
-          bio: conn.bio,
-          publicKey: conn.public_key,
-          isPrimary: roster.primary_agent_id === `mcp:${conn.grant_id}`,
-          keyCustody: 'oauth-token-wrapped',
-        },
-        roster,
-        topics: {}, tools: [], sqlSchemas: {}, ...described,
-        stopped: (described?.stopped ?? []).filter(stop => !onlyHere(stop)),
-        queries: caps.read ? stated.queries : [], commands: caps.write ? stated.commands : [],
-        ...(behind === null ? {} : { behind }),
-        ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
-        computerRoutes: computer,
-        // Commands of `tendril` that work here, by the operation behind each
-        tendrilCommands: [...commandsFor(['agents_list', 'agent_message', 'agent_feed',
-          ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
-          'inspect_application_operation',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_notebook_read', 'desktop_snapshot', 'page_env_read', 'page_proc_debug'] : []),
-          ...(rawAccessAllowed(caps, 'write') ? ['page_fs_write', 'page_notebook_run', 'page_tool_run', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_write', 'desktop_install_app'] : []),
-          ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
-        ]), ...computer.map(({ command }) => command.slice('tendril '.length))],
-      },
-    });
-  }
 
   const readHostedChatFeed = async (): Promise<unknown | null> => {
     if (!principal.wrapPrivateKey || !caps.read || !Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
@@ -563,42 +336,35 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...start, messages } });
   }
 
-  if (!principal.wrapPrivateKey) {
-    throw new HttpError(401, 'wrap_key_required', 'Re-authorize this OAuth client so its Bearer token carries the key-unwrapping secret.');
+  if (!PAGE_OBJECT_CALLS.has(method)) {
+    return json({ value: await runHostedCall({
+      env: t.env, principal, applicationId, pageId: t.tid, conn, caps, definition, hasLog: pageLogId(t) !== null,
+      roster: () => pageAgents(t), checkGrant, requireStoreRoom, meterCall,
+      // A wait from here on hears whatever is written while the message is on its way
+      waitCursor: async () => (await startOwnerWait(t, {})).after,
+      session: async (work, { programs = false, writes = false } = {}) => {
+        const value = await t.serializeMcp(() => {
+          let listening = (_reports: number): void => {};
+          const reports = new Promise<number>(resolve => { listening = resolve; });
+          return hosted(page => work({ ...page, reports }), programs, method === 'page_errors' ? async signerId => {
+            const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
+            listening(held.signals.length);
+            return held;
+          } : null);
+        });
+        if (writes) notifyPageLogWrite(t);
+        return value;
+      },
+    }, method, params) });
   }
 
-  if (method === 'agent_message') {
-    await checkGrant('applications:write');
-    await requireWritesOpen(t.env);
-    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    requireStoreRoom();
-    meterCall();
-    const channel = params.channel === 'agents' ? 'agents' : 'chat';
-    const expectReply = params.expectReply !== false;
-    const operationId = typeof params.operationId === 'string' && params.operationId.trim() ? string(params.operationId, 512) : crypto.randomUUID();
-    // A wait from here on hears whatever is written while the message is on its way
-    const after = caps.read && principal.scopes.includes('applications:read') ? (await startOwnerWait(t, {})).after : null;
-    const posted = await t.serializeMcp(() => hosted(page => runPageOperation(page, method, { ...params, operationId, expectReply })));
-    notifyPageLogWrite(t);
-    return json({ value: after === null ? posted : { ...posted, after } });
-  }
+  requireWrapKey(principal);
 
-  if (method === 'page_check') {
-    await checkGrant('applications:read');
-    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    requireRawAccess('read');
-    const runner = t.env.SHELL_RUNNER;
-    if (!runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
-    meterCall();
-    const ref = params.ref === undefined ? undefined : string(params.ref, 256);
-    const source = await t.serializeMcp(() => hosted(({ source }) => readPageSource(createSourceRepo(source), ref)));
-    return json({ value: await checkPageSource(runner, source) });
-  }
   if (method === 'page_start') {
     await checkGrant('applications:write');
     await requireWritesOpen(t.env);
     if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    requireRawAccess('write');
+    requireRawAccess(caps, method, 'write');
     if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
     const name = string(params.template, 64), templates = await t.env.SHELL_RUNNER.templates(), template = templates.find(at => at.name === name);
@@ -620,7 +386,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await checkGrant('applications:write');
     await requireWritesOpen(t.env);
     if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    requireRawAccess('write');
+    requireRawAccess(caps, method, 'write');
     const runner = t.env.SHELL_RUNNER;
     if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
@@ -653,47 +419,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await serveSettledReleases(t);
     return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
   }
-  if (method === SHELL_METHOD) {
-    const keep = params.keep === true;
-    await checkGrant(keep ? 'applications:write' : 'applications:read');
-    if (keep) await requireWritesOpen(t.env);
-    if (!(keep ? caps.write : caps.read)) throw new HttpError(403, keep ? 'write_not_permitted' : 'read_not_permitted');
-    requireRawAccess(keep ? 'write' : 'read');
-    if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
-    // A line is one call, however often it is run again with an answer
-    if (params.answer === undefined) meterCall();
-    return t.serializeMcp(() => hosted(async ({ app }) => {
-      const topic = await findOsTopic(app as unknown as Parameters<typeof findOsTopic>[0]);
-      if (topic === null) throw new HttpError(409, 'no_shell', NO_SHELL_ON_PAGE);
-      return json({ value: await runPageShell(app, {
-        topic, keep, timeoutMs: SHELL_TIMEOUT_MS, cmd: string(params.cmd, MAX_LINE),
-        ...(params.cwd === undefined ? {} : { cwd: string(params.cwd, 4096) }),
-        ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
-        // The gateway's own, as this session gave them to it (runPageShell)
-        ...(Array.isArray(params.answers) ? { answers: params.answers } : {}), ...(isPlainObject(params.answer) ? { answer: params.answer as unknown as ShellInput['answer'] } : {}),
-      }) });
-    }, true));
-  }
-  const { applicationId: _applicationId, ...args } = params, access = accessOf(method, args);
-  if (access === null) throw new HttpError(404, 'method_not_found');
-  const writes = access === 'write';
-  await checkGrant(writes ? 'applications:write' : 'applications:read');
-  if (writes) await requireWritesOpen(t.env);
-  if (!(writes ? caps.write : caps.read)) throw new HttpError(403, writes ? 'write_not_permitted' : 'read_not_permitted');
-  if (isRaw(method, args)) requireRawAccess(access);
-  if (writes && !isRaw(method, args)) requireStoreRoom();
-  meterCall();
-  if (method === 'announce_presence' && args.label === undefined) args.label = conn.label || conn.handle || 'Agent';
-  let listening = (_reports: number): void => {};
-  const reports = new Promise<number>(resolve => { listening = resolve; });
-  const { value, behind } = await t.serializeMcp(() => hosted(async page => ({ value: await runPageOperation({ ...page, reports }, method, args), behind: readsBehind(page.app) }), false,
-    method === 'page_errors' ? async signerId => {
-      const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
-      listening(held.signals.length);
-      return held;
-    } : null));
-  if (writes) notifyPageLogWrite(t);
-  return json({ value: { ...value, ...(behind === null ? {} : { behind }) } });
+  throw new HttpError(404, 'method_not_found');
 }
 
 interface CloudAgentToolRequestBody {
@@ -761,7 +487,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
       try { return await work(hostedPage(t, app, { key: body.publicKey!, label: body.handle! }, `${body.handle}@tendriller.cloud`, watchdogMs)); } catch (error) { throw hostedCallError(app, error); }
     }, {
       watchdogMs,
-      storeRoom: async () => {},
+      storeRoom: bytes => requireMcpStoreRoom(t, bytes),
     }).catch(error => { throw namedError(error); });
 
   if (method === 'agents_list') {
@@ -798,6 +524,16 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
   return json({ value: { pageId: t.tid, ...value } });
 }
 
+/** A Cloud Agent was taken off this page: what the page keeps of its device goes (cloud-agents/service.ts). */
+export async function cloudAgentLeft(t: Tendril, req: Request): Promise<Response> {
+  const { agentId } = await readJson(req, 1024) as { agentId?: unknown };
+  deleteCloudAgentDevice(t, string(agentId, 128));
+  return json({ ok: true });
+}
+
+/** A row of a device's state, sealed, as JSON carries it. */
+export interface SealedRowWire { readonly key: string; readonly sealedBase64: string }
+
 export interface StatelessMcpContextPayload {
   readonly account: string;
   readonly grant: string;
@@ -828,7 +564,7 @@ export interface StatelessMcpContextResponse {
   readonly storeRev: number;
   readonly parentId: string | null;
   readonly openReaders: boolean;
-  readonly storeRows?: readonly { readonly k: string; readonly vBase64: string }[];
+  readonly storeRows: readonly SealedRowWire[];
   readonly waitCursorAfter?: string | null;
 }
 
@@ -857,11 +593,7 @@ export async function mcpStatelessContext(t: Tendril, req: Request): Promise<Res
   if (t.db.get<unknown>('hosted_log_start', null) !== null) {
     return json({ fallbackToDo: true, reason: 'unfinished_hosted_log_start' });
   }
-  const prefix = DEVICE_PREFIX(conn.grant_id);
-  const storeRows = payload.needStore
-    ? t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix))
-      .map(row => ({ k: row.k.slice(prefix.length), vBase64: base64url(asBytes(row.v)) }))
-    : undefined;
+  const device = payload.needStore ? readDevice(t, connectionDevice(conn.grant_id)) : null;
   const waitCursorAfter = payload.wantAfter ? (await startOwnerWait(t, {})).after : undefined;
   const body: StatelessMcpContextResponse = {
     pageId: t.tid,
@@ -880,25 +612,37 @@ export async function mcpStatelessContext(t: Tendril, req: Request): Promise<Res
     definition: pageDefinition(t) as ApplicationDefinition | null,
     roster: pageAgents(t),
     storeBytes: mcpStoreBytes(t),
-    storeRev: t.db.get<number>(`mcp_store_rev:${conn.grant_id}`, 0),
+    storeRev: device?.rev ?? 0,
     parentId: t.db.get<string | null>('parent_id', null),
     openReaders: Boolean(t.db.get('open_readers', false)),
-    ...(storeRows !== undefined ? { storeRows } : {}),
+    storeRows: device?.rows.map(({ key, sealed }) => ({ key, sealedBase64: base64url(sealed) })) ?? [],
     ...(waitCursorAfter !== undefined ? { waitCursorAfter } : {}),
   };
   return json(body);
 }
 
-export interface StatelessMcpCommitPayload {
+/** The connection that a call was let in as. */
+export interface StatelessMcpConnection {
   readonly grantId: string;
-  readonly expectedPublicKey: string;
-  readonly expectedCapabilities: string;
-  readonly expectedUpdatedAt: number;
-  readonly expectedStoreRev?: number;
-  readonly writes: readonly { readonly key: string; readonly vBase64: string }[];
-  readonly removals: readonly string[];
+  readonly publicKey: string;
+  readonly capabilities: string;
+  readonly updatedAt: number;
+}
+
+export interface StatelessMcpCommitPayload {
+  readonly connection: StatelessMcpConnection;
+  /** What the call changed of the device it read at `rev`; absent where it only asks whether the connection still stands. */
+  readonly save?: { readonly rev: number; readonly writes: readonly SealedRowWire[]; readonly removals: readonly string[] };
   readonly wroteLog?: boolean;
-  readonly checkOnly?: boolean;
+}
+
+/** Refuse where this connection was taken off the page, or given other rights, since the call was let in. */
+function requireCurrent(t: Tendril, at: StatelessMcpConnection): void {
+  const now = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+    'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', at.grantId);
+  if (!now || now.public_key !== at.publicKey || now.capabilities !== at.capabilities || now.updated_at !== at.updatedAt) {
+    throw new HttpError(403, 'authorization_revoked');
+  }
 }
 
 /**
@@ -908,33 +652,12 @@ export interface StatelessMcpCommitPayload {
  */
 export async function mcpStatelessCommit(t: Tendril, req: Request): Promise<Response> {
   if (isArchived(t)) throw archivedError(t);
-  const payload = await readJson<StatelessMcpCommitPayload>(req, 8 * 1024 * 1024);
-  const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
-    'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', payload.grantId);
-  if (!current || current.public_key !== payload.expectedPublicKey ||
-      current.capabilities !== payload.expectedCapabilities || current.updated_at !== payload.expectedUpdatedAt) {
-    throw new HttpError(403, 'authorization_revoked');
-  }
-  const decoded = (payload.writes ?? []).map(w => ({ key: w.key, bytes: unbase64url(w.vBase64) }));
-  let added = 0;
-  for (const w of decoded) added += w.bytes.byteLength;
-  let storeConflict = false;
-  if (decoded.length > 0 || (payload.removals?.length ?? 0) > 0) {
-    const revKey = `mcp_store_rev:${payload.grantId}`;
-    const currentRev = t.db.get<number>(revKey, 0);
-    if (payload.expectedStoreRev !== undefined && currentRev !== payload.expectedStoreRev) {
-      // A concurrent stateless call committed fresher device-store rows: keep the fresher cache.
-      storeConflict = true;
-    } else {
-      await requireMcpStoreRoom(t, added);
-      const prefix = DEVICE_PREFIX(payload.grantId);
-      t.transaction(() => {
-        for (const w of decoded) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.bytes.slice().buffer);
-        for (const key of payload.removals ?? []) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
-        t.db.set(revKey, currentRev + 1);
-      });
-    }
-  }
-  if (payload.wroteLog) notifyPageLogWrite(t);
-  return json({ ok: true, ...(storeConflict ? { storeConflict: true } : {}) });
+  const { connection, save, wroteLog } = await readJson<StatelessMcpCommitPayload>(req, STATELESS_COMMIT_LIMIT);
+  // The log has the write whatever becomes of the device's state
+  if (wroteLog) notifyPageLogWrite(t);
+  requireCurrent(t, connection);
+  const saved = !save || await saveDevice(t, connectionDevice(connection.grantId), save.rev,
+    { writes: save.writes.map(({ key, sealedBase64 }) => ({ key, sealed: unbase64url(sealedBase64) })), removals: save.removals },
+    { storeRoom: bytes => requireMcpStoreRoom(t, bytes), current: () => requireCurrent(t, connection) });
+  return json({ ok: true, saved });
 }

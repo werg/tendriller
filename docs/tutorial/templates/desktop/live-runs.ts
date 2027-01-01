@@ -310,6 +310,8 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
       } catch (error) {
         const { fault } = run;
         if (runs.get(id) === run) close(id);
+        // Closed while it waited for the seat, which it then got: this tab must not go on holding it
+        else run.free();
         throw fault === null ? error : new Error(fault);
       }
     },

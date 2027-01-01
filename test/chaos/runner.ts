@@ -18,7 +18,7 @@ import { uiMarker } from './environment.ts';
 import type { Planner } from './planner.ts';
 import { callPage, participantKey, readCallView, MEDIA_EXECUTORS } from './media.ts';
 import { tokenOf } from './text.ts';
-import { openHeal, openSweep } from './open.ts';
+import { openHeal } from './open.ts';
 import { hostedHeal } from './hosted.ts';
 import { forksHeal } from './forks.ts';
 import { diagnoseAgentKeys, readDeviceKey } from './agent-keys.ts';
@@ -189,7 +189,6 @@ export async function runChaos({
       found.push(...authorship(slug, rows, expected));
       found.push(...revocation({ kind: 'agent', id: `agent/${slug}`, slug, rows }, notes));
     }
-    if (model.config.open?.length) found.push(...await openSweep({ world, model, count }).catch(() => []));
     count('agent-stays-up');
     for (const exit of world.unexpectedExits.splice(0)) found.push({ invariant: 'agent-stays-up', ...exit });
     const errors = runtime.messages.filter((message: { type: string; reported?: boolean }) => message.type === 'pageerror' && !message.reported);

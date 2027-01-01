@@ -261,7 +261,7 @@ await c.reply(pending[0], 'Paused after the current step.');
 ### What is stored where
 
 The `session` topic is one deterministic `chronolog:sqlite` reducer
-(`shared/helpers/session-companion.mjs`, bound to its topic on the page's log) with tables for status,
+(`shared/helpers/session-companion.ts`, bound to its topic on the page's log) with tables for status,
 tasks, key points, events, chart series, artifacts, decisions, structured `data` (64 JSON
 keys up to 16 KiB each), and `item_meta` (`severity`, `file`, or custom JSON metadata on
 points, events, artifacts, and todos). Collections are bounded
@@ -304,7 +304,7 @@ their messages will be handled unattended.
 | Active-turn push | `UserPromptSubmit`, `PostToolUse` (10 s throttle) | `UserPromptSubmit`, `PostToolUse` (10 s throttle) | `PreInvocation` (before every model call; 8 s throttle after invocation 0) |
 | Turn-end push (continue) | `Stop` (`decision: "block"`, guarded by `stop_hook_active`) | `Stop` (`decision: "block"`, guarded by `stop_hook_active`) | `Stop` (`decision: "continue"`, guarded by `continuationActive`) |
 | Automatic close & lease release | `SessionEnd` (auto-archives & releases lease) | `SessionEnd` (auto-archives & releases lease) | No `SessionEnd` event — agent runs `tendril session end`; `Stop` (`fullyIdle`) trims TTL to 15 min |
-| Idle push (between turns) | Background task `tendril session wait` (re-arm after each message) | Background `tendril session wait` or `consumers/codex-queue.mjs` | Non-daemon background `run_command` (`IsDaemon: false`) running `tendril session wait` (reactive wakeup; re-arm after each message) |
+| Idle push (between turns) | Background task `tendril session wait` (re-arm after each message) | Background `tendril session wait` or `consumers/codex-queue.ts` | Non-daemon background `run_command` (`IsDaemon: false`) running `tendril session wait` (reactive wakeup; re-arm after each message) |
 | Trust / prerequisites | Project hooks prompt once | Repo must be trusted in `~/.codex/config.toml` + approve repo hooks once | `.agents/hooks.json` loads automatically |
 
 The `Stop` hook also holds an agent that [stays on a page](CONVERSATION_DELIVERY.md#stay-on-the-page)
@@ -344,8 +344,8 @@ reachable while the person steers from another device:
    is still stepping away.
 4. When no waiter is armed, the page shows **Agent not listening** (or **Agent status
    unknown** if presence was never announced). For headless/unattended Codex queues or
-   external Antigravity `agentapi` bridges, see `consumers/codex-queue.mjs`,
-   `consumers/antigravity-bridge.mjs`, and [conversation delivery](CONVERSATION_DELIVERY.md).
+   external Antigravity `agentapi` bridges, see `consumers/codex-queue.ts`,
+   `consumers/antigravity-bridge.ts`, and [conversation delivery](CONVERSATION_DELIVERY.md).
 
 **For receivers with their own durable checkpoints:** Run `tendril --page SLUG
 session wait --replay-pending --timeout 30` to replay unanswered requests,
@@ -376,7 +376,7 @@ Verified locally against all three installed harnesses (`claude` 2.1, `codex-cli
 - Live headless runs (`claude -p`, `codex exec`, `agy -p`) executed all portable hooks
   (`SessionStart`, `UserPromptSubmit`/`PreInvocation`, `Stop`, and `SessionEnd` on Claude
   and Codex) and left zero leases and zero running daemons for one-off prompts.
-- Unit tests: `tools/cli/test/companion.test.mjs`, `tools/cli/test/session-leases.test.mjs`.
+- Unit tests: `tools/cli/test/companion.test.ts`, `tools/cli/test/session-leases.test.ts`.
 
 ### Quick actions
 

@@ -1,7 +1,7 @@
 import type { RuntimeApi, RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { createSpeechOutput } from "./output";
 import { createPreferences } from "./preferences";
-import { SpeechCapture, classifyCaptureError } from "./capture";
+import { SpeechCapture, classifyCaptureError, type CaptureHandlers } from "./capture";
 import { getSharedSpeechWorker, decodeAudioToPcm16k } from "./shared-worker";
 import { WakeWordCapture } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
@@ -16,7 +16,7 @@ import {
   resolveTinyAsrPack,
   SPEECH_DOWNLOAD_BYTES,
   SPEECH_LANGUAGES,
-  TINYASR_DOWNLOAD_BYTES,
+  tinyAsrDownloadBytes,
   WAKEWORD_ENGINE_BYTES,
 } from "./resources";
 import { selectAsrEngine } from "./asr-engine";
@@ -61,6 +61,8 @@ export { SPEECH_ENGINE_CATALOG, UnsupportedLanguageError, resolveSpeechLanguage,
 export { classifyCaptureError, decodeAudioToPcm16k };
 
 type InputSession = { kind: "capture" | WakeMode; epoch: number; abort: AbortController; lease?: MicrophoneSession; released: boolean };
+/** What the consent text names when a custom wake-word model declares no size. */
+const UNDISCLOSED_WAKE_MODEL_BYTES = 7_500_000;
 const terminal = (state: WakeState) => state === "off" || state === "paused" || state === "error";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Voice input could not start. You can type instead.";
 
@@ -331,6 +333,32 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     tinyAsrResourcesCache.set(key, loaded);
     return loaded;
   };
+  const captureHandlers: CaptureHandlers = {
+    // The public adapter already obtained a fresh explicit decision.
+    onConsent: async () => !disposed,
+    onInterim(message) {
+      if (disposed || (!input && !preparation)) return;
+      if (!message && captureStatus.state === "error") return;
+      reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
+    },
+    onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
+    onFinal(text) {
+      const session = input;
+      if (!session || session.kind !== "capture" || !current(session)) return;
+      deliver(text);
+      if (input === session) end(session);
+      reportCapture("idle", "Text is ready to review.");
+    },
+    onState(active) {
+      if (!active && input?.kind === "capture") release(input);
+      reportCapture(active ? "recording" : "idle");
+    },
+    onError(message) {
+      if (input?.kind === "capture") end(input);
+      reportCapture("error", message);
+    },
+    onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+  };
   const prepareCapture = async (signal: AbortSignal) => {
     const backend = activeAsrBackend();
     if (capture && captureBackend !== backend) {
@@ -340,77 +368,16 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     }
     if (!capture) {
       const workerUrl = runtime.assetUrl("voice-worker.js");
-      const workletUrl = runtime.assetUrl("voice-pcm-worklet.js");
-      if (backend === "tinyasr") {
-        const tiny = await getTinyAsrResources(language(), signal);
-        if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
-        if (!capture) {
-          captureBackend = "tinyasr";
-          capture = new SpeechCapture({
-            onConsent: async () => !disposed,
-            onInterim(message) {
-              if (disposed || (!input && !preparation)) return;
-              if (!message && captureStatus.state === "error") return;
-              reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
-            },
-            onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
-            onFinal(text) {
-              const session = input;
-              if (!session || session.kind !== "capture" || !current(session)) return;
-              deliver(text);
-              if (input === session) end(session);
-              reportCapture("idle", "Text is ready to review.");
-            },
-            onState(active) {
-              if (!active && input?.kind === "capture") release(input);
-              reportCapture(active ? "recording" : "idle");
-            },
-            onError(message) {
-              if (input?.kind === "capture") end(input);
-              reportCapture("error", message);
-            },
-            onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
-          }, language, new URL(".", workerUrl).href, null, workletUrl,
-          getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, "tinyasr"),
-          {
-            loadTinyAsr: (langTag, s) => getTinyAsrResources(langTag, s),
-            getContext: () => voiceConfig?.context,
-          });
-        }
-      } else {
-        const selected = await getWhistleResources(signal);
-        if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
-        if (!capture) {
-          captureBackend = "whistle";
-          capture = new SpeechCapture({
-            // The public adapter already obtained a fresh explicit decision.
-            onConsent: async () => !disposed,
-            onInterim(message) {
-              if (disposed || (!input && !preparation)) return;
-              if (!message && captureStatus.state === "error") return;
-              reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
-            },
-            onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
-            onFinal(text) {
-              const session = input;
-              if (!session || session.kind !== "capture" || !current(session)) return;
-              deliver(text);
-              if (input === session) end(session);
-              reportCapture("idle", "Text is ready to review.");
-            },
-            onState(active) {
-              if (!active && input?.kind === "capture") release(input);
-              reportCapture(active ? "recording" : "idle");
-            },
-            onError(message) {
-              if (input?.kind === "capture") end(input);
-              reportCapture("error", message);
-            },
-            onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
-          }, language, new URL(".", workerUrl).href, selected, workletUrl,
-          getSharedSpeechWorker(workerUrl, selected.sha256, "whistle"));
-        }
-      }
+      const pinned = backend === "tinyasr"
+        ? (await getTinyAsrResources(language(), signal)).wasm_sha256
+        : (await getWhistleResources(signal)).sha256;
+      if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
+      captureBackend = backend;
+      capture = new SpeechCapture(captureHandlers, language, new URL(".", workerUrl).href,
+        backend === "whistle" ? whistleResources : null,
+        runtime.assetUrl("voice-pcm-worklet.js"),
+        getSharedSpeechWorker(workerUrl, pinned, backend),
+        backend === "tinyasr" ? { loadTinyAsr: getTinyAsrResources, getContext: () => voiceConfig?.context } : undefined);
     }
     const selected = capture;
     await selected.prepare();
@@ -422,9 +389,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     const backend = activeAsrBackend(lang);
     if (backend === "tinyasr") {
       const packInfo = resolveTinyAsrPack(lang, voiceConfig);
-      const bytes = packInfo
-        ? (TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size)
-        : TINYASR_DOWNLOAD_BYTES;
+      const bytes = tinyAsrDownloadBytes(packInfo?.pack);
       return {
         purpose: "transcription",
         engine: "telegram-tinyasr",
@@ -458,6 +423,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     get muted() { return !preferences.get().audio; },
     get speaking() { return output.speaking; },
     get listening() { return livekit.running || local.running || wake.running || !!capture?.listening; },
+    get capturing() { return input?.kind === "capture"; },
     get microphoneActive() { return bargeInMonitor.microphoneActive || livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
     get wakeStatus() { return { ...wakeStatus }; },
     get captureStatus() { return { ...captureStatus }; },
@@ -507,9 +473,11 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     stopWake() { if ((input && input.kind !== "capture") || livekit.running || local.running || wake.running) stopInput(); },
     language(tag: string) { stop(); preferences.update({ language: tag }); },
     setAsrEngine(engine: AsrEngineId) {
+      if (engine === preferredAsrEngine()) return;
       stop();
       preferences.update({ asrEngine: engine });
-      if (capture) { capture.dispose(); capture = null; captureBackend = null; }
+      // Free the other engine's model; the same backend keeps its loaded one.
+      if (capture && captureBackend !== activeAsrBackend()) { capture.dispose(); capture = null; captureBackend = null; }
     },
     setBargeIn(mode: BargeInMode) {
       bargeInMode = mode;
@@ -563,7 +531,10 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         if (handoff && !streamHandedOff) handoff.getTracks().forEach(t => t.stop());
       }
     },
-    finishCapture() { capture?.stop(); },
+    finishCapture() {
+      if (capture?.busy) capture.stop();
+      else if (input?.kind === "capture") stopInput();
+    },
     cancelCapture() { if (input?.kind === "capture" || preparation) stopInput(); },
     async startWake(settings: StartWakeSettings) {
       // Snapshot before consent. A caller cannot change local consent to a cloud
@@ -595,7 +566,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
           }
           resolvedModelId = matchedModel.id;
           phrase = matchedModel.phrase;
-          wakeDownloadBytes = WAKEWORD_ENGINE_BYTES + (matchedModel.size ?? 7_406_178);
+          wakeDownloadBytes = WAKEWORD_ENGINE_BYTES + (matchedModel.size ?? UNDISCLOSED_WAKE_MODEL_BYTES);
           preferences.update({ wakePhrase: phrase, wakeMode: "wakeword", wakeModel: resolvedModelId });
         } else {
           preferences.update({ wakePhrase: requested.phrase, wakeMode: requested.mode });
@@ -603,7 +574,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
           if (isAsrModel && asrBackend === "tinyasr") {
             const packInfo = resolveTinyAsrPack(requested.lang, voiceConfig);
             if (!packInfo) throw new Error("Choose a supported language for on-device TinyASR wake phrases or switch to Whistle/typed input.");
-            wakeDownloadBytes = TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size;
+            wakeDownloadBytes = tinyAsrDownloadBytes(packInfo.pack);
           } else if (isAsrModel && !SPEECH_LANGUAGES.includes((requested.lang.split("-")[0] ?? "").toLowerCase())) {
             throw new Error("On-device Whistle wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type.");
           }

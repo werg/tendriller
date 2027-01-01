@@ -49,7 +49,7 @@ import {
   withImageJob,
 } from './kit-content.ts';
 
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
 const traceSpan = <T>(name: string, run: () => T): T => {
   const tracer = (globalThis as unknown as Record<symbol, Tracer | undefined>)[Symbol.for('tendriller.trace')];
@@ -272,50 +272,6 @@ export async function importWasmOs(file = 'os.mjs', options: { callerDir?: strin
 }
 
 /**
- * Ensure a list of directories exist on the `vfs` topic (idempotent).
- */
-export async function ensureVfsDirs(
-  app: LogApplicationSession,
-  dirs: readonly string[] = ['/shared'],
-  { vfsTopic = 'vfs' }: { vfsTopic?: string } = {},
-): Promise<void> {
-  const stats = await Promise.all(
-    dirs.map(path => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
-  );
-  const missing = dirs.filter((_, i) => !stats[i]);
-  if (missing.length === 0) return;
-  const op = await app.submit({
-    operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
-    updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
-  } as OsSubmission);
-  await op.materialized().catch(() => {});
-}
-
-/**
- * Seed starter files on `vfs` without overwriting existing files.
- */
-export async function seedVfsFiles(
-  app: LogApplicationSession,
-  files: readonly SeedFile[],
-  { vfsTopic = 'vfs' }: { vfsTopic?: string } = {},
-): Promise<void> {
-  const stats = await Promise.all(
-    files.map(({ path }) => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
-  );
-  const missing = files.filter((_, i) => !stats[i]);
-  if (missing.length === 0) return;
-  const op = await app.submit({
-    operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
-    updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
-      topic: vfsTopic,
-      command: 'writeFile',
-      input: { command: 'writeFile', arguments: { path, text, mediaType } },
-    })),
-  } as OsSubmission);
-  await op.materialized();
-}
-
-/**
  * Store a WASI tool's package (`/pkg/<pkgName>`): its module and its `.lib.zip` tree are the kit's
  * content, stored in the page only when its host does not share them (kit-content.ts); the
  * package node always is. Returns the package ref.
@@ -401,18 +357,6 @@ export async function installWasiToolPackage(
   } as OsSubmission);
   await op.materialized();
   return true;
-}
-
-/**
- * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
- * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages. With `host` (a setup
- * context's), the OS names the host's shared copy of its image (`sharedOsImage`): the page stores
- * and uploads none of it.
- */
-export async function ensureWasmOsTopic(app: LogApplicationSession, options: PrepareWasmOsTopicOptions) {
-  const { commit, ...result } = await prepareWasmOsTopic(app, options);
-  await commit();
-  return result;
 }
 
 // Prepare public package nodes independently of the OS binding. The caller
@@ -715,28 +659,6 @@ export async function ensureProcTreeTopic(
     }
   }
   return registeredApps;
-}
-
-/**
- * Bind a CAS-native `chronolog/source` Git repository topic (idempotent).
- */
-export async function ensureSourceRepoTopic(
-  app: LogApplicationSession,
-  { topic, allowPublicPush = true }: { topic: string; allowPublicPush?: boolean },
-): Promise<void> {
-  if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
-    const std = await seedStandardModules(app.cas);
-    const sourceMod = std['chronolog/source'];
-    if (!sourceMod) throw new Error('SOURCE_REPO_MODULE_MISSING');
-    const bound = await app.session.bindTopic({
-      topic,
-      module: sourceMod,
-      exportName: 'sourceRepo',
-      imports: std,
-      config: { allowPublicPush, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK },
-    });
-    if (bound.ok === false) throw new Error(`SOURCE_REPO_BIND_FAILED:${bound.code ?? 'refused'}`);
-  }
 }
 
 export interface ProvisionDeclarativeSandboxOptions {

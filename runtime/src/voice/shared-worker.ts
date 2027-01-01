@@ -59,6 +59,8 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   private queue: Promise<unknown> = Promise.resolve();
   private nextId = 0;
   private streamSeq = 0;
+  /** Bumped whenever the worker is torn down, so a queued init never revives a released worker. */
+  private epoch = 0;
   private progressListeners = new Set<(text: string) => void>();
   private pending = new Map<number, { resolve: (v: SpeechReply) => void; reject: (e: Error) => void }>();
 
@@ -89,6 +91,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   }
 
   private fail(error: Error): void {
+    this.epoch++;
     this.worker?.terminate();
     this.worker = null;
     this.initialized = false;
@@ -130,14 +133,29 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     return next;
   }
 
+  private enqueueInit(init: () => Promise<void>): Promise<void> {
+    const epoch = this.epoch;
+    const attempt: Promise<void> = this.enqueue(async () => {
+      if (epoch !== this.epoch) throw new Error("Speech setup cancelled");
+      if (!this.initialized || !this.worker) await init();
+    }).catch(error => {
+      if (this.initPromise === attempt) this.initPromise = null;
+      throw error;
+    });
+    return attempt;
+  }
+
   private call(
     action: string,
     payload: Record<string, unknown>,
     transfer: Transferable[] = [],
     timeoutMs = 30_000,
+    /** Initialization calls: may start the worker, and a timeout tears it down. */
     fatalOnTimeout = false,
   ): Promise<SpeechReply> {
-    const worker = this.ensureWorker();
+    // Only initialization may create the worker: a late stream-cancel must not start one nobody holds.
+    const worker = fatalOnTimeout ? this.ensureWorker() : this.worker;
+    if (!worker) return Promise.reject(new Error("On-device speech worker is not running."));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -172,8 +190,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     try {
       if (!this.initPromise) {
         const baseUrl = new URL(".", this.workerUrl);
-        this.initPromise = this.enqueue(async () => {
-          if (this.initialized && this.worker) return;
+        this.initPromise = this.enqueueInit(async () => {
           for (const fn of this.progressListeners) { try { fn("Downloading private speech model…"); } catch {} }
           const res = await this.call("init", {
             engine: speech.engine,
@@ -183,9 +200,6 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
           }, [], 120_000, true);
           this.initialized = true;
           this.streamingSupported = res?.streaming === true;
-        }).catch(err => {
-          this.initPromise = null;
-          throw err;
         });
       }
       await raceAbort(this.initPromise, options.signal);
@@ -210,16 +224,12 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     try {
       if (!this.initialized || !this.worker) {
         if (!this.initPromise) {
-          this.initPromise = this.enqueue(async () => {
-            if (this.initialized && this.worker) return;
+          this.initPromise = this.enqueueInit(async () => {
             for (const fn of this.progressListeners) { try { fn(`Preparing TinyASR (${resources.pack.name})…`); } catch {} }
             const res = await this.call("init-tinyasr", { tinyasr: resources }, [], 180_000, true);
             this.initialized = true;
             this.streamingSupported = res?.streaming !== false;
             this.loadedTinyPacks.add(packId);
-          }).catch(err => {
-            this.initPromise = null;
-            throw err;
           });
         }
         await raceAbort(this.initPromise, options.signal);
@@ -299,7 +309,8 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
         );
         native = res?.native === true;
       } catch {
-        native = false;
+        // The start may still be queued or open in the worker; close it behind us.
+        void this.enqueue(() => this.call("stream-cancel", { sessionId }, [], 5_000)).catch(() => {});
       }
     }
 
@@ -427,14 +438,15 @@ export function resampleTo16kMono(channels: readonly Float32Array[], sampleRate:
 export async function decodeAudioToPcm16k(
   input: Blob | ArrayBuffer | AudioBuffer | Float32Array,
   sampleRate = 16000,
+  maxSeconds = 120,
 ): Promise<Float32Array> {
   if (input instanceof Float32Array) {
-    return resampleTo16kMono([input], sampleRate);
+    return resampleTo16kMono([input], sampleRate, maxSeconds);
   }
   if ("getChannelData" in input) {
     const chs: Float32Array[] = [];
     for (let i = 0; i < input.numberOfChannels; i++) chs.push(input.getChannelData(i));
-    return resampleTo16kMono(chs, input.sampleRate);
+    return resampleTo16kMono(chs, input.sampleRate, maxSeconds);
   }
   const buffer = input instanceof ArrayBuffer ? input.slice(0) : await input.arrayBuffer();
   if (!buffer.byteLength) throw new Error("No audio data was provided.");
@@ -444,5 +456,5 @@ export async function decodeAudioToPcm16k(
   const decoded = await decoder.decodeAudioData(buffer);
   const chs: Float32Array[] = [];
   for (let i = 0; i < decoded.numberOfChannels; i++) chs.push(decoded.getChannelData(i));
-  return resampleTo16kMono(chs, decoded.sampleRate);
+  return resampleTo16kMono(chs, decoded.sampleRate, maxSeconds);
 }

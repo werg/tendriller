@@ -16,7 +16,7 @@ Before writing integration code:
 | --- | --- | --- |
 | **Plaintext tokens on host?** | Never — host ephemerally ML-KEM-768-seals to your agent's `wrapKey` and wipes on `ack` | Never at rest — host stores **AES-256-GCM ciphertext** wrapped under a client-held 256-bit `K_conn`; unseals strictly in RAM on invoke, then discards |
 | **Works when local agent is offline?** | No (local agent must run to call third-party APIs and write into Chronolog) | Yes — mobile/browser pages and Hosted MCP can invoke allowlisted actions 24/7 |
-| **Custody options** | Bound to the target agent's `wrapKey` (`.tendriller/private/connections/<id>.json`, `0600`) | `personal` (Pro+: only connecting user's devices hold `K_conn`) or `page` (Team+: `K_conn` stored encrypted inside Chronolog via `shared/helpers/connections.mjs` so admitted teammates share it) |
+| **Custody options** | Bound to the target agent's `wrapKey` (`.tendriller/private/connections/<id>.json`, `0600`) | `personal` (Pro+: only connecting user's devices hold `K_conn`) or `page` (Team+: `K_conn` stored encrypted inside Chronolog via `shared/helpers/connections.ts` so admitted teammates share it) |
 | **CORS & confidential `client_secret`** | Handled by local agent (plus optional stateless `POST /api/agent/connections/refresh` broker) | Handled by SSRF-hardened host proxy (`POST _tendril/connections/:id/invoke`, `redirect: "manual"`); raw OAuth tokens never enter page JS |
 | **Best fit** | Developer tools, personal automations with an active `tendril agent run`, maximum zero-trust | Mobile/web apps that must sync/query while laptop is closed, multi-member team dashboards |
 
@@ -139,7 +139,7 @@ const result = await conns.invoke(connectionId, localStorage.getItem(`tendril:kc
 
 Best for team workspaces where every admitted teammate shares a single Linear/GitHub/Notion/Slack integration and teammates are admitted/offboarded automatically via GitHub Org/Team or Google Workspace domain.
 
-1. **Include `pageConnectionCommands` & `pageConnectionQueries` in your Chronolog application definition** (`docs/tutorial/shared/helpers/connections.mjs`):
+1. **Include `pageConnectionCommands` & `pageConnectionQueries` in your Chronolog application definition** (`docs/tutorial/shared/helpers/connections.ts`):
 ```js
 import { defineApplication } from '@chronolog/peer-session';
 import { pageConnectionCommands, pageConnectionQueries } from '@tendriller/kit/helpers/connections';
@@ -228,4 +228,4 @@ Point the third-party provider's webhook URL at the returned `webhook_url` (`/ap
   - `connection_key_invalid` (403): `K_conn` was rotated (`rekey`) or doesn't match this connection. Re-read `pageConnectionKeys` from Chronolog (for `page` custody) or re-connect (for `personal` custody).
   - **GitHub org missing from `/api/account/groups`:** Many GitHub organizations enable **Third-party OAuth App access restrictions** — ask the org admin to approve the Tendriller OAuth app (or install the Tendriller GitHub App) and re-click **Sync GitHub Orgs & Teams** on `/connections`.
   - **3xx responses from `invoke`:** By design, the Tier B proxy uses `redirect: "manual"` to prevent cross-host SSRF. Inspect `result.headers.location` rather than expecting transparent redirects.
-  - **Self-hosted / operator setup:** See [Self-hosting](SELF_HOSTING.md#outbound-oauth--orgteam-tie-ins-optional) and [Host operations](OPERATIONS.md) for `OUTBOUND_OAUTH_CLIENTS_JSON`, `OAUTH_CONFIG_KEY`, `GITHUB_ORG_WEBHOOK_SECRET`, and `scripts/setup-oauth.mjs`.
+  - **Self-hosted / operator setup:** See [Self-hosting](SELF_HOSTING.md#outbound-oauth--orgteam-tie-ins-optional) and [Host operations](OPERATIONS.md) for `OUTBOUND_OAUTH_CLIENTS_JSON`, `OAUTH_CONFIG_KEY`, `GITHUB_ORG_WEBHOOK_SECRET`, and `scripts/setup-oauth.ts`.

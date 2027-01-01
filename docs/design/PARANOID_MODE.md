@@ -22,13 +22,13 @@ A page is paranoid when its log's `admission_mode` is `approval` (and `approval_
 
 | Optimization | Paranoid behaviour |
 | --- | --- |
-| Attested auto-admission of signed-in devices, agents and invitees | every device waits for an administrator's approval (`session/log-admission.mjs`) |
-| Passkey, Home, invite and central-access keyrings | none: setup is refused and existing keyrings are removed, so every key holder was approved by an administrator or by the owner's own recovery code or contacts (`session/log-central-access.mjs`, `server/src/central-access.ts`, `session/log-home-keyring.mjs`) |
+| Attested auto-admission of signed-in devices, agents and invitees | every device waits for an administrator's approval (`session/log-admission.ts`) |
+| Passkey, Home, invite and central-access keyrings | none: setup is refused and existing keyrings are removed, so every key holder was approved by an administrator or by the owner's own recovery code or contacts (`session/log-central-access.ts`, `server/src/central-access.ts`, `session/log-home-keyring.ts`) |
 | Home managing the page | Home cannot act on it (`HOME_PAGE_PARANOID`) |
 | Hosted MCP (host-trusted) | `connect` and stateless/DO calls refused with `paranoid_hosted_mcp` (`server/src/mcp-participant.ts`, `server/src/mcp-stateless.ts`) |
 | Verified checkpoints | none published and none accepted; every reader replays (`docs/VERIFIED_CHECKPOINTS.md`) |
 | Host-held recovery storage | passkey and hosted recovery refused (`private_recovery_only`, `server/src/home-recovery.ts`) |
-| Public branding and third-party public dependencies in two-layer private builds | forced off: only the generic Tendriller shell, Worker/WASM and `@tendriller/kit` stay in the public layer (`contract/sandbox-package.mjs`) |
+| Public branding and third-party public dependencies in two-layer private builds | forced off: only the generic Tendriller shell, Worker/WASM and `@tendriller/kit` stay in the public layer (`contract/sandbox-package.ts`) |
 
 Kept in every mode: computation verification.
 

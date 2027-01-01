@@ -143,7 +143,7 @@ test('roomAgents requests SSE streaming by default and emits live deltas with Ab
           controller.enqueue(encoder.encode('event: start\ndata: {"handle":"cloud"}\n\n'));
           controller.enqueue(encoder.encode('event: delta\ndata: {"delta":"Hello "}\n\n'));
           controller.enqueue(encoder.encode('event: delta\ndata: {"delta":"stream!"}\n\n'));
-          controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ requestId, answer: 'Hello stream!' })}\n\n`));
+          controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({ requestId, reply: 'Hello stream!' })}\n\n`));
           controller.close();
         },
       });

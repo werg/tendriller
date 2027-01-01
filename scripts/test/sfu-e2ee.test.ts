@@ -6,7 +6,9 @@ import {
   deriveSfuEpochMaterial,
   encryptSfuFrame,
   escapeAnnexB,
+  keepSenderEpoch,
   ReplayWindow,
+  sfuE2eeWorkerUrl,
   unencryptedHeaderLength,
   unescapeAnnexB,
   type SfuE2eeKeySignalPayload,
@@ -14,6 +16,15 @@ import {
 } from '../../docs/tutorial/shared/media/sfu-e2ee.ts';
 
 describe('SFU E2EE media frame cipher & PQ key distribution', () => {
+  it('finds the transform Worker on the page\'s origin from wherever this code was loaded', () => {
+    const page = 'https://notes.example';
+    const at = (module: string) => sfuE2eeWorkerUrl(module, page)?.href;
+    assert.equal(at('https://notes.example/_tendril/sdk/chunks/chunk-1.mjs'), 'https://notes.example/_tendril/sdk/kit-media-sfu-e2ee-worker.mjs');
+    assert.equal(at('https://static.example/_tendril/runtime/abc/sdk/chunks/chunk-1.mjs'), 'https://notes.example/_tendril/runtime/abc/sdk/kit-media-sfu-e2ee-worker.mjs');
+    assert.equal(at('https://notes.example/_publications/3/page.mjs'), 'https://notes.example/_tendril/sdk/kit-media-sfu-e2ee-worker.mjs');
+    assert.equal(sfuE2eeWorkerUrl('file:///kit/media/sfu-e2ee.mjs', undefined), null);
+  });
+
   it('preserves codec headers while encrypting payloads across Opus, VP8, H.264, and VP9/AV1', async () => {
     const rawKey = new Uint8Array(32);
     crypto.getRandomValues(rawKey);
@@ -62,6 +73,33 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
       assert.equal(isForbidden, false, `unexpected Annex-B sequence at offset ${i}`);
     }
     assert.deepEqual(unescapeAnnexB(escaped), raw);
+  });
+
+  it('leaves no start code in an H.264 frame after its header, the trailer with its small epoch and counter included', async () => {
+    const rawKey = new Uint8Array(32).fill(0x24);
+    const sender = await deriveSfuEpochMaterial(rawKey, 'call-h', 'alice', 1);
+    const receiver = await deriveSfuEpochMaterial(rawKey, 'call-h', 'alice', 1);
+    const payload = Uint8Array.from([0, 0, 0, 1, 0x65, 10, 20, 30, 40, 50]);
+    const encrypted = await encryptSfuFrame(sender, payload, { callId: 'call-h', senderId: 'alice', counter: sender.nextCounter(1), kind: 'video', trackTag: 1, codec: 'h264' });
+    for (let i = 5; i + 2 < encrypted.byteLength; i++) {
+      assert.ok(!(encrypted[i] === 0 && encrypted[i + 1] === 0 && encrypted[i + 2]! <= 2), `start code at offset ${i}`);
+    }
+    assert.deepEqual(await decryptSfuFrame(() => receiver, encrypted, { callId: 'call-h', senderId: 'alice', kind: 'video' }), payload);
+  });
+
+  it('keeps the epochs of a sender that arrived last, and the replay window of a key sent again', async () => {
+    const entry = (fill: number, epoch: number) => deriveSfuEpochMaterial(new Uint8Array(32).fill(fill), 'call-r', 'alice', epoch);
+    const ring = new Map();
+    for (const epoch of [5, 6, 7]) keepSenderEpoch(ring, await entry(epoch, epoch));
+    // Alice left and joined again: her epochs start over
+    const fresh = await entry(1, 1);
+    keepSenderEpoch(ring, fresh);
+    assert.deepEqual([...ring.keys()], [6, 7, 1]);
+    keepSenderEpoch(ring, await entry(1, 1));
+    assert.equal(ring.get(1), fresh, 'the same key again');
+    const other = await entry(2, 1);
+    keepSenderEpoch(ring, other);
+    assert.equal(ring.get(1), other, 'another key of the same epoch');
   });
 
   it('rejects tampered header bytes, tampered ciphertext, wrong sender/callId, and forged replay counters', async () => {
@@ -117,18 +155,21 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
   it('distributes epoch keys via PQ ML-KEM-768 HPKE, ratchets on departure, and recovers missed keys via want signal', async () => {
     const bus: { from: string; payload: SfuE2eeKeySignalPayload }[] = [];
     const wants: SfuE2eeWantSignalPayload[] = [];
+    const greetings: SfuE2eeWantSignalPayload[] = [];
     const alice = createSfuKeyManager({
-      callId: 'room-1', selfKey: 'alice', required: true,
+      callId: 'room-1', selfKey: 'alice',
       sendKeySignal: async p => { bus.push({ from: 'alice', payload: p }); },
+      sendWantSignal: async p => { greetings.push(p); },
     });
     const bob = createSfuKeyManager({
-      callId: 'room-1', selfKey: 'bob', required: true,
+      callId: 'room-1', selfKey: 'bob',
       sendKeySignal: async p => { bus.push({ from: 'bob', payload: p }); },
       sendWantSignal: async p => { wants.push(p); },
     });
     const carol = createSfuKeyManager({
-      callId: 'room-1', selfKey: 'carol', required: true,
+      callId: 'room-1', selfKey: 'carol',
       sendKeySignal: async p => { bus.push({ from: 'carol', payload: p }); },
+      sendWantSignal: async () => {},
     });
 
     try {
@@ -145,21 +186,27 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
       assert.equal(wants[0]!.to, 'alice');
       assert.equal(wants[0]!.e2eeKey, bobPub);
 
-      // Alice handles Bob's want signal and re-seals her current epoch key directly to Bob
-      assert.equal(await alice.handleKeyWant('bob', wants[0]), true);
+      // Who is not in the call is sealed nothing, whatever key they sign
+      assert.equal(await alice.handleKeyWant('bob', wants[0]), false);
+      assert.equal(bus.length, 0);
+
+      // Bob is in the call: Alice asks everyone for their keys once, and seals hers to Bob, whose key she has
+      await alice.syncParticipants([{ peerId: 'bob' }]);
+      assert.deepEqual(greetings.map(({ to, e2eeKey }) => ({ to, e2eeKey })), [{ to: null, e2eeKey: alicePub }]);
       assert.equal(bus.length, 1);
+      assert.equal(bus[0]!.payload.e2eeKey, alicePub);
       assert.equal(await bob.handleKeySignal('alice', bus[0]!.payload), true);
       const recovered = { data: earlyFrame.data.slice(0) };
       assert.equal(await bob.decryptInbound('alice', recovered, 'audio'), true);
       assert.deepEqual(new Uint8Array(recovered.data), earlyClear);
 
-      // Alice syncs with Bob and Carol -> seals epoch 1 to Carol (newcomer)
-      await alice.syncParticipants([
-        { peerId: 'bob', e2eeKey: bobPub },
-        { peerId: 'carol', e2eeKey: carolPub },
-      ]);
+      // Carol joins and asks: epoch 1 goes to Carol alone
+      await alice.syncParticipants([{ peerId: 'bob' }, { peerId: 'carol' }]);
+      assert.equal(bus.length, 1, 'her key is not known yet');
+      assert.equal(await alice.handleKeyWant('carol', { v: 1, callId: 'room-1', to: null, e2eeKey: carolPub }), true);
       assert.equal(bus.length, 2);
       assert.equal(bus[1]!.payload.epoch, 1);
+      assert.deepEqual(Object.keys(bus[1]!.payload.boxes), ['carol']);
       assert.equal(await carol.handleKeySignal('alice', bus[1]!.payload), true);
       // Forged sender attribution is rejected
       assert.equal(await bob.handleKeySignal('mallory', bus[1]!.payload), false);
@@ -176,7 +223,7 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
       assert.deepEqual(new Uint8Array(carolFrame1.data), clear1);
 
       // Carol leaves the call -> Alice immediately ratchets to epoch 2 and seals ONLY to Bob
-      await alice.syncParticipants([{ peerId: 'bob', e2eeKey: bobPub }]);
+      await alice.syncParticipants([{ peerId: 'bob' }]);
       assert.equal(alice.epoch(), 2);
       assert.equal(bus.length, 3);
       assert.equal(bus[2]!.payload.epoch, 2);
@@ -185,6 +232,9 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
 
       assert.equal(await bob.handleKeySignal('alice', bus[2]!.payload), true);
       assert.equal(await carol.handleKeySignal('alice', bus[2]!.payload), false);
+      // Carol asks for the new key after leaving
+      assert.equal(await alice.handleKeyWant('carol', { v: 1, callId: 'room-1', to: 'alice', e2eeKey: carolPub }), false);
+      assert.equal(bus.length, 3);
 
       // Bob decrypts Alice's epoch-2 frame; departed Carol CANNOT decrypt it (fail-closed)
       const clear2 = Uint8Array.from([0x78, 99, 88, 77, 66, 55]);
@@ -202,21 +252,56 @@ describe('SFU E2EE media frame cipher & PQ key distribution', () => {
     }
   });
 
+  it('two devices that each hear the other start hold each other\'s keys, and then fall silent', async () => {
+    const sent: string[] = [];
+    const managers: Record<string, ReturnType<typeof createSfuKeyManager>> = {};
+    const open = (selfKey: string, peer: string) => managers[selfKey] = createSfuKeyManager({
+      callId: 'room-2', selfKey,
+      sendKeySignal: async p => { sent.push(selfKey); void managers[peer]?.handleKeySignal(selfKey, p); },
+      sendWantSignal: async p => { await managers[peer]?.handleKeyWant(selfKey, p); },
+    });
+    const alice = open('alice', 'bob');
+    try {
+      // Nobody hears Alice start
+      await alice.syncParticipants([{ peerId: 'bob' }]);
+      const bob = open('bob', 'alice');
+      await bob.syncParticipants([{ peerId: 'alice' }]);
+      const clear = Uint8Array.from([0x78, 1, 2, 3, 4]);
+      const reaches = async (from: typeof alice, name: string, to: typeof alice) => {
+        for (let i = 0; i < 100; i++) {
+          const frame = { data: clear.slice().buffer };
+          await from.encryptOutbound(frame, 'audio');
+          if (await to.decryptInbound(name, frame, 'audio')) return true;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return false;
+      };
+      assert.equal(await reaches(alice, 'alice', bob), true);
+      assert.equal(await reaches(bob, 'bob', alice), true);
+      // Each sealed the other its key, once more at most where a greeting crossed it
+      assert.deepEqual([...new Set(sent)].sort(), ['alice', 'bob']);
+      assert.ok(sent.length <= 3, sent.join());
+    } finally { for (const manager of Object.values(managers)) manager.dispose(); }
+  });
+
   it('chunks large room key distributions at <= 16 recipients per signal to stay under 60 KiB', async () => {
     const sent: SfuE2eeKeySignalPayload[] = [];
     const alice = createSfuKeyManager({
-      callId: 'room-50', selfKey: 'alice', required: true,
+      callId: 'room-50', selfKey: 'alice',
       sendKeySignal: async p => { sent.push(p); },
+      sendWantSignal: async () => {},
     });
     const bob = createSfuKeyManager({
-      callId: 'room-50', selfKey: 'peer-0', required: true,
+      callId: 'room-50', selfKey: 'peer-0',
       sendKeySignal: async () => {},
+      sendWantSignal: async () => {},
     });
     try {
       await alice.init();
       const validPub = await bob.init();
       // 35 participants (all using a valid ML-KEM-768 public key) -> 3 chunks: 16 + 16 + 3
-      const peers = Array.from({ length: 35 }, (_, i) => ({ peerId: `peer-${i}`, e2eeKey: validPub }));
+      const peers = Array.from({ length: 35 }, (_, i) => ({ peerId: `peer-${i}` }));
+      for (const { peerId } of peers) await alice.handleKeyWant(peerId, { v: 1, callId: 'room-50', to: null, e2eeKey: validPub });
       await alice.syncParticipants(peers);
       assert.deepEqual(sent.map(p => Object.keys(p.boxes).length), [16, 16, 3]);
       for (const chunk of sent) {

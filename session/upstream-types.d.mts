@@ -40,6 +40,8 @@ export interface UpstreamSpec {
   readonly sourceCommit: string | null;
   readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
   readonly trustedSigners: readonly string[];
+  /** An entry of tendril.json's `upstream` list: its newer versions are source commits, which the page's owner asks it for. */
+  readonly listed?: true;
 }
 
 export interface UpstreamDescriptor {

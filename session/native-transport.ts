@@ -42,8 +42,7 @@ export function createNativeFrames(
     header.writeUInt32BE((payload.length | (more ? MORE : 0)) >>> 0);
     return Buffer.concat([header, payload]);
   };
-  const encoded = (value: unknown): Buffer => {
-    const payload = serialize(value);
+  const queued = (payload: Buffer): Buffer => {
     if (payload.length > maxFrame || socket.writableLength + payload.length + 4 > maxQueue) {
       throw failure('SUPERVISOR_BACKPRESSURE');
     }
@@ -100,7 +99,7 @@ export function createNativeFrames(
     try {
       // send() is intentionally closed already. Write exactly this final frame
       // directly, then close gracefully so it is not discarded by destroy().
-      socket.end(encoded(terminal));
+      socket.end(queued(serialize(terminal)));
       const timer = setTimeout(() => socket.destroy(), 250);
       timer.unref();
       socket.once('close', () => clearTimeout(timer));
@@ -171,7 +170,7 @@ export function createNativeFrames(
       if (!outgoing.length && !pumping && payload.length <= maxFrame) {
         let frame: Buffer;
         try {
-          frame = encoded(value);
+          frame = queued(payload);
         } catch (error) {
           fail(error);
           throw error;

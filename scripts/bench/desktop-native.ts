@@ -32,8 +32,17 @@ interface NativeResults extends DesktopBudgetReport {
   attachMs: number;
   cpus?: number;
   stream?: string;
+  topicAffinity?: string;
   readerLinks?: unknown;
   connectMs?: number;
+  p2pSummary?: {
+    connectMs?: number;
+    samples: number;
+    directRatio: number | null;
+    medianP50Ms: number | null;
+    medianP95Ms: number | null;
+    maxLastMs: number | null;
+  };
   readerSetupTraffic?: Record<string, number>;
   readerTotalTraffic?: Record<string, number>;
   guards?: unknown[];
@@ -57,14 +66,17 @@ const { values } = parseArgs({
     help: { type: 'boolean' },
     peers: { type: 'string', default: '1' },
     timeout: { type: 'string', default: '90' },
+    'topic-affinity': { type: 'string', default: 'all' },
   },
 });
 if (values.help) {
-  console.log('node scripts/bench/desktop-native.ts --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|cli-nano|bc|python|guards] [--transport p2p|guest] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--budget limits.json] [--reader-root DIR] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
+  console.log('node scripts/bench/desktop-native.ts --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|cli-nano|bc|python|guards] [--transport p2p|guest] [--topic-affinity all|focused] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--budget limits.json] [--reader-root DIR] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
   process.exit(0);
 }
 const transport = values.transport;
 if (!['p2p', 'guest'].includes(transport)) throw Error('Choose --transport p2p or guest');
+const topicAffinityMode = values['topic-affinity'];
+if (!['all', 'focused'].includes(topicAffinityMode)) throw Error('Choose --topic-affinity all or focused');
 const runs = Number(values.runs);
 if (!values.workspace || !Number.isSafeInteger(runs) || runs < 1) throw Error('Supply --workspace DIR and a positive run count.');
 const scenario = values.scenario;
@@ -135,6 +147,7 @@ const results: NativeResults = {
   scenario: 'shared-native-' + scenario,
   peers: count,
   workers,
+  topicAffinity: topicAffinityMode,
   startedAt: new Date().toISOString(),
   node: process.version,
   attachMs: Math.round(performance.now() - started),
@@ -174,6 +187,13 @@ try {
     const begin = performance.now();
     const readerRoot = values['reader-root'] ? resolve(values['reader-root']) : root;
     if (transport === 'p2p') membership = await memberReaders(readerRoot, count, s);
+    let topicAffinity: ReplicasOptions['topicAffinity'];
+    if (topicAffinityMode === 'focused') {
+      const desktopManifest = JSON.parse(await readFile(join(root, 'docs/tutorial/templates/desktop/tendril.json'), 'utf8').catch(() => readFile(resolve('docs/tutorial/templates/desktop/tendril.json'), 'utf8'))) as {
+        topicAffinity?: ReplicasOptions['topicAffinity'];
+      };
+      topicAffinity = desktopManifest.topicAffinity;
+    }
     observers = (await replicas({
       root: readerRoot,
       url: page.page_url,
@@ -181,6 +201,7 @@ try {
       timeoutMs,
       workers,
       identities: membership?.identities,
+      ...(topicAffinity !== undefined ? { topicAffinity } : {}),
     })) as unknown as ReplicasHandle;
     if (membership) results.readerLinks = await observers.links();
     results.connectMs = elapsed(begin);
@@ -256,6 +277,7 @@ try {
           const direct = await observers.direct(sample.factId);
           sample.directReaders = direct.filter(Boolean).length;
           sample.serviceReaders = count - (sample.directReaders as number);
+          sample.directRatio = Math.round(((sample.directReaders as number) / count) * 1000) / 1000;
           if (!sample.directReaders) throw Error('No reader received the measured fact over a peer link');
         }
         sample.verifyMs = (sample.writerMs as number) - (sample.materializedMs as number);
@@ -326,6 +348,27 @@ try {
     const close = await s.command('closeWindow', { id, order: win.order }, { operationId: 'wm.close.' + id });
     if ((await close.materialized()).outcome !== 'accepted') throw Error('Closing benchmark terminal failed');
     results.closed = true;
+  }
+  if (count && results.runs.length) {
+    const medianOf = (xs: number[]): number | null => {
+      if (!xs.length) return null;
+      const s = xs.slice().sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 ? s[mid] : Math.round(((s[mid - 1] + s[mid]) / 2) * 10) / 10;
+    };
+    const p50s = results.runs.map((r) => r.p50Ms).filter((v): v is number => typeof v === 'number');
+    const p95s = results.runs.map((r) => r.p95Ms).filter((v): v is number => typeof v === 'number');
+    const lasts = results.runs.map((r) => r.lastMs).filter((v): v is number => typeof v === 'number');
+    const totalDirect = results.runs.reduce((acc, r) => acc + (typeof r.directReaders === 'number' ? r.directReaders : 0), 0);
+    const measuredDirect = results.runs.filter((r) => typeof r.directReaders === 'number').length * count;
+    results.p2pSummary = {
+      connectMs: results.connectMs,
+      samples: results.runs.length,
+      directRatio: measuredDirect > 0 ? Math.round((totalDirect / measuredDirect) * 1000) / 1000 : null,
+      medianP50Ms: medianOf(p50s),
+      medianP95Ms: medianOf(p95s),
+      maxLastMs: lasts.length ? Math.max(...lasts) : null,
+    };
   }
   if (limits) {
     results.budgetFailures = desktopFailures(results, limits);

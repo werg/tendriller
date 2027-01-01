@@ -121,7 +121,12 @@ function createManualPeerManager(app: LogApplicationSession, { ice, endpoint }: 
     if (!endpoint) throw Object.assign(Error('WebRTC endpoint unavailable in this tab.'), { code: 'LOG_RTC_UNAVAILABLE' });
     return endpoint;
   };
-  const attach = (conn: LogPeerLinkConnection): void => { void app.peers.attach(conn).then(detach => { detaches.add(detach); }); };
+  let closed = false;
+  const attach = async (conn: LogPeerLinkConnection): Promise<void> => {
+    const detach = await app.peers.attach(conn);
+    if (closed) await detach();
+    else detaches.add(detach);
+  };
   const iceOption = async () => {
     const configuration = await ice?.ice?.().catch(() => undefined);
     return configuration ? { configuration } : {};
@@ -136,6 +141,8 @@ function createManualPeerManager(app: LogApplicationSession, { ice, endpoint }: 
         ...(options?.peer ? { peer: options.peer } : {}),
         ...(Number.isFinite(options?.ttlMs) ? { ttlMs: options.ttlMs } : {}),
       });
+      if (closed) { await pending.cancel().catch(() => {}); throw Object.assign(Error('This page session closed.'), { code: 'LOG_RTC_UNAVAILABLE' }); }
+      for (const [id, old] of offers) if (old.expiresAtMs <= Date.now()) { offers.delete(id); void old.cancel().catch(() => {}); }
       const offerId = `manual-${++offerSeq}`;
       offers.set(offerId, pending);
       return { offerId, token: pending.token, expiresAtMs: pending.expiresAtMs };
@@ -145,7 +152,7 @@ function createManualPeerManager(app: LogApplicationSession, { ice, endpoint }: 
       if (!pending) throw Object.assign(Error('Manual WebRTC offer not found or expired.'), { code: 'LOG_RTC_MANUAL_UNKNOWN_OFFER' });
       offers.delete(offerId);
       const conn = await pending.complete(String(answerToken ?? '').trim());
-      attach(conn);
+      await attach(conn);
       return { peer: conn.peer, peerSession: conn.peerSession };
     },
     async cancel(offerId: string): Promise<boolean> {
@@ -166,6 +173,7 @@ function createManualPeerManager(app: LogApplicationSession, { ice, endpoint }: 
       return { token: answered.token, peer: answered.peer, peerSession: answered.peerSession, expiresAtMs: answered.expiresAtMs };
     },
     close(): void {
+      closed = true;
       for (const pending of offers.values()) void pending.cancel().catch(() => {});
       offers.clear();
       for (const detach of detaches) void Promise.resolve(detach()).catch(() => {});

@@ -116,6 +116,9 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
           usage: { prompt_tokens: 180, completion_tokens: 60 },
         };
       }
+      if (joined.includes("BAD_JSON_TEST")) {
+        return { choices: [{ finish_reason: "stop", message: { content: "no JSON here" } }], usage: { prompt_tokens: 20, completion_tokens: 5 } };
+      }
       if (joined.includes("BIG_CONTEXT_TEST")) {
         return {
           choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ ok: true, summary: "Large doc analyzed" }) } }],
@@ -260,6 +263,15 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       });
       expect(await errorCode(denied)).toBe("caller_not_permitted");
 
+      // A change keeps what it does not name, and a model that ran is paid for though its answer is not JSON
+      expect(await upsertPageAiConfig(env, h.account!, h.id, { dailyUnitCap: 20, callerPolicy: "members", allowModelOverride: false }))
+        .toMatchObject({ daily_unit_cap: 20, caller_policy: "members", allow_model_override: false });
+      expect(await upsertPageAiConfig(env, h.account!, h.id, { callerPolicy: "owner_only" }))
+        .toMatchObject({ daily_unit_cap: 20, caller_policy: "owner_only", allow_model_override: false });
+      await expect(kit.json({ prompt: "BAD_JSON_TEST" })).rejects.toMatchObject({ code: "invalid_json_output" });
+      expect((await getAccountEntitlements(env, h.account!)).usage.cloudAgentTurns).toBe(10);
+      expect(await kit.status()).toMatchObject({ unitsUsedToday: 10 });
+
       // BYOK mode (`openai-compatible`): runs against owner's encrypted key with 0 hosted units charged!
       await saveAccountLlmKey(env, h.account!, {
         provider: "openai-compatible",
@@ -274,6 +286,13 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
         callerPolicy: "owner_only",
         dailyUnitCap: 50,
       });
+      // The page's own key is what its owner chose: a caller may not move the cost to hosted units
+      const moved = await req(`${base}_tendril/ai/chat`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "hello", provider: "workers-ai" }),
+      });
+      expect(await errorCode(moved)).toBe("model_override_disabled");
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
         const u = String(input);
@@ -328,7 +347,11 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       await env.ACCOUNTS.prepare("UPDATE usage_periods SET cloud_agent_turns = 560 WHERE account_id = ?").bind(h.account!).run();
       const syncOut = await reconcileBillingAndUsage({ ...env, POLAR_ACCESS_TOKEN: "polar_test_tok" });
       expect(syncOut.flushedEvents).toBeGreaterThanOrEqual(1);
-      expect(polarEvents.some(e => (e as { name?: string; metadata?: { units?: number } }).name === "cloud_ai_units" && (e as { metadata?: { units?: number } }).metadata?.units === 50)).toBe(true);
+      // 60 units over: one event for each full chunk of 25, named by the total it brings the month to
+      expect(polarEvents.filter(e => (e as { name?: string }).name === "cloud_ai_units").map(e => {
+        const event = e as { external_id: string; metadata: { units: number } };
+        return [event.metadata.units, event.external_id.split(":").at(-1)];
+      })).toEqual([[25, "25"], [25, "50"]]);
 
       // Paranoid mode immediately disables Page AI Compute
       await app.setAdmissionMode("approval");

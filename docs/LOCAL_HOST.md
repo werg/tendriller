@@ -43,7 +43,7 @@ Keep it running. By default the service is `https://service.localhost:8790`;
 
 Once it reports ready, the runner gives the host the release's OS images from
 this checkout's `@chronolog/wasm-os-nixpkgs` in the background
-(`scripts/fill-shared-images.mjs`, progress lines prefixed `[OS image]`). That
+(`scripts/fill-shared-images.ts`, progress lines prefixed `[OS image]`). That
 happens once per state directory; a later start finds them held at once. Every
 Desktop on the host then names that one copy, so a workspace needs no image
 package; a Desktop set up while the fill runs waits for it (at most five
@@ -240,7 +240,7 @@ After an online run, the verified downloads are retained under `STATE/downloads`
 and can be supplied as `--artifacts` for an offline restart.
 
 The release browser CI job runs
-`node scripts/test-dev-host.mjs --artifacts /absolute/release-assets` against the
+`node scripts/test-dev-host.ts --artifacts /absolute/release-assets` against the
 same sealed graph. It verifies browser test-account login, packed-SDK page
 creation, owner claim, public assets and host/browser restart persistence. The
 separate exact-kit first-app tests qualify signed publication and real native /

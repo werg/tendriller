@@ -9,19 +9,19 @@
 // Explicit `null` (or `--disable`) at any layer disables the setting at that scope
 // with full provenance in `tendril config show`.
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { Flags } from './args.ts';
-import { detectRepoRoot } from './page-publish.ts';
+import { detectRepoRoot } from './template-registry.ts';
+import { excludeFromGit, replaceFile } from './repo-files.ts';
 import { findSessionWorkspace, findWorkspace } from './workspace.ts';
 
 export type ConfigScope = 'builtin' | 'user' | 'workspace' | 'repo' | 'local' | 'env';
 export type WritableConfigScope = 'user' | 'workspace' | 'repo' | 'local';
 
-export type ConfigKeyType = 'boolean' | 'string' | 'number' | 'string[]';
+export type ConfigKeyType = 'boolean' | 'string' | 'number';
 
 export interface ConfigKeySpec<T = unknown> {
   readonly key: ConfigKey;
@@ -29,7 +29,6 @@ export interface ConfigKeySpec<T = unknown> {
   readonly defaultValue: T;
   readonly envVar: string;
   readonly description: string;
-  readonly enumValues?: readonly string[];
   readonly min?: number;
   readonly max?: number;
 }
@@ -38,11 +37,7 @@ export interface EffectiveConfig {
   oscStatus: boolean | null;
   qrOnStart: boolean | null;
   defaultTemplate: string | null;
-  defaultHarness: string | null;
-  defaultAccess: string | null;
   idleGraceSeconds: number | null;
-  autoJoinHub: boolean | null;
-  resumeTrustedPrograms: string[] | null;
 }
 
 export type ConfigKey = keyof EffectiveConfig;
@@ -64,9 +59,18 @@ export interface ConfigEntry<T = unknown> {
   readonly layers: readonly ConfigLayerValue[];
 }
 
+export interface IgnoredConfig {
+  readonly scope: WritableConfigScope;
+  readonly path: string | null;
+  readonly key: string;
+  readonly reason: string;
+}
+
 export interface ConfigCascadeSnapshot {
   readonly entries: readonly ConfigEntry[];
-  readonly effective: EffectiveConfig & Record<string, unknown>;
+  readonly effective: EffectiveConfig;
+  /** What the files say that has no effect: an unknown key, a value its setting does not take, or a file that is not a JSON object. */
+  readonly ignored: readonly IgnoredConfig[];
   readonly files: Readonly<Record<WritableConfigScope, { readonly path: string | null; readonly exists: boolean }>>;
 }
 
@@ -103,22 +107,6 @@ export const CONFIG_SPECS: readonly ConfigKeySpec[] = Object.freeze([
     description: 'Default companion page template for `tendril session start`.',
   },
   {
-    key: 'defaultHarness',
-    type: 'string',
-    defaultValue: 'auto',
-    envVar: 'TENDRIL_DEFAULT_HARNESS',
-    description: 'Default coding agent harness (`auto`, `claude`, `codex`, `antigravity`, `opencode`, `pi`, `cursor`).',
-    enumValues: ['auto', 'claude', 'codex', 'antigravity', 'opencode', 'pi', 'cursor'],
-  },
-  {
-    key: 'defaultAccess',
-    type: 'string',
-    defaultValue: 'private',
-    envVar: 'TENDRIL_DEFAULT_ACCESS',
-    description: 'Default access mode for new pages (`private`, `read`, `write`, `write-anonymous`).',
-    enumValues: ['private', 'read', 'write', 'write-anonymous'],
-  },
-  {
     key: 'idleGraceSeconds',
     type: 'number',
     defaultValue: 120,
@@ -127,23 +115,10 @@ export const CONFIG_SPECS: readonly ConfigKeySpec[] = Object.freeze([
     min: 0,
     max: 86_400,
   },
-  {
-    key: 'autoJoinHub',
-    type: 'boolean',
-    defaultValue: false,
-    envVar: 'TENDRIL_AUTO_JOIN_HUB',
-    description: 'Prefer joining a configured repo Project Hub automatically when starting work.',
-  },
-  {
-    key: 'resumeTrustedPrograms',
-    type: 'string[]',
-    defaultValue: [] as string[],
-    envVar: 'TENDRIL_RESUME_TRUSTED_PROGRAMS',
-    description: 'Program names trusted for opt-in OSC 7577 resume prompts.',
-  },
 ]);
 
 const SPEC_BY_KEY = new Map<string, ConfigKeySpec>(CONFIG_SPECS.map(spec => [spec.key, spec]));
+const unknownKey = (key: string) => fail('config_key_unknown', `Unknown config key "${key}". The keys are ${CONFIG_SPECS.map(spec => spec.key).join(', ')}.`);
 const WRITABLE_SCOPES = new Set<WritableConfigScope>(['user', 'workspace', 'repo', 'local']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -185,13 +160,14 @@ export function configPaths(options: ConfigResolveOptions = {}): Readonly<Record
   };
 }
 
-function readJsonLayerSync(path: string | null): Record<string, unknown> {
-  if (!path || !existsSync(path)) return {};
+/** What a file sets; `problem` says why one that is there sets nothing. */
+function readJsonLayerSync(path: string | null): { data: Record<string, unknown>; problem?: string } {
+  if (!path || !existsSync(path)) return { data: {} };
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
-    return isRecord(raw) ? raw : {};
-  } catch {
-    return {};
+    return isRecord(raw) ? { data: raw } : { data: {}, problem: 'not a JSON object' };
+  } catch (error) {
+    return { data: {}, problem: error instanceof SyntaxError ? 'not valid JSON' : `cannot be read (${(error as NodeJS.ErrnoException).code ?? String(error)})` };
   }
 }
 
@@ -208,21 +184,7 @@ export function coerceConfigValue(key: string, raw: unknown, { allowNull = true 
     throw fail('config_value_invalid', `Config key "${key}" cannot be null.`);
   }
   const spec = SPEC_BY_KEY.get(key);
-  if (!spec) {
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-      if (trimmed === 'true') return true;
-      if (trimmed === 'false') return false;
-      if (/^-?\d+(?:\.\d+)?$/u.test(trimmed)) {
-        const n = Number(trimmed);
-        if (Number.isFinite(n)) return n;
-      }
-      if ((trimmed.startsWith('[') && trimmed.endsWith(']')) || (trimmed.startsWith('{') && trimmed.endsWith('}'))) {
-        try { return JSON.parse(trimmed) as unknown; } catch { /* treat as plain string */ }
-      }
-    }
-    return raw;
-  }
+  if (!spec) throw unknownKey(key);
   if (spec.type === 'boolean') {
     if (typeof raw === 'boolean') return raw;
     if (typeof raw === 'string') {
@@ -241,29 +203,7 @@ export function coerceConfigValue(key: string, raw: unknown, { allowNull = true 
   if (spec.type === 'string') {
     const s = String(raw).trim();
     if (!s) throw fail('config_value_invalid', `${key} must be a non-empty string (use --disable or null to disable).`);
-    if (spec.enumValues && !spec.enumValues.includes(s)) {
-      throw fail('config_value_invalid', `${key} must be one of: ${spec.enumValues.join(', ')}.`);
-    }
     return s;
-  }
-  if (spec.type === 'string[]') {
-    if (Array.isArray(raw)) {
-      return raw.map(item => String(item).trim()).filter(Boolean);
-    }
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-      if (!trimmed) return [];
-      if (trimmed.startsWith('[')) {
-        try {
-          const parsed = JSON.parse(trimmed) as unknown;
-          if (Array.isArray(parsed)) return parsed.map(item => String(item).trim()).filter(Boolean);
-        } catch {
-          throw fail('config_value_invalid', `${key} must be a JSON array of strings or comma-separated list.`);
-        }
-      }
-      return trimmed.split(',').map(item => item.trim()).filter(Boolean);
-    }
-    throw fail('config_value_invalid', `${key} must be an array of strings or comma-separated list.`);
   }
   return raw;
 }
@@ -278,37 +218,28 @@ function readEnvOverride(spec: ConfigKeySpec, env: NodeJS.ProcessEnv): { present
   }
 }
 
-/** Resolve all built-in + custom keys across the full cascade with provenance. */
+/** Resolve every setting across the full cascade with provenance. */
 export function resolveConfigCascade(options: ConfigResolveOptions = {}): ConfigCascadeSnapshot {
   const env = options.env ?? process.env;
   const paths = configPaths(options);
-  const layers: { scope: WritableConfigScope; path: string | null; data: Record<string, unknown> }[] = [
-    { scope: 'user', path: paths.user, data: readJsonLayerSync(paths.user) },
-    { scope: 'workspace', path: paths.workspace, data: readJsonLayerSync(paths.workspace) },
-    { scope: 'repo', path: paths.repo, data: readJsonLayerSync(paths.repo) },
-    { scope: 'local', path: paths.local, data: readJsonLayerSync(paths.local) },
+  const layers: { scope: WritableConfigScope; path: string | null; data: Record<string, unknown>; problem?: string }[] = [
+    { scope: 'user', path: paths.user, ...readJsonLayerSync(paths.user) },
+    { scope: 'workspace', path: paths.workspace, ...readJsonLayerSync(paths.workspace) },
+    { scope: 'repo', path: paths.repo, ...readJsonLayerSync(paths.repo) },
+    { scope: 'local', path: paths.local, ...readJsonLayerSync(paths.local) },
   ];
 
-  const keyOrder: string[] = CONFIG_SPECS.map(s => s.key);
-  for (const layer of layers) {
-    for (const k of Object.keys(layer.data).sort()) {
-      if (!keyOrder.includes(k)) keyOrder.push(k);
-    }
-  }
-
+  const ignored: IgnoredConfig[] = layers.flatMap(({ scope, path, data, problem }) => problem ? [{ scope, path, key: '(the whole file)', reason: problem }] :
+    Object.keys(data).filter(key => !SPEC_BY_KEY.has(key)).map(key => ({ scope, path, key, reason: 'not a setting' })));
   const entries: ConfigEntry[] = [];
   const effective: Record<string, unknown> = {};
 
-  for (const key of keyOrder) {
-    const spec = SPEC_BY_KEY.get(key);
-    const seenLayers: ConfigLayerValue[] = [];
-    let currentValue: unknown = spec ? spec.defaultValue : null;
+  for (const spec of CONFIG_SPECS) {
+    const { key } = spec;
+    const seenLayers: ConfigLayerValue[] = [{ scope: 'builtin', path: null, raw: spec.defaultValue }];
+    let currentValue: unknown = spec.defaultValue;
     let currentSource: ConfigScope = 'builtin';
     let overriddenFrom: ConfigScope | null = null;
-
-    if (spec) {
-      seenLayers.push({ scope: 'builtin', path: null, raw: spec.defaultValue });
-    }
 
     for (const layer of layers) {
       if (!Object.hasOwn(layer.data, key)) continue;
@@ -316,23 +247,22 @@ export function resolveConfigCascade(options: ConfigResolveOptions = {}): Config
       let coerced: unknown;
       try {
         coerced = coerceConfigValue(key, raw);
-      } catch {
+      } catch (error) {
+        ignored.push({ scope: layer.scope, path: layer.path, key, reason: error instanceof Error ? error.message : String(error) });
         continue;
       }
       seenLayers.push({ scope: layer.scope, path: layer.path, raw: coerced });
-      if (seenLayers.length > 1) overriddenFrom = currentSource;
+      overriddenFrom = currentSource;
       currentValue = coerced;
       currentSource = layer.scope;
     }
 
-    if (spec) {
-      const envHit = readEnvOverride(spec, env);
-      if (envHit.present) {
-        seenLayers.push({ scope: 'env', path: spec.envVar, raw: envHit.value });
-        overriddenFrom = currentSource;
-        currentValue = envHit.value;
-        currentSource = 'env';
-      }
+    const envHit = readEnvOverride(spec, env);
+    if (envHit.present) {
+      seenLayers.push({ scope: 'env', path: spec.envVar, raw: envHit.value });
+      overriddenFrom = currentSource;
+      currentValue = envHit.value;
+      currentSource = 'env';
     }
 
     const disabled = currentValue === null;
@@ -343,15 +273,16 @@ export function resolveConfigCascade(options: ConfigResolveOptions = {}): Config
       source: currentSource,
       overriddenFrom,
       disabled,
-      description: spec?.description ?? 'Custom configuration key.',
-      envVar: spec?.envVar ?? `TENDRIL_${key.replace(/[A-Z]/gu, m => `_${m}`).toUpperCase()}`,
+      description: spec.description,
+      envVar: spec.envVar,
       layers: seenLayers,
     });
   }
 
   return {
     entries,
-    effective: effective as EffectiveConfig & Record<string, unknown>,
+    effective: effective as unknown as EffectiveConfig,
+    ignored,
     files: {
       user: { path: paths.user, exists: Boolean(paths.user && existsSync(paths.user)) },
       workspace: { path: paths.workspace, exists: Boolean(paths.workspace && existsSync(paths.workspace)) },
@@ -364,31 +295,6 @@ export function resolveConfigCascade(options: ConfigResolveOptions = {}): Config
 /** Fast synchronous read of the effective config values for CLI subsystems (OSC 7501, QR, defaults). */
 export function readEffectiveConfigSync(options: ConfigResolveOptions = {}): EffectiveConfig {
   return resolveConfigCascade(options).effective;
-}
-
-async function ensureLocalConfigGitExclude(repoDir: string): Promise<boolean> {
-  try {
-    const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
-      cwd: repoDir,
-      encoding: 'utf8',
-      timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!commonDir) return false;
-    const excludePath = join(resolve(repoDir, commonDir), 'info', 'exclude');
-    await mkdir(dirname(excludePath), { recursive: true });
-    const existing = existsSync(excludePath) ? await readFile(excludePath, 'utf8') : '';
-    const lines = new Set(existing.split(/\r?\n/u).map(l => l.trim()));
-    const patterns = ['.tendriller/config.local.json', '.tendriller/config.local.json.*.tmp'];
-    const missing = patterns.filter(p => !lines.has(p));
-    if (missing.length) {
-      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-      await appendFile(excludePath, `${prefix}${missing.join('\n')}\n`, 'utf8');
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function resolveScopeTarget(scopeArg: string | undefined, options: ConfigResolveOptions): { scope: WritableConfigScope; path: string; repoDir: string | null } {
@@ -406,12 +312,7 @@ function resolveScopeTarget(scopeArg: string | undefined, options: ConfigResolve
   return { scope, path, repoDir };
 }
 
-async function writeConfigLayer(path: string, data: Record<string, unknown>): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  await rename(tmp, path);
-}
+const writeConfigLayer = (path: string, data: Record<string, unknown>): Promise<void> => replaceFile(path, JSON.stringify(data, null, 2) + '\n');
 
 export async function setConfigValue(
   key: string,
@@ -419,14 +320,12 @@ export async function setConfigValue(
   { scope: scopeArg, disable = false, ...options }: ConfigResolveOptions & { scope?: string; disable?: boolean } = {},
 ) {
   const cleanKey = key.trim();
-  if (!/^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(cleanKey)) {
-    throw fail('config_key_invalid', `Invalid config key "${key}".`);
-  }
+  if (!SPEC_BY_KEY.has(cleanKey)) throw unknownKey(cleanKey);
   const value = disable ? null : coerceConfigValue(cleanKey, rawValue);
   const target = resolveScopeTarget(scopeArg, options);
   let gitExcluded: boolean | undefined;
   if (target.scope === 'local' && target.repoDir) {
-    gitExcluded = await ensureLocalConfigGitExclude(target.repoDir);
+    gitExcluded = await excludeFromGit(target.repoDir, '.tendriller/config.local.json');
   }
   let existing: Record<string, unknown> = {};
   if (existsSync(target.path)) {
@@ -496,9 +395,6 @@ export async function unsetConfigValue(
 
 export function formatConfigShowText(snapshot: ConfigCascadeSnapshot, filterKey?: string): string {
   const entries = filterKey ? snapshot.entries.filter(e => e.key === filterKey) : snapshot.entries;
-  if (filterKey && entries.length === 0) {
-    return `Unknown config key "${filterKey}". Run \`tendril config show\` to see all keys.`;
-  }
   const keyWidth = Math.max(12, ...entries.map(e => e.key.length));
   const valWidth = Math.max(10, ...entries.map(e => (e.disabled ? '(disabled)' : JSON.stringify(e.value)).length));
   const lines: string[] = [
@@ -520,6 +416,7 @@ export function formatConfigShowText(snapshot: ConfigCascadeSnapshot, filterKey?
       lines.push(`  ${scope.padEnd(10)} ${info.path ?? '(none)'}  [${marker}]`);
     }
     lines.push(`  ${'env'.padEnd(10)} TENDRIL_* environment variables`);
+    if (snapshot.ignored.length > 0) lines.push('', 'Without effect:', ...snapshot.ignored.map(({ scope, key, reason }) => `  ${scope.padEnd(10)} ${key}: ${reason}`));
   }
   return lines.join('\n');
 }
@@ -531,11 +428,11 @@ export async function configCommand(
   options: ConfigResolveOptions = {},
 ): Promise<{ data: unknown; text?: string }> {
   const [sub = 'show', key, ...rest] = args;
-  if (sub === 'show' || sub === 'list' || sub === 'get') {
+  if (sub === 'show') {
     const snapshot = resolveConfigCascade(options);
     if (key) {
       const entry = snapshot.entries.find(e => e.key === key);
-      if (!entry) throw fail('config_key_unknown', `Unknown config key "${key}".`);
+      if (!entry) throw unknownKey(key);
       return { data: entry, text: formatConfigShowText(snapshot, key) };
     }
     return { data: snapshot, text: formatConfigShowText(snapshot) };
@@ -553,7 +450,7 @@ export async function configCommand(
       : `Set ${result.key} = ${JSON.stringify(result.value)} in ${result.scope} (${result.path})`;
     return { data: result, text: summary };
   }
-  if (sub === 'unset' || sub === 'delete' || sub === 'remove') {
+  if (sub === 'unset') {
     if (!key) throw fail('config_key_required', 'Use: tendril config unset <key> [--scope user|workspace|repo|local]');
     const result = await unsetConfigValue(key, { ...options, scope: flags.scope });
     const summary = result.action === 'unset'

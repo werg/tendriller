@@ -17,7 +17,7 @@ import { stepUpdate, submitPrivate } from './process-submit.ts';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.ts';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.ts';
 import { reopenWindowArgs, windowClosePlan } from './window-close.ts';
-import { announce, reducedMotion, sound, toast } from './desktop-design.ts';
+import { announce, openDialog, reducedMotion, sound, toast } from './desktop-design.ts';
 import { builtin, warmLinkedApp } from './app-assets.ts';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.ts';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -1228,10 +1228,18 @@ const boot = async () => {
     void timeTravel.open().catch(reportError);
   };
 
+  let lastAnnouncedWho: string | null = null;
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' }: { path?: string | null; summary?: string } = {}) {
     // What someone does in a private fork is theirs
     if (!workspaceReady || herePlace()) return;
-    void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(warnOn('Updating presence'));
+    const who = shortWho();
+    if (who !== lastAnnouncedWho) {
+      lastAnnouncedWho = who;
+      void session.presence.set('who', { label: who, kind: 'human' }).catch(err => {
+        if (lastAnnouncedWho === who) lastAnnouncedWho = null;
+        warnOn('Updating presence')(err);
+      });
+    }
     void session.presence.set('activity', { phase, ...(path ? { path: String(path).slice(0, 256) } : {}),
       ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }).catch(warnOn('Sharing workspace activity'));
   }
@@ -1615,6 +1623,9 @@ const boot = async () => {
       const scope = `chat:${room}`;
       const pingSet = new Set(snap.pingIds ?? []);
       const selfHandle = (snap.userHandle || '').trim().toLowerCase();
+      const mentionRe = selfHandle
+        ? new RegExp(`(?:^|\\s)@${selfHandle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`, 'iu')
+        : null;
       let chatItemsAdded = 0;
       for (const msg of snap.messages ?? []) {
         if (msg.isSelf) continue;
@@ -1624,7 +1635,7 @@ const boot = async () => {
         const mentionsMe = Boolean(
           selfHandle && (
             msg.toHandles?.some(h => h.toLowerCase() === selfHandle || h.toLowerCase() === 'all')
-            || new RegExp(`(?:^|\\s)@${selfHandle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`, 'iu').test(msg.text)
+            || mentionRe?.test(msg.text)
           ),
         );
         if (hasOpenAsk && (isPing || isUnread)) {
@@ -1840,6 +1851,7 @@ const boot = async () => {
   }
   function finishDrag() {
     dragWinId = null;
+    document.body.classList.remove('wm-dragging');
     for (const el of desktop.querySelectorAll('.drag-over')) clearDrop(el);
   }
   function dropSide(el: HTMLElement, x: number) {
@@ -2102,6 +2114,8 @@ const boot = async () => {
         processHistories.delete(id);
         windowProgramStatuses.delete(id);
         mounted.delete(id);
+        // A drag whose source is gone gets no `dragend`
+        if (dragWinId === id) finishDrag();
       }
     }
     renderAttentionPill();
@@ -2134,6 +2148,7 @@ const boot = async () => {
         titlebar.ondragstart = ev => {
           if ((ev.target as Element).closest('button')) { ev.preventDefault(); return; }
           dragWinId = win.id;
+          document.body.classList.add('wm-dragging');
           ev.dataTransfer?.setData('text/chronolog-win', win.id);
           if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
         };
@@ -2506,6 +2521,8 @@ const boot = async () => {
         let desiredTopic = null;
         if (win.pid) {
           try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic as string], win.procTopic); } catch (error) { backgroundError(error, 'Finding process signals'); desiredTopic = null; }
+        } else if (win.appName === 'notebook') {
+          desiredTopic = `nb-${win.id}`;
         }
         const expectedTopic = desiredTopic ? resolveProcessTreeTopic(desiredTopic) : null;
         if ((entry.processGroup?.topic ?? null) !== expectedTopic) {
@@ -2556,7 +2573,8 @@ const boot = async () => {
     }
     // An item may apply now that did not before (a process's first checkpoint): show its ⋯ button
     refreshWindowMenus();
-    renderInspector(all.find(w => w.id === focused));
+    notifyMountedWaiters();
+    if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
     if (isPrivateMode() && !herePlace() && privateWorkspaceHydrated) {
       savePrivateWindows(all, localFocusedId ?? undefined);
     }
@@ -2884,13 +2902,34 @@ const boot = async () => {
     return id;
   }
 
-  async function untilMounted(id: string, timeoutMs = 15_000) {
-    for (const end = Date.now() + timeoutMs; Date.now() < end;) {
-      const controller = mounted.get(id)?.controller;
-      if (controller) return controller;
-      await new Promise(resolve => setTimeout(resolve, 50));
+  const mountWaiters = new Map<string, Set<() => void>>();
+  function notifyMountedWaiters() {
+    if (!mountWaiters.size) return;
+    for (const [id, callbacks] of mountWaiters) {
+      if (!mounted.get(id)?.controller) continue;
+      mountWaiters.delete(id);
+      for (const cb of callbacks) cb();
     }
-    throw Error('The window did not open in time.');
+  }
+  async function untilMounted(id: string, timeoutMs = 15_000) {
+    const immediate = mounted.get(id)?.controller;
+    if (immediate) return immediate;
+    return new Promise<WindowController>((resolve, reject) => {
+      let waiters = mountWaiters.get(id);
+      if (!waiters) { waiters = new Set(); mountWaiters.set(id, waiters); }
+      const onReady = () => {
+        clearTimeout(timer);
+        const controller = mounted.get(id)?.controller;
+        if (controller) resolve(controller);
+        else reject(Error('The window closed before mounting.'));
+      };
+      const timer = setTimeout(() => {
+        waiters?.delete(onReady);
+        if (waiters && !waiters.size) mountWaiters.delete(id);
+        reject(Error('The window did not open in time.'));
+      }, timeoutMs);
+      waiters.add(onReady);
+    });
   }
 
   // The fork scene's program on the drive it runs from: this browser's copy for a private terminal
@@ -3075,9 +3114,23 @@ const boot = async () => {
     announce(fork ? 'Showing your personal fork. Only you see it.' : 'Back to shared');
   }
 
+  async function confirmDialog(title: string, message: string, confirmText: string, variant = 'danger'): Promise<boolean> {
+    const p = document.createElement('p');
+    p.textContent = message;
+    const { closed } = openDialog({
+      title,
+      body: [p],
+      actions: [
+        { text: 'Cancel', value: 'cancel' },
+        { text: confirmText, variant, value: 'confirm' },
+      ],
+    });
+    return (await closed) === 'confirm';
+  }
+
   /** Fork the computer as it was at `at`, or as it is now, and show the fork. */
   async function forkPrivately({ at = null, label }: { at?: { factId: string } | null; label: string }): Promise<boolean> {
-    if (privateFork && !confirm(`You have a personal fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`)) return false;
+    if (privateFork && !(await confirmDialog('Replace personal fork?', `You have a personal fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`, 'Replace fork'))) return false;
     const id = `fork-${crypto.randomUUID().slice(0, 8)}`;
     await activity.track('Personal fork', async () => {
       await session.extensions.call('sandbox.fork', [{ fork: id, at }]);
@@ -3119,7 +3172,7 @@ const boot = async () => {
   async function discardFork({ show = true } = {}) {
     const gone = privateFork;
     if (!gone) return;
-    if (show && !confirm('Discard this personal fork? What you did in it is deleted.')) return;
+    if (show && !(await confirmDialog('Discard personal fork?', 'Discard this personal fork? What you did in it is deleted.', 'Discard fork'))) return;
     await showPlace(false);
     privateFork = null;
     for (const [id, win] of localWindows) if (win.forkId === gone.id) localWindows.delete(id);
@@ -3257,10 +3310,20 @@ const boot = async () => {
   const splitResizer = $('split-resizer');
   if (splitResizer) {
     let draggingSplit = false;
+    let pendingSplitPct: string | null = null;
+    let splitRaf = 0;
+    const flushSplitPct = () => {
+      splitRaf = 0;
+      if (pendingSplitPct !== null) {
+        desktop.style.setProperty('--split-left', pendingSplitPct);
+        pendingSplitPct = null;
+      }
+    };
     splitResizer.addEventListener('pointerdown', ev => {
       ev.preventDefault();
       draggingSplit = true;
       splitResizer.classList.add('dragging');
+      desktop.classList.add('dragging-split');
       splitResizer.setPointerCapture?.(ev.pointerId);
     });
     splitResizer.addEventListener('pointermove', ev => {
@@ -3268,12 +3331,15 @@ const boot = async () => {
       const rect = desktop.getBoundingClientRect();
       if (rect.width <= 0) return;
       const pct = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
-      desktop.style.setProperty('--split-left', `${pct.toFixed(1)}%`);
+      pendingSplitPct = `${pct.toFixed(1)}%`;
+      if (!splitRaf) splitRaf = requestAnimationFrame(flushSplitPct);
     });
     const finishSplit = () => {
       if (!draggingSplit) return;
       draggingSplit = false;
       splitResizer.classList.remove('dragging');
+      desktop.classList.remove('dragging-split');
+      if (splitRaf) { cancelAnimationFrame(splitRaf); flushSplitPct(); }
       for (const entry of mounted.values()) {
         if (!entry.el.hidden) entry.controller.fit?.();
       }
@@ -3390,6 +3456,7 @@ const boot = async () => {
       agents.length ? cmd('history', 'Review & rewind the agent\'s changes', 'Agent', openTimeTravel) : null,
       cmd('agent', agents.length ? 'Connect another agent' : 'Connect an agent', 'Agent', () => openConnectAgent()),
       cmd('palette', 'Settings', 'Settings', () => { setSettingsPanel('settings'); openPopover('settings-pop'); }),
+      cmd('app', 'Keyboard shortcuts', 'Alt+Shift+/', () => openShortcutHelp()),
       !$('session-name')?.hidden ? cmd('rooms', 'Your name · How others see you', 'Session', () => {
         openPopover('people-pop');
         queueMicrotask(() => $('session-name-line')?.querySelector('[data-action="edit"]')?.click());
@@ -3589,6 +3656,7 @@ const boot = async () => {
       else if (act === 'customize') openCustomizePanel();
       else if (act === 'rooms') openSharedVms();
       else if (act === 'palette') dock.togglePalette();
+      else if (act === 'shortcuts') openShortcutHelp();
       else if (act === 'welcome') openWelcome();
     });
     document.addEventListener('pointerdown', ev => {
@@ -3611,7 +3679,8 @@ const boot = async () => {
     if (focusesInput(true, { touch: touchScreen() })) entry.controller?.focus?.();
     if (!entry.el.contains(document.activeElement)) entry.el.focus({ preventScroll: true });
   };
-  mountDesktopA11y({
+  let openShortcutHelp = () => {};
+  const a11yHandle = mountDesktopA11y({
     list: () => allWindows().map(w => ({ id: w.id, title: displayTitle(w) })),
     focusedId: () => $('welcome').hidden ? activeWindowId(allWindows()) : null,
     focus: wmFocus,
@@ -3643,6 +3712,24 @@ const boot = async () => {
       return true;
     },
   });
+  openShortcutHelp = () => a11yHandle.showShortcuts();
+  if ($('settings-shortcuts')) $('settings-shortcuts').onclick = () => {
+    try { $('settings-pop')?.hidePopover?.(); } catch {}
+    openShortcutHelp();
+  };
+  // Clicking the primary "Open the demo desktop" hero CTA should land users directly in a ready Terminal
+  // rather than an empty desktop wallpaper when no windows are open yet.
+  if ($('hero-enter-desktop')) {
+    $('hero-enter-desktop').addEventListener('click', () => {
+      if (allWindows().length > 0) return;
+      if (workspaceReady) {
+        void openTerminal({ shared: sharedScope() }).catch(reportError);
+      } else if (!failed && $('open-local-shell')) {
+        startup.set('open-local-shell', $('open-local-shell'));
+        showOpening();
+      }
+    });
+  }
 
   for (const id of queuedControls) {
     const button = $(id);
@@ -3655,13 +3742,10 @@ const boot = async () => {
   // Nothing warms at start: a launcher warms its app on hover or focus (local-apps.ts)
 
   try {
-    const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.ts')]);
-    ({
-      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
-      slimProcessRecord, localProcessBranch, localVfsAdapter,
-      createProcessPrefetcher, createShellWarmer, createVmHubController,
-      mountStoppedNotice, mountNameHome, mountProcessScrubber,
-    } = runtime);
+    // Overlap Worker startup (`openBrowserOwner`) with loading the heavier UI session chunk (`desktop-session.ts`)
+    // so the log opens immediately without waiting for xterm.js, Notebook, and Shared GUI bundles.
+    const sessionRuntimePromise = import('./desktop-session.ts');
+    const [openedConfiguration, { openBrowserOwner }] = await Promise.all([configurationReady, import('./desktop-boot.ts')]);
     await untilLocalOpen();
     configuration = openedConfiguration;
     if (configuration.pageId) readMarks = createReadMarks(`desktop:${configuration.pageId}`);
@@ -3676,20 +3760,29 @@ const boot = async () => {
     signInUrl = configuration.serviceOrigin && configuration.pageId
       ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
     const profileId = browserProfileId(configuration.applicationId);
+    const [attachment, runtime] = await Promise.all([
+      openBrowserOwner({
+        workerUrl: new URL('./worker.mjs', import.meta.url),
+        profileId,
+        applicationId: configuration.applicationId,
+        configuration,
+        timeoutMs: 90_000,
+        onProgress: ({ elapsedMs, stage }) => showOpening(formatOpeningStage(stage, elapsedMs, Boolean(configuration?.forkHandoff))),
+        onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
+      }),
+      sessionRuntimePromise,
+    ]);
+    ({
+      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
+      slimProcessRecord, localProcessBranch, localVfsAdapter,
+      createProcessPrefetcher, createShellWarmer, createVmHubController,
+      mountStoppedNotice, mountNameHome, mountProcessScrubber,
+    } = runtime);
     const {
-      openBrowserOwner, createApplicationBackend, createOsBridge, createLiveView, desktopProcessViews,
+      createApplicationBackend, createOsBridge, createLiveView, desktopProcessViews,
       packageShelf, enablePackage, sharedGui, roomAgents, reviewedSharedFile, notebookKernels,
     // The backend over the page session.
     } = runtime as Runtime & { createApplicationBackend: (session: PageSession) => ApplicationBackend };
-    const attachment = await openBrowserOwner({
-      workerUrl: new URL('./worker.mjs', import.meta.url),
-      profileId,
-      applicationId: configuration.applicationId,
-      configuration,
-      timeoutMs: 90_000,
-      onProgress: ({ elapsedMs, stage }) => showOpening(formatOpeningStage(stage, elapsedMs, Boolean(configuration?.forkHandoff))),
-      onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
-    });
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     directLinks = attachment.rtc ?? null;
@@ -3825,7 +3918,7 @@ const boot = async () => {
       const initialOwner = myPrincipal();
       if (initialOwner) egress.setOwner(initialOwner);
       if (snapshot?.trees) egress.setTrees(snapshot.trees);
-      window.addEventListener('pagehide', () => egress?.stop?.());
+      window.addEventListener('pagehide', event => { if (!event.persisted) egress?.stop?.(); });
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
     gui = sharedGui({os,session:session as unknown as Parameters<Runtime['sharedGui']>[0]['session'],tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity:activity as unknown as Parameters<Runtime['sharedGui']>[0]['activity'],kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),

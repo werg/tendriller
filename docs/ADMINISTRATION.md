@@ -3,7 +3,7 @@
 Tendriller has a backend administration API for complimentary premium access and
 aggregate service usage. It is separate from ordinary accounts, page ownership,
 agent grants, MCP connections, and the existing abuse/broadcast administrator.
-There is no new administration UI. `scripts/admin.mjs` is the operator client;
+There is no new administration UI. `scripts/admin.ts` is the operator client;
 a future private admin tendril can use the same versioned API through a trusted
 server or native adapter.
 
@@ -61,7 +61,7 @@ Generate credentials on a trusted operator machine, in a private directory
 outside the checkout:
 
 ```sh
-node scripts/admin.mjs generate-credential \
+node scripts/admin.ts generate-credential \
   --id tester-operator \
   --scopes premium:read,premium:write,audit:read \
   --expires-in-days 30 \
@@ -124,7 +124,7 @@ this API. A grant cannot create an account, clear a suspension, or bypass the
 service's global storage and safety limits.
 
 ```sh
-node scripts/admin.mjs grant \
+node scripts/admin.ts grant \
   --server https://tendriller.dev \
   --token-file /private/tendriller-admin/operator.token \
   --id 3bb8ab9e-7737-4b84-94a9-39c19298b272 \
@@ -145,12 +145,12 @@ the original request. A new grant requires a new UUID.
 List and revoke:
 
 ```sh
-node scripts/admin.mjs grants \
+node scripts/admin.ts grants \
   --server https://tendriller.dev \
   --token-file /private/tendriller-admin/operator.token \
   --account-id ACCOUNT_ID
 
-node scripts/admin.mjs revoke \
+node scripts/admin.ts revoke \
   --server https://tendriller.dev \
   --token-file /private/tendriller-admin/operator.token \
   --id 3bb8ab9e-7737-4b84-94a9-39c19298b272 \
@@ -253,7 +253,7 @@ development has no schedule; their inventory remains absent/stale and physical
 cleanup waits until the scheduled handler runs.
 
 ```sh
-node scripts/admin.mjs analytics \
+node scripts/admin.ts analytics \
   --server https://tendriller.dev \
   --token-file /private/tendriller-admin/analytics.token \
   --from 2026-11-01 --to 2026-11-27

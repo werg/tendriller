@@ -1,12 +1,12 @@
 // Ambient modules for the kit's non-JS imports and optional packages. A script file (no
 // top-level import or export), so these declare modules rather than augment them.
-// Asset imports the kit's esbuild configuration resolves to URLs or text (scripts/build.mjs).
+// Asset imports the kit's esbuild configuration resolves to URLs or text (scripts/build.ts).
 declare module '@chronolog/peer-session/quickjs.wasm' { const url: string; export default url; }
 declare module '@chronolog/peer-session/sqlite-cas.wasm' { const url: string; export default url; }
 declare module '@chronolog/peer-session/zk-seat.wasm' { const url: string; export default url; }
 declare module '*.css' { const css: string; export default css; }
 
-// Optional pure-WASM Opus decoder a native page may install (media/native-audio.mjs).
+// Optional pure-WASM Opus decoder a native page may install (media/native-audio.ts).
 declare module 'opus-decoder' {
   export class OpusDecoder {
     constructor(options: { sampleRate?: number; channels?: number });

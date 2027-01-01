@@ -17,7 +17,7 @@ hosted page with these connections working. The
 files named below; their paths are relative to its extracted directory. This
 guide does not require a second HTTP backend, database, upload service or SSE
 channel. [The capability map](CAPABILITIES.md) identifies the existing pieces.
-The shipped `shared/media/panel.mjs` composes the controls described here; `page.mjs`
+The shipped `shared/media/panel.ts` composes the controls described here; `page.mjs`
 owns the shared session, pending operation reference and retry controls.
 
 ## 1. Choose and review the actual evidence
@@ -57,7 +57,7 @@ will receive those bytes before they choose that action. Authorizing a camera or
 enrolling an application device does not authorize a provider request.
 The shipped panel explicitly names **OpenAI**, matching the bundled default
 provider. Before using a custom provider, update the paragraph and sharing
-checkbox in `index.html` and the analysis-consent error in `shared/media/panel.mjs` to
+checkbox in `index.html` and the analysis-consent error in `shared/media/panel.ts` to
 identify that actual recipient, then rebuild and publish those changes.
 
 There are two separate approvals in this example:
@@ -81,14 +81,14 @@ In the extracted starter workspace, supply the credential through the native
 environment or secret manager, select an image-capable model explicitly, and run:
 
 ```sh
-node shared/media/inference-peer.mjs \
+node shared/media/inference-peer.ts \
   --page notes \
   --model YOUR_EXPLICIT_IMAGE_CAPABLE_MODEL \
   --allow-device BROWSER_PUBLIC_KEY \
   --max-requests 1
 ```
 
-The bundled `shared/media/provider-openai.mjs` reads `OPENAI_API_KEY` only in this native
+The bundled `shared/media/provider-openai.ts` reads `OPENAI_API_KEY` only in this native
 process. For a manual Bash session, this reads it without placing the value in
 the command history or echoing it:
 
@@ -163,7 +163,7 @@ for another attempt. A deliberate new Analyze action is a new request.
 
 ### The actual browser adapter
 
-`shared/media/inference-client.mjs` is ordinary starter source, not a new SDK export.
+`shared/media/inference-client.ts` is ordinary starter source, not a new SDK export.
 Inside the connected page, compose it with the existing session:
 
 ```js
@@ -211,7 +211,7 @@ must be edited before saving, rather than silently truncated. **Discard candidat
 / cancel analysis** is available before a prepared submission becomes pending.
 After the operation resolves, **Start another observation** opens a fresh review.
 
-`shared/helpers/reviewed-input.mjs` exports `createReviewedInput`. It separates local
+`shared/helpers/reviewed-input.ts` exports `createReviewedInput`. It separates local
 capture, optional analysis, explicit editing and durable commit:
 
 ```js
@@ -234,7 +234,7 @@ await prepareEvidence({ candidate: review.snapshot.candidate, reviewed,
 await review.commit({ operationId, signal });
 ```
 
-These are the integration points used by `shared/media/panel.mjs`: `blob` is the chosen
+These are the integration points used by `shared/media/panel.ts`: `blob` is the chosen
 file/frame, `context` is the earlier coherent query context, and the rendering
 callback owns the visible review controls. The parent page passes its real
 `prepareEvidence` and `submitEvidence` functions as `prepareCommit` and `commit`;
@@ -288,7 +288,7 @@ the command from the current form.
 
 ## Camera, sensor tracking and voice are distinct pieces
 
-`shared/media/camera.mjs` acquires the camera with native `getUserMedia`, owns its preview
+`shared/media/camera.ts` acquires the camera with native `getUserMedia`, owns its preview
 element, extracts a frame with canvas, and releases its resources. The runtime's
 `tendril.sensors.status/on/stopAll` observes tracked active/pending use and supplies
 the page-wide Stop all boundary. It does not acquire or select a photo.
@@ -310,7 +310,7 @@ supports no automatic capture loop. Dispose the controller on teardown.
 
 For simple on-device dictation into a `<textarea>`/`<input>` or transcribing an uploaded audio file/buffer without building a custom controller, call `const { bindDictation, transcribeAudio } = await window.tendril.loadVoice()`. All voice helpers in a tab share one verified Cactus Whistle WASM worker pool and capture 16 kHz mono PCM directly via `AudioWorklet` (with `MediaRecorder` fallback).
 
-For custom reviewed-draft flows with explicit preparation phases, `shared/media/voice.mjs` wraps the existing optional `createVoice` lifecycle. By default it uses `tendril.loadVoice()` (falling back to `import(tendril.assetUrl('voice.mjs'))`), preserving the selected runtime. A bundled app can supply `loadVoice: () => import('@tendriller/runtime/voice')`. `@tendriller/core/voice` supplies types, not this runtime constructor.
+For custom reviewed-draft flows with explicit preparation phases, `shared/media/voice.ts` wraps the existing optional `createVoice` lifecycle. By default it uses `tendril.loadVoice()` (falling back to `import(tendril.assetUrl('voice.mjs'))`), preserving the selected runtime. A bundled app can supply `loadVoice: () => import('@tendriller/runtime/voice')`. `@tendriller/core/voice` supplies types, not this runtime constructor.
 
 ```js
 import { createVoiceController } from '@tendriller/kit/media/voice';
@@ -389,7 +389,7 @@ infer({ bytes, mediaType, prompt, context, source, signal })
 
 The module is intentionally trusted native code selected by the operator. Keep
 credentials in its native closure, respect cancellation, and return suggestions
-only. `shared/media/inference-service.mjs` composes that callback as
+only. `shared/media/inference-service.ts` composes that callback as
 `servePeerInference({session, allowedDevices, maxRequests, infer, signal})`; the
 returned object exposes `done`, `snapshot()` and `close()`. It reads content and
 signals from the already opened session. It never starts an HTTP data service.
@@ -439,8 +439,8 @@ cancel during processing, replace a candidate, disconnect the native peer and
 cancel a command wait. Retain the original evidence and operation identity at the
 appropriate checkpoint.
 
-`scripts/test/media-controllers.test.mjs` exercises the actual core sensor/voice
-logic with browser-device mocks. `scripts/test/media-inference.test.mjs` checks
+`scripts/test/media-controllers.test.ts` exercises the actual core sensor/voice
+logic with browser-device mocks. `scripts/test/media-inference.test.ts` checks
 the peer API contract, authenticated-envelope policy, source validation,
 cancellation, deduplication, request budget and a stubbed provider HTTP response.
 These unit tests do not establish a live provider result, physical camera quality,

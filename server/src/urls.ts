@@ -1,10 +1,18 @@
 // URL shapes (PROTOCOL section 2).
 import type { Env } from "./env";
+import { HttpError } from "./http";
 import { PAGE_KEY_RE, TENDRIL_ID_RE } from "./ids";
 import { isLoopbackOrigin } from "./accounts/local-auth";
 
 export function publicBase(env: Env): string {
   return env.PUBLIC_BASE.replace(/\/+$/, "");
+}
+
+/** Refuse a change that a page of this service itself did not ask for. */
+export function requireServiceOrigin(req: Request, env: Env): void {
+  if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) {
+    throw new HttpError(403, "bad_origin", "Request must originate from this service.");
+  }
 }
 
 /** Origins that legitimately reach this service's log RPC endpoints: PUBLIC_BASE, valid page subdomains, plus any verified custom-domain origin. */

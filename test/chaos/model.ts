@@ -81,7 +81,6 @@ export interface ModelDeparture {
 export interface ModelOpenState {
   visitors: Array<Record<string, unknown>>;
   notes: Record<string, Array<Record<string, unknown>>>;
-  closes: Array<Record<string, unknown>>;
 }
 
 /** What later actions add to the model: forks and their notes (forks-actions), the MCP client (hosted-actions). */
@@ -158,8 +157,8 @@ export function createModel({
     published: Object.fromEntries(pages.map(slug => [slug, 1])), // planned version per page
     confirmedPublication: Object.fromEntries(pages.map(slug => [slug, 1])), // versions the publisher confirmed
     notes: Object.fromEntries(pages.map(slug => [slug, []])),
-    // Open-write page state (open-actions.ts): anonymous visitors, its notes and history closes.
-    ...(open.length ? { open: { visitors: [], notes: Object.fromEntries(open.map(slug => [slug, []])), closes: [] } } : {}),
+    // Open-write page state (open-actions.ts): anonymous visitors and its notes.
+    ...(open.length ? { open: { visitors: [], notes: Object.fromEntries(open.map(slug => [slug, []])) } } : {}),
     step: 0,
   };
   return model;

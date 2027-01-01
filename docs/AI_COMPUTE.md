@@ -78,6 +78,9 @@ if (cap.available) {
 - **Off by default** on every page; **always refused (`403 paranoid_mode`) on Paranoid pages**.
 - **Caller policy per tendril:** `owner_only` (default), `members` (owner + admitted members), or `visitors` (public pages).
 - **Atomic daily circuit breaker (`dailyUnitCap`):** defaults to `50` units/day per page so a runaway UI loop or shared visitor cannot exhaust your monthly allowance.
+- **What is charged:** a call is refused before it starts where the page's or the month's units don't cover its largest answer. Once a model ran, its units are charged, also where the caller left or the answer was not usable.
+- **Choosing a provider per call:** `provider` and `model` in a request are taken only where the page's `allowModelOverride` is on.
+- **Changing the settings:** `page.ai.configure` changes the fields it names and keeps the others.
 - **Reviewed input pattern:** Follow [AI_INPUT.md](AI_INPUT.md) — treat model outputs as editable suggestions and let the user or an explicit command commit reviewed state into Chronolog.
 
 ---
@@ -85,6 +88,14 @@ if (cap.available) {
 ## 2. Durable Cross-Tendril Cloud Agents (`pi-durable`)
 
 Each Cloud Agent is owned by your account, has its own **ML-DSA-65 + ML-KEM-768** Chronolog identity, runs in its own SQLite-backed `CloudAgent` Durable Object (`@earendil-works/pi-durable`), and can be attached to **one or more tendrils** with per-tendril capabilities (`read`, `write`, `os`, `source`, `desktop`, `publish`, `createPages`) and trigger policies (`members`, `owner_only`, `public_demo`).
+
+### Who asks decides what it may do
+The agent acts with your rights only when you ask it, from your account or from a page.
+
+- **You** reach every tendril it is attached to, `createPages` and your connections.
+- **A member or visitor** reaches the page they ask from, and no other. The agent writes or publishes for them only where its attachment and their own role on the page both allow it, and it creates no pages.
+- Their conversations are kept apart from yours. Read them with `GET /api/account/cloud-agents/:id/history?visitors=1`.
+- A turn whose asker leaves, or that runs out of time, is stopped and charged for what it used.
 
 ### Endpoints
 - **Account REST API:**

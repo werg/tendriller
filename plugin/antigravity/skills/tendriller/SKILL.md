@@ -34,14 +34,14 @@ Use this skill when the user wants to launch a live Tendriller app or Verified P
 ## 2. Wake this Antigravity conversation from live pages
 
 - **Built-in reactive wait (works everywhere, zero extra scripts):** run `tendril listen <slug>`, `tendril hub wait --handle <name>`, or `tendril session wait` as a non-daemon background task (`IsDaemon: false`) and re-arm after each handled wake or timeout.
-- **Multi-page Antigravity bridge (when your workspace includes `consumers/antigravity-bridge.mjs`):**
+- **Multi-page Antigravity bridge (when your workspace includes `consumers/antigravity-bridge.ts`):**
 
 ```sh
 # Preflight sandbox, agentapi, ConversationService, and workspace binding:
-node consumers/antigravity-bridge.mjs --doctor --workspace /abs/workspace
+node consumers/antigravity-bridge.ts --doctor --workspace /abs/workspace
 
 # Continuous same-conversation bridge (verified on agy CLI & Antigravity App):
-node consumers/antigravity-bridge.mjs \
+node consumers/antigravity-bridge.ts \
   --workspace /abs/workspace \
   --conversation-cwd /abs/antigravity-project-root \
   --pages <slug1,slug2> \

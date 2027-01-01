@@ -230,19 +230,11 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
     if (handed && handed.session) {
       const def = options.definition ?? priv.definition ?? null;
       if (def) {
-        const bound = bindApplicationSession(handed.session, def) as unknown as BrowserPageSession<D>;
-        return Object.freeze({
-          ...handed,
-          session: bound,
-          resume: async () => {
-            await handed.resume();
-            return bound;
-          },
-        });
+        return withSession(handed, bindApplicationSession(handed.session, def) as unknown as BrowserPageSession<D>);
       }
       // Encrypted private builds may defer importing `domain.mjs` until after first paint so
-      // `priv.definition` is registered asynchronously. Provide a single-flight lazy `command()`
-      // shim that resolves `priv.definition` / `priv.loadDefinition()` on first call (retrying if load fails).
+      // `priv.definition` is registered asynchronously: `command()` loads it on first use, once
+      // (`priv.loadDefinition()`), and again if that failed.
       let lazyBound: BrowserPageSession<D> | null = null;
       let lazyBoundPromise: Promise<BrowserPageSession<D>> | null = null;
       const resolveBound = async (): Promise<BrowserPageSession<D>> => {
@@ -266,14 +258,7 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
             (await resolveBound()).command(name as never, input as never, opts),
         },
       }) as BrowserPageSession<D>;
-      return Object.freeze({
-        ...handed,
-        session: wrapped,
-        resume: async () => {
-          await handed.resume();
-          return lazyBound ?? wrapped;
-        },
-      });
+      return withSession(handed, wrapped);
     }
   }
   const handoff = openForkHandoffReceiver(options.configuration);
@@ -291,8 +276,9 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
   } : options;
   try {
     for (let attempt = 1; ; attempt++) {
+      let opened: BrowserOwnerAttachment | undefined;
       try {
-        const opened = await openOwnerOnce(configured);
+        opened = await openOwnerOnce(configured);
         offerHomeConnection(opened.session, options.configuration);
         noticeWhenGone(opened.session);
         noticeRefusedWrites(opened.session);
@@ -302,16 +288,10 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
         // The page's own definition, else the one its Worker serves (`app.definition`)
         const def = options.definition ?? priv?.definition ?? (await opened.session.extensions?.call?.('app.definition').catch(() => null)) ?? null;
         if (!def) return opened as unknown as BrowserOwnerAttachment<D>;
-        const bound = bindApplicationSession(opened.session, def) as unknown as BrowserPageSession<D>;
-        return Object.freeze({
-          ...opened,
-          session: bound,
-          resume: async () => {
-            await opened.resume();
-            return bound;
-          },
-        });
+        return withSession(opened, bindApplicationSession(opened.session, def) as unknown as BrowserPageSession<D>);
       } catch (error) {
+        // Opened, then failed on the way to its caller: nobody else holds this Worker, and a retry starts its own
+        await opened?.detach().catch(() => {});
         const gone = goneInAnswer(errorText(error as OpenError));
         if (gone) reportPageGone(gone);
         const limit = classifyLimitError(error);
@@ -323,6 +303,18 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
       }
     }
   } finally { handoff?.close(); }
+}
+
+/** The same attachment, with the session its page reads. */
+function withSession<D extends ApplicationDefinition>(attachment: BrowserOwnerAttachment, session: BrowserPageSession<D>): BrowserOwnerAttachment<D> {
+  return Object.freeze({
+    ...attachment,
+    session,
+    resume: async () => {
+      await attachment.resume();
+      return session;
+    },
+  });
 }
 
 /** Say so in this tab, once, when the host answers that the page or its log was deleted. */
@@ -484,6 +476,8 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
   // Idempotent: a page's own teardown and the removal wipe may both detach.
   const detach = (): Promise<void> => {
     detached = true;
+    try { unregister(); } catch {}
+    try { doc?.removeEventListener?.('visibilitychange', onVisible); } catch {}
     // An endpoint the Worker side already closed (its owner ended or retired first) is detached:
     // its close steps reject with ENDPOINT_CLOSED, which is the state detach wants, not a failure.
     return closing ??= Promise.resolve().then(() => attachment.close()).catch(error => {
@@ -523,11 +517,7 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
       try { attachment.wake(); } catch {}
       return session;
     },
-    async detach() {
-      try { unregister(); } catch {}
-      try { doc?.removeEventListener?.('visibilitychange', onVisible); } catch {}
-      await detach();
-    },
+    detach,
     wipe,
   });
 }

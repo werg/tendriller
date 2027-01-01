@@ -6,7 +6,7 @@
 import { parseJson } from "../../../contract/json.ts";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readBody, toErrorResponse } from "../http";
-import { publicBase } from "../urls";
+import { requireServiceOrigin } from "../urls";
 import { serviceSession } from "./auth";
 import { requireWritesOpen } from "../service-state";
 import { viewerPreferences } from "../paranoid";
@@ -31,10 +31,6 @@ export async function setAutoDeleteArchived(env: Env, accountId: string, enabled
 export async function setDefaultParanoid(env: Env, accountId: string, enabled: boolean): Promise<void> {
   await env.ACCOUNTS.prepare("UPDATE accounts SET default_paranoid = ? WHERE id = ?").bind(enabled ? 1 : 0, accountId).run();
   viewerPreferences.delete(accountId);
-}
-
-function sameOrigin(req: Request, env: Env): void {
-  if (req.headers.get("Origin") !== new URL(publicBase(env)).origin) throw new HttpError(403, "bad_origin", "Invalid dashboard origin");
 }
 
 async function jsonBody(req: Request): Promise<Record<string, unknown>> {
@@ -64,7 +60,7 @@ export async function routeAccountPagesApi(req: Request, env: Env, url: URL): Pr
       return json({ ...listing, shared, usage }, 200, headers);
     }
     if (path === "/api/account/pages/bulk" && req.method === "POST") {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const body = await jsonBody(req);
       const action = typeof body.action === "string" ? body.action : "";
@@ -73,7 +69,7 @@ export async function routeAccountPagesApi(req: Request, env: Env, url: URL): Pr
       return json({ action, results, usage: await lifecycleUsage(env, session.accountId) }, 200, headers);
     }
     if (path === "/api/account/settings" && (req.method === "PATCH" || req.method === "POST")) {
-      sameOrigin(req, env);
+      requireServiceOrigin(req, env);
       await requireWritesOpen(env);
       const body = await jsonBody(req);
       const autoDelete = body.autoDeleteArchived, paranoid = body.defaultParanoid;
@@ -100,7 +96,7 @@ export async function routeAccountPagesApi(req: Request, env: Env, url: URL): Pr
 export async function dashboardPagesForm(req: Request, env: Env, url: URL, accountId: string): Promise<Response | null> {
   if (req.method !== "POST" || (url.pathname !== "/dashboard/pages/bulk" && url.pathname !== "/dashboard/settings")) return null;
   try {
-    sameOrigin(req, env);
+    requireServiceOrigin(req, env);
     await requireWritesOpen(env);
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 32 * 1024)));
     const back = new URLSearchParams();

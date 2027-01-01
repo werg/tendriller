@@ -6,16 +6,16 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 
 | Requirement | Start with |
 | --- | --- |
-| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs and [SQL branches](#review-a-sql-change) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
+| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs and [SQL branches](#review-a-sql-change) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.ts`) + `shared/helpers/proposals.ts`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
 | Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"] } }`, members by person and role); it holds the topic `journal` and all below it ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)) |
 | Fine-grained row/project encryption inside a shared private log | Not on the page log yet (private groups: `chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`, `chronolog/rls` `groupBoxPolicy`, `sealRecipientsPolicy`). Declare a key group per audience instead (the row above) |
-| Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` |
+| Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.ts` |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |
 | Double-entry accounting, expiring holds & offline agent spending quotas (Escrow CRDTs) | Built-in `chronolog/accounts` (`doubleEntryAccounts`) |
-| State machines, separation of duties, M-of-N approvals & AI Data PR queues | Built-in `chronolog/workflow` (`stateMachine`) + `shared/helpers/proposals.mjs` |
+| State machines, separation of duties, M-of-N approvals & AI Data PR queues | Built-in `chronolog/workflow` (`stateMachine`) + `shared/helpers/proposals.ts` |
 | Content-addressed virtual filesystem with non-destructive conflict forks | Built-in `chronolog/vfs` (per-path `conflict-fork`, `strict-cas`, `append-only` or `lww` concurrency) over demand-paged CAS blobs; `createVfsBridge` (`@tendriller/kit`) to admit workspace writers |
 | Independent copies of a page, with its current data or clean | `@tendriller/core/log-forks`, `@tendriller/kit/helpers/forks-view`, and [Copy a page](PAGE_FORKS.md) |
-| Collections that grow (notes, messages, items, rows) with custom reducer logic | ES Module reducer over `chronolog:sqlite` (`withDb` from `chronolog/sqlite-helpers`), topic state only `{ dbRoot }` (`templates/notes/domain.mjs`) |
+| Collections that grow (notes, messages, items, rows) with custom reducer logic | ES Module reducer over `chronolog:sqlite` (`withDb` from `chronolog/sqlite-helpers`), topic state only `{ dbRoot }` (`templates/notes/domain.ts`) |
 | Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or a join across pages | Bind multiple topics to `{ module: 'chronolog/sql' }`; to use another page's data, bring it in as a view or relation import at a settled position |
 | Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
@@ -41,7 +41,7 @@ The standard `chronolog/sql` component below also exposes a low-level SQL interf
 
 ## Access governance
 
-Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.mjs`): a gated change becomes a proposal until enough approvers endorse it.
+Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.ts`): a gated change becomes a proposal until enough approvers endorse it.
 
 The controller-endorsement program (`createLogGenesis({authority})`, `session.authority.endorse`, `authorityPolicyOf`) is not on the page log, and neither is the Home controller panel built on it. Messages between domains and logs go by a program's `outbox` ([between domains and logs](INFORMATION_SHARING.md#between-domains-and-logs)).
 
@@ -193,7 +193,7 @@ Every SQLite invocation inside a page log's fold is 100% deterministic across br
 
 ### Built-in FTS5 + `sqlite-vec` hybrid search (`chronolog-db`)
 
-`sqlite-cas.wasm` ships with both **FTS5** (`CREATE VIRTUAL TABLE ... USING fts5(...)`) and **`sqlite-vec`** (`CREATE VIRTUAL TABLE ... USING vec0(embedding float[D])`) deterministically over 4 KiB Merkle-paged CAS. Use `docs/tutorial/shared/helpers/hybrid-memory.mjs` (or `--template knowledge`) for turnkey local-first encrypted AI memory with deterministic offline feature-hashing embeddings (`embedTextLocal`), pluggable agent-supplied embeddings (`upsertEmbedding`), and Reciprocal Rank Fusion (RRF) combining lexical BM25 + vector nearest neighbors.
+`sqlite-cas.wasm` ships with both **FTS5** (`CREATE VIRTUAL TABLE ... USING fts5(...)`) and **`sqlite-vec`** (`CREATE VIRTUAL TABLE ... USING vec0(embedding float[D])`) deterministically over 4 KiB Merkle-paged CAS. Use `docs/tutorial/shared/helpers/hybrid-memory.ts` (or `--template knowledge`) for turnkey local-first encrypted AI memory with deterministic offline feature-hashing embeddings (`embedTextLocal`), pluggable agent-supplied embeddings (`upsertEmbedding`), and Reciprocal Rank Fusion (RRF) combining lexical BM25 + vector nearest neighbors.
 
 ## Model 2: Declarative ES Module reducers (`defineReducer`, `ctx.can`, `ctx.reject`)
 

@@ -37,6 +37,10 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['tendril a &&\n  tendril b ||\n\n tendril c', ['tendril[a]', 'ok: tendril[b]', 'failed: tendril[c]']],
     ['(( x = 1 << 2 )) && tendril a', ['sh<(( x = 1 << 2 )) >', 'ok: tendril[a]']],
     ['tendril a \\\n  --flag', ['tendril[a, --flag]']],
+    ['X="a b" Y=\'c d\' tendril a', ['tendril[a]']],
+    ['tendril a x"y"{1,2} {}', ['tendril[a, ?x"y"{1,2}, {}]']],
+    ['tendril a && [[ -f x && -f y ]] && echo k', ['tendril[a]', 'ok: sh<[[ -f x && -f y ]] >', 'ok: sh<echo k>']],
+    ['[[ $x =~ ^(a|b)$ ]] && tendril a', ['sh<[[ $x =~ ^(a|b)$ ]] >', 'ok: tendril[a]']],
   ];
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });
@@ -95,6 +99,12 @@ test('what the shell chains into a tendril command is a step of its own, with it
     ['cat <<E && tendril a\nbody\nE', ['sh<cat <<E \nbody\nE>', 'ok: tendril[a]']],
   ];
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
+});
+
+test('a tendril in quoted text is no command, and an assignment that runs something stays with the shell', () => {
+  for (const line of ['X="the tendril page"; echo $X', 'X="a tendril b" Y="c" echo hi', 'X=$(date) tendril a', 'X="$(tendril a)" ls', 'tendril a; [[ x']) {
+    assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
+  }
 });
 
 test('exotic redirects and syntax errors fall back to the OS shell instead of refusing', () => {

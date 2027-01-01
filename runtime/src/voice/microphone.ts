@@ -3,7 +3,8 @@
 // including a getUserMedia request which may still resolve after cancellation.
 export const MICROPHONE_LOCK = "tendriller-microphone";
 export const MAX_WAKE_SESSION_MS = 5 * 60_000;
-const MAX_CAPTURE_SESSION_MS = 60_000;
+// Above capture's own two-minute limit, which ends with a transcript instead of losing the recording.
+const MAX_CAPTURE_SESSION_MS = 130_000;
 const POLICY_QUERY_MS = 1_000;
 
 export interface MicrophoneSession {

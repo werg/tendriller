@@ -248,7 +248,7 @@ let dialogMode: DialogMode = 'spawn';
 let dialogSubmitting = false;
 let dialogActionId = '';
 let refreshLaunchChoices: (() => void) | null = null;
-let activeFacetUnmount: (() => unknown) | null = null;
+let facetUnmounts: (() => unknown)[] = [];
 let mountedTool: MountedTool | null = null;
 let toolMountSeq = 0;
 let toolSplitChatOpen = false;
@@ -436,14 +436,14 @@ async function refreshFeed() {
       const res = await session.query('agentFeed', null) as { value?: AgentFeed } | null;
       if (res?.value) {
         const next = res.value;
-        const sig = `${next.messages?.length ?? 0}:${next.messages?.at(-1)?.eventId ?? ''}:${next.activity?.length ?? 0}:${next.activity?.at(-1)?.eventId ?? ''}:${Object.keys(next.receipts ?? {}).length}:${admittedMembers.size}`;
+        const sig = `${next.messages?.length ?? 0}:${next.messages?.at(-1)?.eventId ?? ''}:${next.activity?.length ?? 0}:${next.activity?.at(-1)?.eventId ?? ''}:${Object.values(next.receipts ?? {}).flat().map(receipt => receipt.state[0]).join('')}:${admittedMembers.size}`;
         // Asks waiting for people show on the Overview; an ask or a decision re-renders it
         const askSig = (next.asks ?? []).map(ask => `${ask.operationId}:${ask.decision ? 1 : 0}`).join(',');
         feed = next;
         if (sig !== lastFeedSig || askSig !== lastAskSig) {
           const asksChanged = askSig !== lastAskSig;
           lastFeedSig = sig; lastAskSig = askSig;
-          const sec = router.current.segments[0];
+          const sec = currentSection();
           if (sec === 'chat' || (sec === 'tools' && toolSplitChatOpen) || (asksChanged && sec === 'overview')) renderCurrentRoute();
           updateNavBadges();
         }
@@ -823,7 +823,7 @@ $('#attention-pill')?.addEventListener('click', () => { void openCommandPalette(
 
 const onVisibilityChange = () => {
   if (document.visibilityState !== 'visible') return;
-  const sec = router.current.segments[0] || 'overview';
+  const sec = currentSection();
   if (sec === 'chat') {
     if (markRoomRead(router.current.segments[1] || 'main')) {
       updateNavBadges();
@@ -940,10 +940,7 @@ const mdOptions = () => ({
   onNavigate: (resolved: NonNullable<ReturnType<typeof router.resolveLink>>) => {
     if (resolved.kind === 'spa') router.navigate(resolved.path, { query: resolved.query });
   },
-  onMentionClick: (h: string) => {
-    selectedTargetHandle = h;
-    router.navigate('/chat/main');
-  },
+  onMentionClick: (h: string) => startConversationWith({ handle: h }),
 });
 
 function renderDecisionsCard(container: HTMLElement) {
@@ -1010,15 +1007,16 @@ function renderDecisionsCard(container: HTMLElement) {
         if (!existingChosen) decisionMultiSelected.set(item.id, chosen);
         const confirmBtn = el('button', 'btn btn-primary btn-sm', `${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`);
         confirmBtn.type = 'button';
-        confirmBtn.disabled = deciding.has(item.id) || chosen.size === 0;
+        /** The choices `ids` in the order they were offered, then what was typed beside them. */
+        const answerOf = (ids: ReadonlySet<string>) =>
+          [...choices.filter(entry => ids.has(entry.id)).map(entry => entry.id), input.value.trim()].filter(Boolean).join(', ').slice(0, 2000);
         const syncMulti = () => {
           confirmBtn.textContent = `${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`;
-          confirmBtn.disabled = deciding.has(item.id) || chosen.size === 0;
+          confirmBtn.disabled = deciding.has(item.id) || !answerOf(chosen);
         };
-        confirmBtn.addEventListener('click', () => {
-          const ordered = choices.filter(entry => chosen.has(entry.id)).map(entry => entry.id);
-          if (ordered.length > 0) void decide(ordered.join(', ').slice(0, 2000));
-        });
+        syncMulti();
+        input.addEventListener('input', syncMulti);
+        confirmBtn.addEventListener('click', () => { const answer = answerOf(chosen); if (answer) void decide(answer); });
         if (choices.length > 0) {
           const picks = el('div', 'agent-meta');
           for (const entry of choices.slice(0, 6)) {
@@ -1052,7 +1050,7 @@ function renderDecisionsCard(container: HTMLElement) {
             multiple: true,
             items: choices.map(entry => ({ ...entry, selected: chosen.has(entry.id) })),
           })).then(picked => {
-            if (picked && picked.length > 0) void decide(picked.join(', ').slice(0, 2000));
+            if (picked && picked.length > 0) void decide(answerOf(new Set(picked)));
           }).catch(() => {});
         });
         actions.append(openPicker, confirmBtn);
@@ -1293,8 +1291,9 @@ function renderWidgetBody(widget: Widget, bodyEl: HTMLElement) {
     bodyEl.append(host);
     if (window.tendril?.publication?.mountFacets) {
       void window.tendril.publication.mountFacets(host, { manifest: 'facets.json' }).then(api => {
-        activeFacetUnmount = () => api.dispose?.();
-      }).catch(() => { host.textContent = 'Custom live facet module ready.'; });
+        if (shutDown || !host.isConnected) api.dispose?.();
+        else facetUnmounts.push(() => api.dispose?.());
+      }).catch(() => { host.replaceChildren(el('p', 'empty', 'This live widget could not be loaded.')); });
     } else {
       host.append(el('p', 'empty', spec.summary || 'Hot-swappable facet slot (facets/stage.mjs).'));
     }
@@ -1702,7 +1701,7 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
         const btn = el('button', 'chan-btn');
         btn.type = 'button';
         btn.append(el('span', '', `@${s.handle}`), el('span', 'chip', s.harness.split('-')[0]));
-        btn.addEventListener('click', () => { selectedTargetHandle = s.handle; renderChat(root, activeRoom); });
+        btn.addEventListener('click', () => { selectedTargetHandle = s.handle; renderChat(root, activeRoom, { embedded }); });
         rail.append(btn);
       }
     }
@@ -1723,7 +1722,7 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
       const p = el('button', 'target-pill', t.label);
       p.type = 'button';
       p.setAttribute('aria-pressed', String(selectedTargetHandle === t.id));
-      p.addEventListener('click', () => { selectedTargetHandle = t.id; renderChat(root, activeRoom); });
+      p.addEventListener('click', () => { selectedTargetHandle = t.id; renderChat(root, activeRoom, { embedded }); });
       targetBar.append(p);
     }
     textarea.placeholder = selectedTargetHandle && selectedTargetHandle !== '*'
@@ -1778,14 +1777,15 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
         if (typeof m.data === 'string' && m.data.startsWith('{')) {
           try {
             const parsedData = JSON.parse(m.data);
-            if (parsedData?.kind === 'tool.submit' && typeof parsedData.tool === 'string') {
+            if (parsedData?.kind === 'tool.submit' && typeof parsedData.toolId === 'string') {
               const card = el('div', 'msg-tool-card');
-              const label = parsedData.summary || `${parsedData.editCount ?? 'New'} update${parsedData.editCount === 1 ? '' : 's'} in ${parsedData.tool}`;
-              card.append(el('span', '', label));
+              card.append(el('span', '', String(parsedData.summary || parsedData.title || `New update in ${parsedData.toolId}`)));
               const openLink = el('a', '', 'Open tool →');
-              const dest = `/tools/${encodeURIComponent(parsedData.tool)}`;
-              const q = parsedData.batchId ? { batch: String(parsedData.batchId) } : {};
-              openLink.href = router.href(dest, { query: q });
+              // The sender's own link when it leads to a place in this hub
+              const linked = typeof parsedData.deepLink === 'string' ? router.resolveLink(parsedData.deepLink) : null;
+              openLink.href = linked?.kind === 'spa'
+                ? linked.href
+                : router.href(`/tools/${encodeURIComponent(parsedData.toolId)}`, { query: parsedData.batchId ? { batch: String(parsedData.batchId) } : {} });
               card.append(openLink);
               bubble.append(card);
             }
@@ -2019,7 +2019,12 @@ function renderGoals(root: HTMLElement) {
         for (const m of g.milestones) {
           const li = el('li', 'milestone-row'); li.dataset.done = String(m.done);
           const box = el('input'); box.type = 'checkbox'; box.checked = m.done;
-          box.addEventListener('change', () => void command('upsertMilestone', { id: m.id, goalId: g.id, title: m.title, done: box.checked }));
+          box.setAttribute('aria-label', `${m.title} done`);
+          box.addEventListener('change', async () => {
+            const done = box.checked;
+            try { await submitHostCommand('upsertMilestone', { id: m.id, goalId: g.id, done }); }
+            catch (error) { box.checked = !done; showActionStatus(errorText(error)); }
+          });
           li.append(box, el('span', 'm-title', m.title));
           if (m.ownerHandle) li.append(el('span', 'chip', `@${m.ownerHandle}`));
           ul.append(li);
@@ -2195,8 +2200,26 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
   }
 
   if (!hub) return;
-  const active = tools.find(t => t.id === toolIdParam) ?? tools[0];
-  if (!active) return;
+  const active = toolIdParam
+    ? tools.find(t => t.id === toolIdParam) ?? (toolIdParam === 'live-preview' ? tools.find(t => t.kind === 'preview') : undefined)
+    : tools[0];
+  if (!active) {
+    unmountActiveTool();
+    $('#view-title').textContent = 'Repo Tools';
+    $('#view-sub').textContent = 'Interactive repo-specific editors, live tunnels & inspectors';
+    const card = el('section', 'card');
+    const others = el('div', 'tool-tabs');
+    for (const t of tools) {
+      const a = el('a', 'tool-tab', `${t.icon ? `${t.icon} ` : ''}${t.title}`);
+      a.href = router.href(`/tools/${encodeURIComponent(t.id)}`);
+      others.append(a);
+    }
+    card.append(el('p', 'empty', toolIdParam === 'live-preview'
+      ? 'No live preview is running right now. It opens here when its tunnel starts.'
+      : 'This tool is unavailable. Select another one.'), others);
+    root.replaceChildren(card);
+    return;
+  }
   const isBuiltinTunnel = active.id === 'live-preview' || (active.kind === 'preview' && !active.viewRef && !active.facetModule);
   const pinnedSession = hub.activeSessions.find(s => s.id === active.sessionId)
     ?? (liveTunnels[0]?.handle ? hub.activeSessions.find(s => s.handle === liveTunnels[0]?.handle) : null)
@@ -2337,7 +2360,10 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
               deepLink: `#/tools/${active.id}?path=${encodeURIComponent(path)}`,
             }),
           };
-          void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` });
+          void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` })
+            .then(op => op.materialized({ signal: AbortSignal.timeout(10_000) }))
+            .then(result => { if (result.outcome === 'rejected') throw Error(rejectionFeedback(result, { writer_required: 'You need write access to send messages.', fallback: `The report was not sent (${result.rejectionCode ?? 'unknown reason'}).` })); })
+            .catch(error => showActionStatus(errorText(error) || 'The report was not sent.'));
           if (!toolSplitChatOpen) {
             toolSplitChatOpen = true;
             renderCurrentRoute();
@@ -2571,11 +2597,20 @@ async function runSearch(q: string) {
   }
 }
 
+function unmountFacets() {
+  for (const unmount of facetUnmounts.splice(0)) try { unmount(); } catch {}
+}
+
+/** The section the address names; `#/preview` is a tool. */
+function currentSection(): string {
+  const named = router.current.segments[0] || 'overview';
+  return named === 'preview' ? 'tools' : named;
+}
+
 function renderCurrentRoute() {
-  if (activeFacetUnmount) { try { activeFacetUnmount(); } catch {} activeFacetUnmount = null; }
+  unmountFacets();
   const segs = router.current.segments;
-  const rawSection = segs[0] || 'overview';
-  const section = rawSection === 'preview' ? 'tools' : rawSection;
+  const section = currentSection();
   for (const link of document.querySelectorAll('[data-route]')) {
     link.setAttribute('aria-current', link.dataset.route === section ? 'page' : 'false');
     if (link.tagName === 'A' && link.dataset.route) {
@@ -2594,7 +2629,7 @@ function renderCurrentRoute() {
   else if (section === 'plans') renderPlans(root, segs[1]);
   else if (section === 'goals') renderGoals(root);
   else if (section === 'machines') renderMachines(root);
-  else if (section === 'tools') renderTools(root, rawSection === 'preview' ? (segs[1] || 'live-preview') : segs[1], router.current.query);
+  else if (section === 'tools') renderTools(root, segs[0] === 'preview' ? (segs[1] || 'live-preview') : segs[1], router.current.query);
   else if (section === 'widgets') renderWidgets(root, segs[1]);
   else if (section === 'history') renderHistory(root, router.current.query);
   else renderOverview(root);
@@ -2616,10 +2651,9 @@ function openActionDialog(mode: DialogMode, context: ActionContext = {}) {
   if (mode === 'goal') {
     title.textContent = 'Create project goal';
     submit.textContent = 'Save goal';
-    const fTitle = field('Goal title', Object.assign(el('input'), { name: 'title', required: true, placeholder: 'Ship v1.0 release' }));
-    const fDesc = field('Description', Object.assign(el('textarea'), { name: 'description', rows: 2, placeholder: 'Short context for agents…' }));
-    const fDate = field('Target date (optional)', Object.assign(el('input'), { name: 'targetDate', type: 'date' }));
-    void fTitle; void fDesc; void fDate;
+    field('Goal title', Object.assign(el('input'), { name: 'title', required: true, placeholder: 'Ship v1.0 release' }));
+    field('Description', Object.assign(el('textarea'), { name: 'description', rows: 2, placeholder: 'Short context for agents…' }));
+    field('Target date (optional)', Object.assign(el('input'), { name: 'targetDate', type: 'date' }));
   } else {
     const isReview = mode === 'review';
     const hasContext = Boolean(context.worktree || context.session);
@@ -2790,49 +2824,56 @@ $('#action-form').addEventListener('submit', async ev => {
   ev.preventDefault();
   if (dialogSubmitting) return;
   const fd = new FormData(ev.currentTarget as HTMLFormElement);
-  if (dialogMode === 'goal') {
-    const title = String(fd.get('title') ?? '').trim();
-    if (!title) return;
-    void command('upsertGoal', {
-      id: `goal-${crypto.randomUUID().slice(0, 8)}`,
-      title,
-      description: String(fd.get('description') ?? '').trim(),
-      targetDate: String(fd.get('targetDate') ?? '').trim(),
-      status: 'active',
-    });
-    actionDialog().close();
-  } else {
-    const payload = {
-      harness: String(fd.get('harness') ?? 'codex'),
-      repo: String(fd.get('repo') ?? '').trim(),
-      handle: String(fd.get('handle') ?? '').trim().toLowerCase(),
-      branch: String(fd.get('branch') ?? '').trim(),
-      prompt: String(fd.get('prompt') ?? '').trim(),
-      channel: dialogMode === 'review' ? `review-${String(fd.get('handle') ?? 'rev').slice(0, 20)}` : `session-${String(fd.get('handle') ?? 'run').slice(0, 20)}`,
-    };
-    const targetMachine = String(fd.get('machine') ?? '').trim();
-    if (!isHubRunnerId(targetMachine)) return;
+  /** Keep the dialog and what was typed until the command is in; its reason shows when it is refused. */
+  const submitDialog = async (name: string, input: unknown): Promise<boolean> => {
     const errorEl = $('#dlg-error');
     const buttons = ['#dlg-submit', '#dlg-close', '#dlg-cancel'].map(id => $(id));
     errorEl.hidden = true;
     dialogSubmitting = true;
     for (const button of buttons) button.disabled = true;
     try {
-      await submitHostCommand('requestHostAction', {
-        id: dialogActionId,
-        kind: dialogMode === 'review' ? 'start_review' : 'spawn_session',
-        targetMachine,
-        payloadJson: JSON.stringify(payload),
-      });
+      await submitHostCommand(name, input);
       actionDialog().close();
-      router.navigate('/overview');
-      showActionStatus('Launch request queued. Follow its progress in Launch requests.');
+      return true;
     } catch (error) {
       errorEl.textContent = errorText(error);
       errorEl.hidden = false;
+      return false;
     } finally {
       dialogSubmitting = false;
       for (const button of buttons) button.disabled = false;
+    }
+  };
+  if (dialogMode === 'goal') {
+    const title = String(fd.get('title') ?? '').trim();
+    if (!title) return;
+    await submitDialog('upsertGoal', {
+      id: dialogActionId,
+      title,
+      description: String(fd.get('description') ?? '').trim(),
+      targetDate: String(fd.get('targetDate') ?? '').trim(),
+      status: 'active',
+    });
+  } else {
+    const handle = String(fd.get('handle') ?? '').trim().toLowerCase();
+    const payload = {
+      harness: String(fd.get('harness') ?? 'codex'),
+      repo: String(fd.get('repo') ?? '').trim(),
+      handle,
+      branch: String(fd.get('branch') ?? '').trim(),
+      prompt: String(fd.get('prompt') ?? '').trim(),
+      channel: `${dialogMode === 'review' ? 'review' : 'session'}-${handle.slice(0, 20)}`,
+    };
+    const targetMachine = String(fd.get('machine') ?? '').trim();
+    if (!isHubRunnerId(targetMachine)) return;
+    if (await submitDialog('requestHostAction', {
+      id: dialogActionId,
+      kind: dialogMode === 'review' ? 'start_review' : 'spawn_session',
+      targetMachine,
+      payloadJson: JSON.stringify(payload),
+    })) {
+      router.navigate('/overview');
+      showActionStatus('Launch request queued. Follow its progress in Launch requests.');
     }
   }
 });
@@ -2887,7 +2928,7 @@ async function connect() {
       if (pageForks || !session || shutDown) return;
       void loadForksView().then(({ mountPageForks }) => {
         if (pageForks || !session || shutDown) return;
-        pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
+        pageForks = mountPageForks({ root: $('#forks'), session, configuration });
       }).catch(() => {});
     };
     let hadUnsentWrites = (session.status?.pendingOperations ?? 0) > 0;
@@ -2896,7 +2937,7 @@ async function connect() {
       const unsentWrites = status.pendingOperations > 0;
       if (unsentWrites !== hadUnsentWrites) {
         hadUnsentWrites = unsentWrites;
-        if ((router.current.segments[0] || 'overview') === 'tools') renderCurrentRoute();
+        if (currentSection() === 'tools') renderCurrentRoute();
       }
       const sync = syncState(status);
       if (sync.text) {
@@ -2976,8 +3017,8 @@ async function connect() {
           onChange: next => {
             liveTunnels = next;
             updateNavBadges();
-            const sec = router.current.segments[0] || 'overview';
-            if (sec === 'tools' || sec === 'preview' || sec === 'overview') renderCurrentRoute();
+            const sec = currentSection();
+            if (sec === 'tools' || sec === 'overview') renderCurrentRoute();
           },
         });
       }).catch(() => {});
@@ -3003,7 +3044,7 @@ async function connect() {
               channel: 'chat',
               to: handles.length ? [] : ['*'],
               ...(handles.length ? { toHandles: handles } : {}),
-              text: `${handles.map(h => `@${h}`).join(' ')} Upstream template update **${versionLabel}** is available and this hub has local changes. Please run \`${cliCmd}\` and share the [Preview](#~upgrade-upstream/overview) link for review.`.trim(),
+              text: `${handles.map(h => `@${h}`).join(' ')} Upstream template update **${versionLabel}** is available and this hub has local changes. Please run \`${cliCmd}\`, publish the result with \`tendril source publish ${params.slug || 'project-hub'} --ref main --branch upgrade-upstream\`, and share the [Preview](#~upgrade-upstream/overview) link for review.`.trim(),
               data: JSON.stringify({ context: { label, data } }),
             });
             const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
@@ -3040,7 +3081,7 @@ function shutdown() {
   upstreamBanner?.destroy?.();
   signalAbort?.abort();
   unmountActiveTool();
-  if (activeFacetUnmount) { try { activeFacetUnmount(); } catch {} }
+  unmountFacets();
   router.close();
   branchSwitcher?.unmount?.();
   mobileBranchSwitcher?.unmount?.();

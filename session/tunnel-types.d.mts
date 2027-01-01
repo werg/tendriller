@@ -219,7 +219,8 @@ export interface TunnelFrameHeader {
   readonly status?: number;
   readonly error?: string;
   readonly dir?: 'c2h' | 'h2c';
-  readonly t?: 'open' | 'opened' | 'msg' | 'error' | 'close';
+  /** `ping`: a relayed WebSocket's client is still there. */
+  readonly t?: 'open' | 'opened' | 'msg' | 'ping' | 'error' | 'close';
   readonly protocols?: readonly string[];
   readonly protocol?: string;
   /** A message: `bin` bytes, `textBin` text as UTF-8 bytes, or the text itself; `b` is base64. */

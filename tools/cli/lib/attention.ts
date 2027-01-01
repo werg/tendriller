@@ -10,13 +10,11 @@
 //   - recently completed sessions
 //
 // Sorted with the same deterministic priority weights as `@tendriller/kit/helpers/attention`.
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 import { attachPage } from './agent.ts';
 import type { Flags } from './args.ts';
 import { findHubConfig, type HubView, type ProjectHub } from './hub.ts';
-import { listInstances } from './page-publish.ts';
+import { importSharedKitModule, listInstances } from './template-registry.ts';
 import { sweepLeases } from './session-leases.ts';
 import { findSessionWorkspace, findWorkspace, openWorkspace, type Workspace } from './workspace.ts';
 
@@ -116,14 +114,6 @@ function summarize(items: readonly CliAttentionItem[]): CliAttentionSummary {
   };
 }
 
-const kitModule = (workspace: Pick<Workspace, 'root'>, path: string): string => {
-  const local = join(workspace.root, path);
-  if (existsSync(local)) return pathToFileURL(local).href;
-  const pkgPath = join(workspace.root, 'node_modules', '@tendriller', 'kit', path.replace(/^shared\//u, ''));
-  if (existsSync(pkgPath)) return pathToFileURL(pkgPath).href;
-  return `@tendriller/kit/${path.replace(/^shared\//u, '').replace(/\.mjs$/u, '')}`;
-};
-
 interface SessionLikeView {
   session?: { title?: string; state?: string } | null;
   status?: { text?: string; phase?: string; at?: number } | null;
@@ -151,7 +141,7 @@ async function inspectSessionPage(
   let owned: Awaited<ReturnType<typeof attachPage>> | undefined;
   try {
     owned = await attachPage(workspace, slug, { signal: combined });
-    const { createCompanion } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
+    const { createCompanion } = await importSharedKitModule<{ createCompanion(session: unknown, options: { flushMs: number }): { view(): Promise<unknown>; inbox(): Promise<unknown> } }>(workspace.root, 'helpers/session-companion');
     const companion = createCompanion(owned.session, { flushMs: 0 });
     const [view, inbox] = await Promise.all([
       companion.view().catch(() => null) as Promise<SessionLikeView | null>,
@@ -261,9 +251,7 @@ async function inspectHubPage(
   let owned: Awaited<ReturnType<typeof attachPage>> | undefined;
   try {
     owned = await attachPage(workspace, slug, { signal: combined });
-    const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs')) as {
-      createProjectHub: (session: Awaited<ReturnType<typeof attachPage>>['session']) => ProjectHub;
-    };
+    const { createProjectHub } = await importSharedKitModule<{ createProjectHub(session: unknown): ProjectHub }>(workspace.root, 'helpers/project-hub');
     const hub = createProjectHub(owned.session);
     const [view, inbox] = await Promise.all([
       hub.view() as Promise<DetailedHubView>,

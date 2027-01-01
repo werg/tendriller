@@ -1,5 +1,5 @@
 // Single shared message-addressing rule used by both the server's MCP Events webhook scanner
-// (`server/src/mcp-events.ts`) and client/agent helpers (`docs/tutorial/shared/helpers/agent-requests.mjs`).
+// (`server/src/mcp-events.ts`) and client/agent helpers (`docs/tutorial/shared/helpers/agent-requests.ts`).
 // Always compares principals via canonical 64-hex PrincipalIds (`samePrincipal`).
 
 import { principalIdOf, samePrincipal } from './principal.ts';

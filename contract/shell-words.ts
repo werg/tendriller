@@ -2,6 +2,8 @@
 // script) is not among them. A line of nothing else runs without a shell, and only what a line spells out may delete,
 // publish or let people in: a script that somebody left on the page cannot do it in the name of whoever runs it.
 
+import { ShellLineError, skipQuoted, wordEnd } from './shell-line.ts';
+
 export interface SpelledCommand {
   /** Whether it runs after the one before it in any case, if that one went well (`&&`), or if it failed (`||`). */
   readonly when: 'always' | 'ok' | 'failed';
@@ -18,6 +20,12 @@ export interface SpelledLine {
 
 /** Words of the shell after which a command begins. */
 const RESERVED = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time']);
+
+/** Where `reads` says something ends, or null where the line ends first. */
+const closes = (reads: () => number): number | null => {
+  try { return reads(); }
+  catch (error) { if (error instanceof ShellLineError) return null; throw error; }
+};
 
 export function spelledCommands(line: string): SpelledLine {
   type Reading = { when: SpelledCommand['when']; words: (string | null)[]; stdin: string | null; literal: boolean };
@@ -45,16 +53,15 @@ export function spelledCommands(line: string): SpelledLine {
   };
   /** Where the quoted text that begins at `at` ends, and what it says: null for what only a shell can say. */
   const quoted = (at: number): [end: number, text: string | null] => {
-    if (line[at] === "'") {
-      const end = line.indexOf("'", at + 1);
-      return end < 0 ? [line.length, null] : [end + 1, line.slice(at + 1, end)];
-    }
-    let text = '', literal = true, i = at + 1;
-    for (; i < line.length && line[i] !== '"'; i++) {
-      if (line[i] === '$' || line[i] === '`') literal = false;
+    const end = closes(() => skipQuoted(line, at));
+    if (end === null) return [line.length, null];
+    if (line[at] === "'") return [end, line.slice(at + 1, end - 1)];
+    let text = '';
+    for (let i = at + 1; i < end - 1; i++) {
+      if (line[i] === '$' || line[i] === '`') return [end, null];
       if (line[i] === '\\' && /[$`"\\\n]/u.test(line[i + 1] ?? '')) { if (line[++i] !== '\n') text += line[i]!; } else text += line[i]!;
     }
-    return [i + 1, literal && i < line.length ? text : null];
+    return [end, text];
   };
 
   for (let i = 0; i < line.length;) {
@@ -66,6 +73,10 @@ export function spelledCommands(line: string): SpelledLine {
       const [end, text] = quoted(i);
       if (text === null) word = null; else add(text);
       i = end;
+    } else if (c === '$' && (next === "'" || next === '{')) {
+      // Its text is data, whatever commands it may look like
+      word = null;
+      i = closes(() => skipQuoted(line, i)) ?? line.length;
     } else if (c === '\n') {
       // After `&&` the line goes on
       if (command.words.length > 0 || word !== undefined) endCommand('always');
@@ -94,11 +105,10 @@ export function spelledCommands(line: string): SpelledLine {
       i += 2;
     } else if (c === '<' && next === '<' && line[i + 2] !== '<') {
       endWord();
-      const [, dash, rest] = /^(-?)([^]*)$/u.exec(line.slice(i + 2))!, begins = line.length - rest!.length + /^[ \t]*/u.exec(rest!)![0].length;
-      const isQuoted = line[begins] === "'" || line[begins] === '"', bare = /^[\w.-]+/u.exec(line.slice(begins))?.[0] ?? null;
-      const [end, text] = isQuoted ? quoted(begins) : [begins + (bare?.length ?? 1), bare];
-      if (text === null) command.literal = false; else heredocs.push({ of: command, end: text, tabs: dash === '-', quoted: isQuoted });
-      i = end;
+      const tabs = line[i + 2] === '-', begins = i + /^<<-?[ \t]*/u.exec(line.slice(i))![0].length;
+      const end = closes(() => wordEnd(line, begins)), said = line.slice(begins, end ?? line.length), name = said.replace(/['"\\]/gu, '');
+      if (end === null || said === '') command.literal = false; else heredocs.push({ of: command, end: name, tabs, quoted: name !== said });
+      i = end ?? line.length;
     } else if (c === '<' || c === '>' || (c === '&' && next === '>')) {
       whole = false;
       if (/^\d+$/u.test(word ?? '')) word = undefined; else endWord();

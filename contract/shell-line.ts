@@ -41,7 +41,7 @@ const LEADS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '{'
 const WORD_END = /[\s;&|()<>]/u;
 
 /** Where the quote, expansion or substitution that starts at `at` ends (the index after it); `at` itself where none starts. */
-function skipQuoted(text: string, at: number): number {
+export function skipQuoted(text: string, at: number): number {
   const char = text[at], open = (what: string): never => { throw new ShellLineError(`The line has ${what} without its end.`); };
   if (char === '\\') return at + 2;
   if (char === '\'') {
@@ -83,7 +83,7 @@ function skipQuoted(text: string, at: number): number {
 }
 
 /** The word that starts at `at`: where it ends. */
-function wordEnd(text: string, at: number): number {
+export function wordEnd(text: string, at: number): number {
   let i = at;
   while (i < text.length && !WORD_END.test(text[i]!)) i = Math.max(skipQuoted(text, i), i + 1);
   return Math.min(i, text.length);
@@ -92,7 +92,7 @@ function wordEnd(text: string, at: number): number {
 /** `raw` as the shell reads it, or null where that depends on the shell's state. */
 function literal(raw: string): string | null {
   let out = '';
-  if (/^~/u.test(raw) || /^[^'"\\]*\{[^}]*(?:,|\.\.)/u.test(raw)) return null;
+  if (raw.startsWith('~')) return null;
   for (let i = 0; i < raw.length;) {
     const char = raw[i]!;
     if (char === '\'') {
@@ -112,7 +112,7 @@ function literal(raw: string): string | null {
     } else if (char === '\\') {
       if (raw[i + 1] !== '\n') out += raw[i + 1] ?? '';
       i += 2;
-    } else if (/[$`*?[<>]/u.test(char)) return null;
+    } else if (/[$`*?[<>]/u.test(char) || char === '{' && /,|\.\./u.test(raw.slice(i))) return null;
     else { out += char; i++; }
   }
   return out;
@@ -142,7 +142,8 @@ function substitutes(word: string): boolean {
   return false;
 }
 
-const TENDRIL_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*tendril(?=[\s<>]|$)/u;
+/** `tendril` after assignments that stand for themselves: one that runs or expands something (`X=$(…)`, `X="$y"`) is the shell's. */
+const TENDRIL_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s'"`$\\<>;&|()]|'[^']*'|"[^"`$\\]*")*\s+)*tendril(?=[\s<>]|$)/u;
 const isTendril = (text: string): boolean => TENDRIL_PREFIX.test(text);
 const isTopTendrilStage = (stage: Stage, text: string): boolean => !stage.nestedTendril && isTendril(text.slice(stage.start, stage.end));
 const runsTopTendril = ({ stages, background }: Pipeline, text: string): boolean => !background && stages.some(stage => isTopTendrilStage(stage, text));
@@ -246,6 +247,18 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly trapped
       const from = i;
       i += skipQuoted(`$${text.slice(i)}`, 0) - 1;
       if (substitutes(`$${text.slice(from, i)}`)) markNested();
+      leads = false;
+      continue;
+    }
+    if (leads && two === '[[' && wordEnd(text, i) === i + 2) {
+      // A test, whose && || ( ) < > are its own
+      for (i += 2; ;) {
+        if (i >= text.length) throw new ShellLineError('The line has a [[ without its ]].');
+        const to = Math.max(wordEnd(text, skipQuoted(text, i)), i + 1), said = text.slice(i, to);
+        if (substitutes(said)) markNested();
+        i = to;
+        if (said === ']]') break;
+      }
       leads = false;
       continue;
     }

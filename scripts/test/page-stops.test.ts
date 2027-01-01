@@ -14,7 +14,7 @@ import { stopExtensions } from '../../contract/page-stops.ts';
 import { dispatchSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
 import { execOsSandbox } from '../../contract/sandbox-tools.ts';
 import type { SandboxSession } from '../../contract/sandbox-tools-types.mjs';
-import { PUBLIC_SANDBOX_TOOLS } from '../../contract/page-mcp.ts';
+import { PUBLIC_SANDBOX_TOOLS } from '../../contract/page-tools.ts';
 import { diagnosePageSession } from '../../session/diagnostics.ts';
 import { createOsBridge } from '../../session/os-bridge.ts';
 import { pageSession } from '../../session/page-session.ts';

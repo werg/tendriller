@@ -6,7 +6,7 @@ import { isAllowedPageHost } from '../hostnames';
 import { pageOriginForHost, publicBase } from '../urls';
 import type { Env } from '../env';
 import { HttpError, readBody } from '../http';
-import { escapeHtml } from '../inject';
+import { escapeHtml } from '../escape';
 import { listAccountPages, listSharedPages } from '../page-lifecycle';
 import { sealHostConfigSecret, unsealHostConfigSecret } from '../oauth-outbound/crypto';
 import { requireWritesOpen } from '../service-state';

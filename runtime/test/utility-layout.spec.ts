@@ -496,6 +496,7 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
         get listening() { return recording; },
         get muted() { return true; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async startCapture() {
           recording = true;
           window.__holdVoiceEvents.push('start');
@@ -587,6 +588,7 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
         get listening() { return false; },
         get muted() { return !enabled; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async enableOutput() { enabled = true; return true; },
         mute() { enabled = false; },
         speak(text) {
@@ -667,6 +669,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
         get listening() { return false; },
         get muted() { return true; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async startCapture() {
           handlers.status({ kind: 'capture', state: 'recording', message: 'Listening…' });
           handlers.level?.(0.55);
@@ -809,6 +812,7 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
         get listening() { return false; },
         get muted() { return true; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async startCapture() { handlers.status({ kind: 'capture', state: 'recording' }); },
         finishCapture() {
           handlers.status({ kind: 'capture', state: 'idle' });
@@ -898,6 +902,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
       return {
         speaking: false, listening: false, muted: true,
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async startCapture() { handlers.status({ kind: 'capture', state: 'recording' }); },
         finishCapture() {
           handlers.status({ kind: 'capture', state: 'working' });
@@ -1055,6 +1060,7 @@ test('voice recognition errors stay visible on dock tap, dock hold release, and 
         get listening() { return false; },
         get muted() { return true; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async startCapture() {
           window.__voiceAttempts++;
           if (window.__voiceAttempts <= 2) {
@@ -1138,6 +1144,7 @@ test('voice generation pill and quick engine bar allow 1-tap activation, neural 
         get listening() { return false; },
         get muted() { return !enabled; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async enableOutput(engine) {
           window.__ttsEngines.push(engine);
           if (engine === 'neural') {
@@ -1205,6 +1212,7 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
         get listening() { return false; },
         get muted() { return !outputEnabled; },
         language() {},
+        setAsrEngine() {}, setBargeIn() {}, interruptOutput() {}, beginSpeechStream() { return null; },
         async enableOutput(engine) {
           outputEnabled = true;
           window.__events.push({ type: 'enableOutput', engine });

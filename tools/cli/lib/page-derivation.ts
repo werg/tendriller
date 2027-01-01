@@ -30,6 +30,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:p
 import type { ImportKind, Loader, Metafile, OutputFile, Plugin, PluginBuild, ResolveResult } from 'esbuild-wasm';
 import type { ContentAddressedStore as Cas } from '@chronolog/peer-session/log-service';
 import type { CasPartition } from '@chronolog/peer-session/kernel';
+import { escapeTemplateText } from '@tendriller/core/page-template';
 import { reportProgress } from './progress.ts';
 import { isCompilerImport, NO_COMPILER_SOURCE } from './no-compiler.ts';
 import { groupBundleChunks, staticMjsImportsOf } from './group-bundle-chunks.ts';
@@ -370,13 +371,12 @@ function staticGraph(outputs: Map<string, OutputMeta>, entry: string, eager: str
   };
 }
 
-const escapeHtml = (value: unknown): string => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const attr = (value: string): string => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 function fillHtml(text: string, params: object, pageName: string): string {
   return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, key: string) => {
     const value = key === 'pageName' ? pageName : (params as Record<string, unknown>)[key];
-    if (value === undefined || value === null) return key === 'title' ? escapeHtml(pageName) : '';
-    return escapeHtml(Array.isArray(value) ? value.join(', ') : value);
+    if (value === undefined || value === null) return key === 'title' ? escapeTemplateText(pageName) : '';
+    return escapeTemplateText(Array.isArray(value) ? value.join(', ') : value);
   });
 }
 
@@ -670,62 +670,32 @@ export function createPageBuildRunner({
 const WASM_OS = /^@chronolog\/wasm-os(?:\/|$)/u;
 const SHARED_BROWSER = /^@chronolog\/browser\/(?:viewer|domain)$/u;
 
-/** Where a workspace without @chronolog/wasm-os has Chronolog OS: the kit's copy, in the workspace or the SEA runtime. */
-function bundledWasmOsDirs(workspaceRoot: string, sharedDir: string | null | undefined): string[] {
-  const dirs = [...(sharedDir ? [join(sharedDir, 'wasm-os')] : []), join(workspaceRoot, 'node_modules/@tendriller/kit/wasm-os')];
-  try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), 'wasm-os')); } catch { /* no kit installed */ }
-  if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit/wasm-os'));
-  return [...new Set(dirs)];
-}
-
 /**
- * `@chronolog/wasm-os[/<subpath>]` for a workspace that does not install the package: from the
- * Chronolog OS the kit ships (`@tendriller/kit/wasm-os`, with the package's own `package.json` and
- * exports; scripts/build.mjs), of the same release as the kit's templates.
+ * `<name>[/<subpath>]` for a workspace that does not install the package: from the copy in `folder` of
+ * the kit (shared/, the workspace or the SEA runtime), with the package's own `package.json` and
+ * exports, of the same release as the kit's templates.
  */
-export async function bundledWasmOsModule(
-  specifier: string,
-  workspaceRoot: string,
-  sharedDir: string | null | undefined = undefined,
-): Promise<string | null> {
-  const subpath = `.${specifier.slice('@chronolog/wasm-os'.length)}`;
-  for (const dir of bundledWasmOsDirs(workspaceRoot, sharedDir)) {
+async function kitCopyModule(name: string, folder: string, specifier: string, workspaceRoot: string, sharedDir: string | null | undefined): Promise<string | null> {
+  const dirs = [...(sharedDir ? [join(sharedDir, folder)] : []), join(workspaceRoot, 'node_modules/@tendriller/kit', folder)];
+  try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), folder)); } catch { /* no kit installed */ }
+  if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit', folder));
+  for (const dir of new Set(dirs)) {
     const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null) as { name?: string; exports?: Record<string, string | { browser?: string; import?: string; default?: string }> } | null;
-    if (manifest?.name !== '@chronolog/wasm-os') continue;
-    const target = manifest.exports?.[subpath];
+    if (manifest?.name !== name) continue;
+    const target = manifest.exports?.[`.${specifier.slice(name.length)}`];
     const file = typeof target === 'string' ? target : target?.browser ?? target?.import ?? target?.default;
     if (typeof file === 'string' && file.startsWith('./') && existsSync(join(dir, file))) return join(dir, file);
   }
   return null;
 }
 
-/** Where a workspace without @chronolog/browser has the shared-browser view: the kit's copy. */
-function bundledSharedBrowserDirs(workspaceRoot: string, sharedDir: string | null | undefined): string[] {
-  const dirs = [...(sharedDir ? [join(sharedDir, 'chronolog-browser')] : []), join(workspaceRoot, 'node_modules/@tendriller/kit/chronolog-browser')];
-  try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), 'chronolog-browser')); } catch { /* no kit installed */ }
-  if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit/chronolog-browser'));
-  return [...new Set(dirs)];
-}
+/** `@chronolog/wasm-os[/<subpath>]` from the Chronolog OS the kit ships (`@tendriller/kit/wasm-os`; scripts/build.ts). */
+export const bundledWasmOsModule = (specifier: string, workspaceRoot: string, sharedDir?: string | null): Promise<string | null> =>
+  kitCopyModule('@chronolog/wasm-os', 'wasm-os', specifier, workspaceRoot, sharedDir);
 
-/**
- * `@chronolog/browser/viewer` and `@chronolog/browser/domain` for a workspace that does not install
- * the package: from the copy the kit ships, of the same release as the kit's templates.
- */
-export async function bundledSharedBrowserModule(
-  specifier: string,
-  workspaceRoot: string,
-  sharedDir: string | null | undefined = undefined,
-): Promise<string | null> {
-  const subpath = `.${specifier.slice('@chronolog/browser'.length)}`;
-  for (const dir of bundledSharedBrowserDirs(workspaceRoot, sharedDir)) {
-    const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null) as { name?: string; exports?: Record<string, string | { browser?: string; import?: string; default?: string }> } | null;
-    if (manifest?.name !== '@chronolog/browser') continue;
-    const target = manifest.exports?.[subpath];
-    const file = typeof target === 'string' ? target : target?.browser ?? target?.import ?? target?.default;
-    if (typeof file === 'string' && file.startsWith('./') && existsSync(join(dir, file))) return join(dir, file);
-  }
-  return null;
-}
+/** `@chronolog/browser/viewer` and `@chronolog/browser/domain` from the copy the kit ships. */
+export const bundledSharedBrowserModule = (specifier: string, workspaceRoot: string, sharedDir?: string | null): Promise<string | null> =>
+  kitCopyModule('@chronolog/browser', 'chronolog-browser', specifier, workspaceRoot, sharedDir);
 
 /**
  * Collect the virtual inputs of a bundle build of `rootDir` (the page folder, or an instance's
@@ -847,6 +817,9 @@ export async function collectPageBuild({
         const rel = relative(root, abs);
         if ((rel.startsWith('..') || isAbsolute(rel)) && !abs.split(sep).includes('node_modules')) await notePackage(abs);
         const target = toVirtual(abs);
+        // Where the workspace keeps its keys and its pages' stores: in no build, whoever wrote the import
+        if (!target.startsWith('page/') && /^\.tendriller\/(?:agent|pages|page-intents)/u.test(relative(root, abs).split(sep).join('/')))
+          return { errors: [{ text: `${args.path} is a private record of this workspace.` }] };
         if (confined && !/^(?:page|node_modules)\//u.test(target) && (!sharedDir || relative(sharedDir, abs).startsWith('..') || isAbsolute(relative(sharedDir, abs)))) {
           return { errors: [{ text: `${args.path} is outside the page. A page that builds on others reads its own folder, shared/ and packages only.` }] };
         }

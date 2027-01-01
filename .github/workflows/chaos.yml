@@ -39,7 +39,7 @@ jobs:
       manifest_sha256: ${{ steps.composition.outputs.manifest_sha256 }}
       seeds: ${{ steps.seeds.outputs.seeds }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/node-modules
@@ -69,7 +69,7 @@ jobs:
           node -e 'for (const a of require("./dist/manifest.json").artifacts) console.log(a.file)' |
             while read -r file; do cp "dist/$file" release-assets/; done
           cp dist/manifest.json dist/SHA256SUMS release-assets/
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaos-public-packages
           if-no-files-found: error
@@ -94,7 +94,7 @@ jobs:
           - profile: sql
             preset: chaos
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -102,7 +102,7 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: chaos-public-packages
           path: dist
@@ -120,7 +120,7 @@ jobs:
           npm run test:chaos -- --profile "$PROFILE" --preset "$PRESET" --seed "$SEED" --steps "$STEPS" --transport "$TRANSPORT" \
             --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" \
             --report ".results/chaos/chaos-$PROFILE-$PRESET-$SEED.json"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: chaos-report-${{ matrix.profile }}-${{ matrix.preset }}-${{ matrix.seed }}
