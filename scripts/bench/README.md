@@ -98,9 +98,10 @@ not comparable with a quiet run.
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
      (`remoteMs`). Both clocks are the same machine's `Date.now()`.
-   - `checkpoints` (before `fresh-large`): waits, bounded, until the owner tab's
+   - `checkpoints` (before `cold`): waits, bounded, until the owner tab's
      `log.checkpointStatus` shows a checkpoint within one cadence step (`PAGE_CHECKPOINTS`,
-     `session/log-page-checkpoints.mjs`) of the large page's final facts, and records in
+     `session/log-page-checkpoints.ts`) of each seeded page's final facts (the 10-note pages get
+     theirs once they were quiet for 15 s), and records in
      `result.checkpoints` what each seeded page's publications cost the service: accepted
      `publishCheckpoint` requests, those plus the page's `putContent` requests (the bundle parts),
      and the bytes uploaded, in total and per publication (host log items carry their `page`).

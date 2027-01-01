@@ -557,10 +557,11 @@ export function mount(container: HTMLElement, initialCtx: CopyEditorMountContext
     const targetHandle = targetSelect.value || null;
     const page = activePageId || 'site';
     const summary = `${edits.length} copy edit${edits.length === 1 ? '' : 's'} on ${page}`;
+    const deepLink = `#/tools/copy-editor?batch=${batchId}&page=${encodeURIComponent(page)}`;
     const text = [
       targetHandle ? `@${targetHandle}` : '',
       `Submitted **${summary}**${note ? `: ${note}` : '.'}`,
-      `[Open in Copy Editor](#/tools/copy-editor?batch=${batchId}&page=${encodeURIComponent(page)})`,
+      `[Open in Copy Editor](${deepLink})`,
     ].filter(Boolean).join(' ');
 
     submitBtn.disabled = true;
@@ -580,7 +581,13 @@ export function mount(container: HTMLElement, initialCtx: CopyEditorMountContext
         text,
         room: ctx.room || 'main',
         toHandles: targetHandle ? [targetHandle] : [],
-        data: { kind: 'tool.submit', tool: 'copy-editor', batchId, page, editCount: edits.length, keys: edits.map(e => e.key), summary },
+        data: {
+          kind: 'tool.submit',
+          toolId: 'copy-editor',
+          summary,
+          batchId,
+          deepLink,
+        },
       },
     ).then(accepted).then(() => {
       noteInput.value = '';

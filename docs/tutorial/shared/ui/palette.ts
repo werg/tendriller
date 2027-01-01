@@ -159,6 +159,8 @@ function matching(items: readonly PaletteItem[], query: string): { shown: Palett
 const moreNote = (shown: number, total: number) =>
   total > shown ? [el('p.tp-empty', `Showing ${shown} of ${total}. Type to find the others.`)] : [];
 
+// A list that scrolls would otherwise be a stop for Tab in Chromium, though the field moves through it:
+// each list has tabindex -1
 let listCount = 0;
 /** An id for a list, which its field names in `aria-controls`. */
 const nextListId = () => `tp-list-${++listCount}`;
@@ -298,7 +300,7 @@ export function promptPick(options: PromptPickOptions): Promise<string | string[
       value: options.value ?? '',
       'aria-label': options.title,
     }) as HTMLInputElement;
-    const list = el('div.tp-list', { id: listId, role: 'listbox', 'aria-label': options.title, 'aria-multiselectable': multiple ? 'true' : 'false' });
+    const list = el('div.tp-list', { id: listId, role: 'listbox', tabindex: '-1', 'aria-label': options.title, 'aria-multiselectable': multiple ? 'true' : 'false' });
     const closeBtn = el('button.tp-esc', { type: 'button', 'aria-label': 'Cancel' }, 'Esc') as HTMLButtonElement;
     const confirmBtn = el('button.tp-confirm', { type: 'button' }, options.confirm ?? 'Confirm') as HTMLButtonElement;
 
@@ -456,7 +458,7 @@ export function createCommandPalette(options: CommandPaletteOptions): CommandPal
     placeholder: options.placeholder ?? 'Jump to agent, plan, tool, channel, or action…',
     'aria-label': 'Command palette',
   }) as HTMLInputElement;
-  const list = el('div.tp-list', { id: listId, role: 'listbox', 'aria-label': 'Commands' });
+  const list = el('div.tp-list', { id: listId, role: 'listbox', tabindex: '-1', 'aria-label': 'Commands' });
   const closeBtn = el('button.tp-esc', { type: 'button', 'aria-label': 'Close command palette' }, 'Esc') as HTMLButtonElement;
 
   const dialog = el('div.tp-dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' },

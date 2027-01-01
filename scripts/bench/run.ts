@@ -706,17 +706,22 @@ setInterval(() => {
       })
       .catch(() => null);
   /**
-   * Wait (bounded) until all `count` seeded notes of a page are final and, when there are at least
-   * `publishEvery` of them, the owner published a checkpoint within one cadence step of them.
+   * Wait (bounded) until all `count` seeded notes of a page are final and the owner published a
+   * checkpoint within one cadence step of them. A page of fewer than `publishEvery` notes gets its
+   * first one too, once it was quiet for a while (Chronolog `checkpoints.quietMs`): a new device that
+   * comes before it replays the page, which is another workload than the one budgeted.
+   * `checkpoint` false: wait for the final notes alone. A tab counts the checkpoints it published or
+   * started from since it opened, so a reopened owner tab reads 0 for the one that its page has.
    */
-  const awaitSettled = async (slug: string, count: number, limitMs = PAGE_CHECKPOINTS.minIntervalMs * 2 + 30_000) => {
+  const awaitSettled = async (slug: string, count: number, { checkpoint: needsCheckpoint = true } = {}) => {
+    const limitMs = PAGE_CHECKPOINTS.minIntervalMs * 2 + 30_000;
     const started = Date.now();
     let status: DomainCheckpointStatus[] | null = null;
     while (Date.now() - started < limitMs) {
       status = await checkpointStatus(slug).catch(() => null);
       const domains = (status ?? []).filter((domain) => (domain.tip ?? 0) > 0);
       const tip = domains.reduce((sum, domain) => sum + (domain.tip ?? 0), 0);
-      if (tip >= count && domains.every((domain) => count < PAGE_CHECKPOINTS.publishEvery || (domain.tip ?? 0) - (domain.checkpointed ?? 0) < PAGE_CHECKPOINTS.publishEvery)) {
+      if (tip >= count && domains.every((domain) => !needsCheckpoint || (domain.checkpointed ?? 0) > 0 && (domain.tip ?? 0) - (domain.checkpointed ?? 0) < PAGE_CHECKPOINTS.publishEvery)) {
         return { covered: true, waitMs: Date.now() - started, status, ...(await ownWrites(slug)) };
       }
       await sleep(1_000);
@@ -729,7 +734,11 @@ setInterval(() => {
   await runScenario('checkpoints', async () => {
     const small = await awaitSettled('small', smallItems);
     const large = await awaitSettled('large', items);
-    log(`bench: seeded pages ${small.covered && large.covered ? 'settled' : 'NOT settled'} after ${small.waitMs + large.waitMs} ms: ${JSON.stringify({ small: small.status, large: large.status })}`);
+    const privatePage = ownerTabs.private ? await awaitSettled('private', smallItems) : null;
+    const settled = [small, large, ...(privatePage ? [privatePage] : [])];
+    const covered = settled.every((page) => page.covered);
+    const waitMs = settled.reduce((sum, page) => sum + page.waitMs, 0);
+    log(`bench: seeded pages ${covered ? 'settled' : 'NOT settled'} after ${waitMs} ms: ${JSON.stringify({ small: small.status, large: large.status, private: privatePage?.status })}`);
     const hostItems = await hostLog.since(seedSeq);
     result.checkpoints = {
       cadence: { ...PAGE_CHECKPOINTS },
@@ -740,8 +749,8 @@ setInterval(() => {
     log(
       `bench: checkpoint publications: small ${JSON.stringify(checkpointPublicationCost(hostItems, activeWorld.pages.small.id))}, large ${JSON.stringify(checkpointPublicationCost(hostItems, activeWorld.pages.large.id))}`,
     );
-    if (!small.covered || !large.covered) {
-      throw Error(`seeded pages not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${small.waitMs + large.waitMs} ms`);
+    if (!covered) {
+      throw Error(`seeded pages not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${waitMs} ms`);
     }
   });
   /** Wait until the release is saved for offline use (the page's Service Worker activated); ms since navigation. */
@@ -915,8 +924,10 @@ setInterval(() => {
         smallItems,
         { timeout: 120_000 },
       );
-      const settled = await awaitSettled('private', smallItems);
-      if (!settled.covered) throw Error(`private page not settled after ${settled.waitMs} ms`);
+      // Its notes have a checkpoint since before `cold`; this tab is a new one
+      const settled = await awaitSettled('private', smallItems, { checkpoint: false });
+      if (!settled.covered) throw Error(`private page not settled after ${settled.waitMs} ms: ${JSON.stringify(settled.status)}`);
+      log(`bench: private page settled after ${settled.waitMs} ms: ${JSON.stringify(settled.status)}`);
       const loads: LoadMeasurement[] = [];
       let visited: WarmState | undefined;
       for (let index = 0; index < runs; index++) {
