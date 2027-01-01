@@ -74,6 +74,7 @@
   },
   "devDependencies": {
     "@chronolog/browser": "file:test/artifacts/chronolog-browser-0.1.1.tgz",
+    "@chronolog/crypto": "0.22.6",
     "@chronolog/pack": "0.22.6",
     "@chronolog/peer-session": "0.22.6",
     "@chronolog/wasm-os": "0.25.3",
