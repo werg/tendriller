@@ -99,299 +99,333 @@ const intoOf = (form, x) => {
 const named = name => (Object.hasOwn(plainForms, name) ? plainForms[name] : wrong());
 const out = (form, x) => outOf(named(form), x);
 const into = (form, x) => intoOf(named(form), x);
-const forms = {"Ui.Rules":[["mk",3]],"Ui.World":[["mk",3]],"Ui.Tx":[["mk",4]],"Except":[["error",1],["ok",1]]}, kinds = {"Board.State":{"fields":[["tasks",{"list":{"kind":"Board.Task"}}]]},"Board.Task":{"fields":[["key","text"],["title","text"],["notes","text"],["lane","text"],["by_","text"]]},"Board.Command":{"cases":[["add",["text","text"]],["move",["text","text","text"]],["write",["text","text","text","text","text"]],["remove",["text","text"]]],"plain":false}}, plainForms = {"state":{"kind":"Board.State"},"command":{"kind":"Board.Command"}};
+const forms = {"Ui.Rules":[["mk",3]],"Ui.World":[["mk",6]],"Ui.Tx":[["mk",4]],"Except":[["error",1],["ok",1]]}, kinds = {"Board.State":{"fields":[["tasks",{"list":{"kind":"Board.Task"}}]]},"Board.Task":{"fields":[["key","text"],["title","text"],["notes","text"],["lane","text"],["by_","text"]]},"Board.Command":{"cases":[["add",["text","text"]],["move",["text","text","text"]],["write",["text","text","text","text","text"]],["remove",["text","text"]]],"plain":false}}, plainForms = {"state":{"kind":"Board.State"},"command":{"kind":"Board.Command"}};
 const bool = b => now(b ? k1 : k2), decided = b => ({ c: 0, f: [bool(b), null] });
-const r222=later(()=>x223=>x224=>x225=>now(x224));
-const r226=later(()=>x227=>x228=>x229=>now(x229));
-const r319=later(()=>x320=>x321=>x322=>x323=>x324=>x325=>x326=>now(now(x321)(x325))(x326));
-const r327=later(()=>x328=>x329=>x330=>x331=>x332=>x333=>x334=>x335=>now(now(now(x330)(x333))(x334))(x335));
-const r336=later(()=>x337=>x338=>x339=>x340=>x341=>x342=>x343=>x344=>x345=>x346=>now(now(now(now(now(x340)(x342))(x343))(x344))(x345))(x346));
-const r347=later(()=>x348=>x349=>x350=>x351=>x352=>x353=>x354=>now(now(x352)(x353))(x354));
-const r393=later(()=>x394=>x395=>x396=>x397=>now(x396));
-const r398=later(()=>x399=>x400=>x401=>x402=>x403=>now(x402)(x403));
-const r660=later(()=>x661=>x662=>x663=>now(x662));
-const r664=later(()=>x665=>x666=>x667=>x668=>now(now(x667)(x668))(later(()=>now(now(now(now(k245)(x665))(x666))(x667))(x668))));
-const r707=later(()=>x708=>x709=>x710=>x711=>now(x709));
-const r712=later(()=>x713=>x714=>x715=>x716=>now(x715));
-const r717=later(()=>x718=>x719=>x720=>x721=>now(x721));
-const r762=later(()=>x763=>x764=>x765=>x766=>now(x765));
-const r767=later(()=>x768=>x769=>x770=>x771=>x772=>x773=>now(now(now(x771)(x772))(x773))(later(()=>now(now(now(now(now(k262)(x768))(x769))(x770))(x771))(x773))));
-const r817=later(()=>x818=>x819=>x820=>x821=>x822=>now(now(x820)(x821))(x822));
-const k0=later(()=>({c:0,f:[later(()=>({c:0,f:[k3,k4,k5]})),later(()=>({c:0,f:[later(()=>({c:0,f:[]}))]})),x0=>x1=>x2=>now(now(now(now(now(now(k6)(x3=>now(now(k7)(k8))(k3)))(x2))(x4=>x5=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k8))(x4))(""))))(later(()=>now(now(k11)(x4))(""))))(later(()=>({c:0,f:["A card needs a title"]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k12))(later(()=>now(k13)(later(()=>now(k14)(x5))))))(k1))))(later(()=>now(now(k15)(later(()=>now(k13)(later(()=>now(k14)(x5))))))(k1))))(later(()=>({c:0,f:["There is no such lane"]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(k16)(k17))(later(()=>now(now(k18)(x0))(later(()=>now(k19)(x1))))))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(k16)(k17))(later(()=>now(now(k18)(x0))(later(()=>now(k19)(x1))))))))(k1))))(later(()=>({c:0,f:["That card is there"]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(now(now(k20)(later(()=>now(k21)(k17))))(later(()=>now(k21)(k17))))(later(()=>now(k21)(k17))))(later(()=>now(now(k22)(later(()=>now(k21)(k17))))(later(()=>now(k23)(k17))))))(later(()=>now(k24)(x0))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k19)(x1)),x4,"",x5,later(()=>now(k25)(x1))]})),later(()=>({c:0,f:[]}))]}))))]}))]})))))))))(x6=>x7=>x8=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k12))(later(()=>now(k14)(x8))))(k1))))(later(()=>now(now(k15)(later(()=>now(k14)(x8))))(k1))))(later(()=>now(now(now(now(k26)(x0))(x6))(x9=>now(now(now(now(k27)(k8))(later(()=>now(now(k28)(k8))(later(()=>now(now(k29)(k8))(later(()=>now(now(k30)(k8))(k31))))))))(later(()=>now(k32)(x9))))(x7)))(x10=>({c:0,f:[later(()=>now(k33)(x10)),later(()=>now(k32)(x10)),later(()=>now(k34)(x10)),x8,later(()=>now(k35)(x10))]})))))(later(()=>({c:0,f:["There is no such lane"]})))))(x11=>x12=>x13=>x14=>x15=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k8))(x14))(""))))(later(()=>now(now(k11)(x14))(""))))(later(()=>({c:0,f:["A card needs a title"]}))))(later(()=>now(now(now(now(k26)(x0))(x11))(x16=>now(now(k36)(later(()=>now(now(now(now(k27)(k8))(later(()=>now(now(k28)(k8))(later(()=>now(now(k29)(k8))(later(()=>now(now(k30)(k8))(k31))))))))(later(()=>now(k32)(x16))))(x12))))(later(()=>now(now(now(now(k27)(k8))(later(()=>now(now(k28)(k8))(later(()=>now(now(k29)(k8))(later(()=>now(now(k30)(k8))(k31))))))))(later(()=>now(k34)(x16))))(x13)))))(x17=>({c:0,f:[later(()=>now(k33)(x17)),x14,x15,later(()=>now(k37)(x17)),later(()=>now(k35)(x17))]}))))))(x18=>x19=>now(now(now(now(k38)(x20=>now(now(k7)(k8))(k3)))(later(()=>now(now(k18)(x0))(x18))))(x21=>({c:0,f:["There is no such card"]})))(x22=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x22))))(x19))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k32)(x22))))(x19))))(later(()=>now(now(k11)(later(()=>now(k32)(x22))))(x19))))))(later(()=>({c:0,f:[k41]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k8))(later(()=>now(k35)(x22))))(later(()=>now(k25)(x1))))))(later(()=>now(now(k11)(later(()=>now(k35)(x22))))(later(()=>now(k25)(x1))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(k42)(k17))(x23=>now(now(k43)(later(()=>now(now(now(k39)(k8))(later(()=>now(k33)(x23))))(x18))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k33)(x23))))(x18))))(later(()=>now(now(k11)(later(()=>now(k33)(x23))))(x18)))))))(later(()=>now(k24)(x0))))]}))]}))))(later(()=>({c:0,f:["Only whoever wrote a card can remove it"]})))))))]})); // Board.rules
+const r272=later(()=>x273=>x274=>x275=>now(x274));
+const r276=later(()=>x277=>x278=>x279=>now(x279));
+const r373=later(()=>x374=>x375=>x376=>x377=>x378=>x379=>x380=>now(now(x375)(x379))(x380));
+const r381=later(()=>x382=>x383=>x384=>x385=>x386=>x387=>x388=>x389=>now(now(now(x384)(x387))(x388))(x389));
+const r390=later(()=>x391=>x392=>x393=>x394=>x395=>x396=>x397=>x398=>x399=>x400=>now(now(now(now(now(x394)(x396))(x397))(x398))(x399))(x400));
+const r401=later(()=>x402=>x403=>x404=>x405=>x406=>x407=>x408=>now(now(x406)(x407))(x408));
+const r451=later(()=>x452=>x453=>x454=>x455=>now(x454));
+const r456=later(()=>x457=>x458=>x459=>x460=>x461=>now(x460)(x461));
+const r718=later(()=>x719=>x720=>x721=>now(x720));
+const r722=later(()=>x723=>x724=>x725=>x726=>now(now(x725)(x726))(later(()=>now(now(now(now(k279)(x723))(x724))(x725))(x726))));
+const r765=later(()=>x766=>x767=>x768=>x769=>now(x767));
+const r770=later(()=>x771=>x772=>x773=>x774=>now(x773));
+const r775=later(()=>x776=>x777=>x778=>x779=>now(x779));
+const r820=later(()=>x821=>x822=>x823=>x824=>now(x823));
+const r825=later(()=>x826=>x827=>x828=>x829=>x830=>x831=>now(now(now(x829)(x830))(x831))(later(()=>now(now(now(now(now(k296)(x826))(x827))(x828))(x829))(x831))));
+const r875=later(()=>x876=>x877=>x878=>x879=>x880=>now(now(x878)(x879))(x880));
+const k0=later(()=>({c:0,f:[later(()=>({c:0,f:[k3,k4,x0=>x1=>now(now(now(k5)(later(()=>now(k6)(later(()=>now(k7)(x1))))))(x0))(later(()=>now(k8)(x1))),x2=>x3=>now(now(now(k9)(later(()=>now(k6)(later(()=>now(k7)(x3))))))(x2))(later(()=>now(k8)(x3))),later(()=>({c:1,f:["en",later(()=>({c:1,f:["de",later(()=>({c:0,f:[]}))]}))]})),x4=>x5=>now(k7)(x4)]})),later(()=>({c:0,f:[later(()=>({c:0,f:[]}))]})),x6=>x7=>x8=>now(now(now(now(now(now(k10)(x9=>now(now(k11)(k12))(k3)))(x8))(x10=>x11=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k12))(x10))(""))))(later(()=>now(now(k15)(x10))(""))))(later(()=>({c:0,f:[k16]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k17))(later(()=>now(k18)(later(()=>now(k19)(x11))))))(k1))))(later(()=>now(now(k20)(later(()=>now(k18)(later(()=>now(k19)(x11))))))(k1))))(later(()=>({c:0,f:["There is no such lane"]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(k21)(k22))(later(()=>now(now(k23)(x6))(later(()=>now(k24)(x7))))))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(k21)(k22))(later(()=>now(now(k23)(x6))(later(()=>now(k24)(x7))))))))(k1))))(later(()=>({c:0,f:["That card is there"]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(now(now(k25)(later(()=>now(k26)(k22))))(later(()=>now(k26)(k22))))(later(()=>now(k26)(k22))))(later(()=>now(now(k27)(later(()=>now(k26)(k22))))(later(()=>now(k28)(k22))))))(later(()=>now(k29)(x6))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k24)(x7)),x10,"",x11,later(()=>now(k30)(x7))]})),later(()=>({c:0,f:[]}))]}))))]}))]})))))))))(x12=>x13=>x14=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k17))(later(()=>now(k19)(x14))))(k1))))(later(()=>now(now(k20)(later(()=>now(k19)(x14))))(k1))))(later(()=>now(now(now(now(k31)(x6))(x12))(x15=>now(now(now(now(k32)(k12))(later(()=>now(now(k33)(k12))(later(()=>now(now(k34)(k12))(later(()=>now(now(k35)(k12))(k36))))))))(later(()=>now(k37)(x15))))(x13)))(x16=>({c:0,f:[later(()=>now(k38)(x16)),later(()=>now(k37)(x16)),later(()=>now(k39)(x16)),x14,later(()=>now(k40)(x16))]})))))(later(()=>({c:0,f:["There is no such lane"]})))))(x17=>x18=>x19=>x20=>x21=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k12))(x20))(""))))(later(()=>now(now(k15)(x20))(""))))(later(()=>({c:0,f:[k16]}))))(later(()=>now(now(now(now(k31)(x6))(x17))(x22=>now(now(k41)(later(()=>now(now(now(now(k32)(k12))(later(()=>now(now(k33)(k12))(later(()=>now(now(k34)(k12))(later(()=>now(now(k35)(k12))(k36))))))))(later(()=>now(k37)(x22))))(x18))))(later(()=>now(now(now(now(k32)(k12))(later(()=>now(now(k33)(k12))(later(()=>now(now(k34)(k12))(later(()=>now(now(k35)(k12))(k36))))))))(later(()=>now(k39)(x22))))(x19)))))(x23=>({c:0,f:[later(()=>now(k38)(x23)),x20,x21,later(()=>now(k42)(x23)),later(()=>now(k40)(x23))]}))))))(x24=>x25=>now(now(now(now(k43)(x26=>now(now(k11)(k12))(k3)))(later(()=>now(now(k23)(x6))(x24))))(x27=>({c:0,f:["There is no such card"]})))(x28=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x28))))(x25))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k37)(x28))))(x25))))(later(()=>now(now(k15)(later(()=>now(k37)(x28))))(x25))))))(later(()=>({c:0,f:[k46]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k12))(later(()=>now(k40)(x28))))(later(()=>now(k30)(x7))))))(later(()=>now(now(k15)(later(()=>now(k40)(x28))))(later(()=>now(k30)(x7))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(k47)(k22))(x29=>now(now(k48)(later(()=>now(now(now(k44)(k12))(later(()=>now(k38)(x29))))(x24))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k38)(x29))))(x24))))(later(()=>now(now(k15)(later(()=>now(k38)(x29))))(x24)))))))(later(()=>now(k29)(x6))))]}))]}))))(later(()=>({c:0,f:[k49]})))))))]})); // Board.rules
 const k1=later(()=>({c:1,f:[]})); // Bool.true
 const k2=later(()=>({c:0,f:[]})); // Bool.false
 const k3=later(()=>null); // Board.State
 const k4=later(()=>null); // Board.Command
-const k5=later(()=>x24=>x25=>x26=>now(now(now(now(now(now(k6)(x27=>now(k44)(k45)))(x26))(x28=>x29=>now(now(now(now(k46)(x30=>now(k44)(k45)))(later(()=>now(k47)(x29))))(x31=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(now(k39)(k8))(x28))(""))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(x28))(""))))(later(()=>now(now(k11)(x28))(""))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k48,"New card",later(()=>({c:1,f:[later(()=>({c:0,f:["Title",x28]})),later(()=>({c:0,f:[]}))]})),later(()=>({c:1,f:[later(()=>now(now(now(now(now(now(k20)(k8))(k8))(k8))(later(()=>now(now(k22)(k8))(k49))))("Add to "))(x31))]})),"en"]}))]}))))(later(()=>({c:0,f:[]})))))(x32=>({c:0,f:[]}))))(x33=>x34=>x35=>now(now(now(now(now(k50)(x36=>x37=>now(k44)(k45)))(later(()=>now(now(k18)(x24))(x33))))(later(()=>now(k47)(x35))))(x38=>x39=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x38))))(x34))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k32)(x38))))(x34))))(later(()=>now(now(k11)(later(()=>now(k32)(x38))))(x34))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(now(k51)(x24))(x33))(x34))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(now(k51)(x24))(x33))(x34))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k52,"Move card",later(()=>({c:1,f:[later(()=>({c:0,f:["Card",x34]})),later(()=>({c:1,f:[later(()=>({c:0,f:["To",x39]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:0,f:[]})),"en"]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k53,"Move card",later(()=>({c:1,f:[later(()=>({c:0,f:["To",x39]})),later(()=>now(k54)(x38))]})),later(()=>({c:1,f:["Move"]})),"en"]}))]})))))))(x40=>x41=>({c:0,f:[]}))))(x42=>x43=>x44=>x45=>x46=>now(now(now(now(k55)(x47=>now(k44)(k45)))(later(()=>now(now(k18)(x24))(x42))))(x48=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(k56)(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x48))))(x43))))(later(()=>now(now(k56)(later(()=>now(now(now(k39)(k8))(later(()=>now(k34)(x48))))(x44))))(later(()=>now(now(now(k10)(k8))(x45))(""))))))))(later(()=>now(now(now(now(k57)(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x48))))(x43))))(later(()=>now(now(k56)(later(()=>now(now(now(k39)(k8))(later(()=>now(k34)(x48))))(x44))))(later(()=>now(now(now(k10)(k8))(x45))(""))))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k32)(x48))))(x43))))(later(()=>now(now(k11)(later(()=>now(k32)(x48))))(x43))))))(later(()=>now(now(now(now(k57)(later(()=>now(now(now(k39)(k8))(later(()=>now(k34)(x48))))(x44))))(later(()=>now(now(now(k10)(k8))(x45))(""))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k34)(x48))))(x44))))(later(()=>now(now(k11)(later(()=>now(k34)(x48))))(x44))))))(later(()=>now(now(k11)(x45))(""))))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(now(k51)(x24))(x42))(x43))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(now(k51)(x24))(x42))(x43))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k48,later(()=>now(now(now(now(now(now(k20)(k8))(k8))(k8))(later(()=>now(now(k22)(k8))(k49))))("Edit card: "))(x43)),later(()=>({c:1,f:[later(()=>({c:0,f:["Title",x45]})),later(()=>({c:1,f:[later(()=>({c:0,f:["Notes",x46]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:1,f:["Save"]})),"en"]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k53,"Edit card",later(()=>({c:1,f:[later(()=>({c:0,f:["New title",x45]})),later(()=>({c:1,f:[later(()=>({c:0,f:["New notes",x46]})),later(()=>now(k54)(x48))]}))]})),later(()=>({c:1,f:["Save"]})),"en"]}))]})))))))(x49=>({c:0,f:[]}))))(x50=>x51=>now(now(now(now(k55)(x52=>now(k44)(k45)))(later(()=>now(now(k18)(x24))(x50))))(x53=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(k56)(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x53))))(x51))))(later(()=>now(now(now(k39)(k8))(later(()=>now(k35)(x53))))(x25))))))(later(()=>now(now(now(now(k57)(later(()=>now(now(now(k39)(k8))(later(()=>now(k32)(x53))))(x51))))(later(()=>now(now(now(k39)(k8))(later(()=>now(k35)(x53))))(x25))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k32)(x53))))(x51))))(later(()=>now(now(k11)(later(()=>now(k32)(x53))))(x51))))))(later(()=>now(now(k40)(later(()=>now(now(now(k10)(k8))(later(()=>now(k35)(x53))))(x25))))(later(()=>now(now(k11)(later(()=>now(k35)(x53))))(x25))))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k9)(later(()=>now(k44)(k45))))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(now(k51)(x24))(x50))(x51))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(now(k51)(x24))(x50))(x51))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k52,later(()=>now(now(now(now(now(now(k20)(k8))(k8))(k8))(later(()=>now(now(k22)(k8))(k49))))("Remove "))(x51)),later(()=>({c:0,f:[]})),later(()=>({c:0,f:[]})),"en"]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k53,"Remove card",later(()=>now(k54)(x53)),later(()=>({c:1,f:["Remove"]})),"en"]}))]})))))))(x54=>({c:0,f:[]})))); // Board.means
-const k6=later(()=>x55=>x56=>x57=>x58=>x59=>x60=>now(now(now(now(now(now(k58)(x61=>now(x55)(x61)))(x56))(x62=>x63=>now(now(x57)(x62))(x63)))(x64=>x65=>x66=>now(now(now(x58)(x64))(x65))(x66)))(x67=>x68=>x69=>x70=>x71=>now(now(now(now(now(x59)(x67))(x68))(x69))(x70))(x71)))(x72=>x73=>now(now(x60)(x72))(x73))); // Board.means.match_8
-const k7=later(()=>null); // Except
-const k8=later(()=>null); // String
-const k9=later(()=>x74=>x75=>x76=>x77=>x78=>now(now(now(now(now(k59)(x74))(x75))(x76))(x79=>now(x77)))(x80=>now(x78))); // ite
-const k10=later(()=>null); // Eq
-const k11=later(()=>now(k60)); // instDecidableEqString
-const k12=later(()=>null); // Bool
-const k13=later(()=>x81=>now(now(now(now(k61)(x82=>now(k12)))(k1))(k2))(x81)); // Bool.not
-const k14=later(()=>x83=>now(now(now(k62)(k63))(k64))(x84=>now(now(k43)(later(()=>now(now(now(k10)(k8))(later(()=>now(k65)(x84))))(x83))))(later(()=>now(now(k11)(later(()=>now(k65)(x84))))(x83))))); // Board.isLane
-const k15=later(()=>now(k66)); // instDecidableEqBool
-const k16=later(()=>x85=>x86=>now(now(now(now(now(k67)(x85))(x87=>now(k12)))(x86))(x88=>now(k1)))(x89=>now(k2))); // Option.isSome
-const k17=later(()=>null); // Board.Task
-const k18=later(()=>x90=>x91=>now(now(now(k68)(k17))(x92=>now(now(k43)(later(()=>now(now(now(k10)(k8))(later(()=>now(k33)(x92))))(x91))))(later(()=>now(now(k11)(later(()=>now(k33)(x92))))(x91)))))(later(()=>now(k24)(x90)))); // Board.State.find
-const k19=later(()=>x93=>field(x93,2)); // Ui.Tx.id
-const k20=later(()=>x94=>x95=>x96=>x97=>field(x97,0)); // HAppend.hAppend
-const k21=later(()=>null); // List
-const k22=later(()=>x98=>x99=>({c:0,f:[x100=>x101=>now(now(now(now(k69)(x98))(x99))(x100))(x101)]})); // instHAppendOfAppend
-const k23=later(()=>x102=>({c:0,f:[later(()=>now(k70)(x102))]})); // List.instAppend
-const k24=later(()=>x103=>field(x103,0)); // Board.State.tasks
-const k25=later(()=>x104=>field(x104,1)); // Ui.Tx.who
-const k26=later(()=>x105=>x106=>x107=>x108=>now(now(now(now(k38)(x109=>now(now(k7)(k8))(k3)))(later(()=>now(now(k18)(x105))(x106))))(x110=>({c:0,f:["There is no such card"]})))(x111=>now(now(now(now(now(k9)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k10)(k12))(later(()=>now(k13)(later(()=>now(x107)(x111))))))(k1))))(later(()=>now(now(k15)(later(()=>now(k13)(later(()=>now(x107)(x111))))))(k1))))(later(()=>({c:0,f:[k41]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(k71)(k17))(k17))(x112=>now(now(now(now(now(k9)(k17))(later(()=>now(now(now(k10)(k8))(later(()=>now(k33)(x112))))(x106))))(later(()=>now(now(k11)(later(()=>now(k33)(x112))))(x106))))(later(()=>now(x108)(x112))))(x112)))(later(()=>now(k24)(x105))))]}))]}))))); // Board.change
-const k27=later(()=>x113=>x114=>field(x114,0)); // BEq.beq
-const k28=later(()=>x115=>x116=>field(x116,2)); // Std.PreorderPackage.toBEq
-const k29=later(()=>x117=>x118=>field(x118,0)); // Std.LinearPreorderPackage.toPreorderPackage
-const k30=later(()=>x119=>x120=>field(x120,0)); // Std.LinearOrderPackage.toLinearPreorderPackage
-const k31=later(()=>now(now(k72)(k8))(later(()=>({c:0,f:[later(()=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)),later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77)),later(()=>(x121=>now(now(k73)(later(()=>now(k78)(k8))))(k79))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),later(()=>(x122=>(x123=>now(now(k73)(later(()=>now(k80)(k8))))(later(()=>now(now(k81)(k8))(k11))))(later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77))))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),k82,later(()=>(x124=>(x125=>(x126=>(x127=>now(now(k73)(later(()=>now(now(k83)(k8))(x126))))(k84))(k82))(later(()=>now(now(k73)(later(()=>now(k78)(k8))))(k79))))(later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77))))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),k85,k86,k87]})),later(()=>(x128=>(x129=>now(now(k73)(later(()=>now(k88)(k8))))(k89))(later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77))))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),k90,k91,k92]})),k93,later(()=>(x130=>(x131=>now(now(now(k94)(k8))(x130))(x131))(later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77))))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),later(()=>(x132=>(x133=>now(now(now(k95)(k8))(x132))(x133))(later(()=>now(now(k73)(later(()=>now(now(k76)(k8))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75))))))(k77))))(later(()=>now(now(k73)(later(()=>now(k74)(k8))))(k75)))),k96,k97]})))); // String.instLinearOrderPackage
-const k32=later(()=>x134=>field(x134,1)); // Board.Task.title
-const k33=later(()=>x135=>field(x135,0)); // Board.Task.key
-const k34=later(()=>x136=>field(x136,2)); // Board.Task.notes
-const k35=later(()=>x137=>field(x137,4)); // Board.Task.by_
-const k36=later(()=>x138=>x139=>now(now(now(now(k61)(x140=>now(k12)))(k2))(x139))(x138)); // Bool.and
-const k37=later(()=>x141=>field(x141,3)); // Board.Task.lane
-const k38=later(()=>x142=>x143=>x144=>x145=>now(now(now(now(now(k98)(k17))(x146=>now(x142)(x146)))(x143))(later(()=>now(x144)(k99))))(x147=>now(x145)(x147))); // Board.change.match_1
-const k39=later(()=>x148=>x149=>x150=>now(k100)(later(()=>now(now(now(k10)(x148))(x149))(x150)))); // Ne
-const k40=later(()=>x151=>x152=>({c:0,f:[later(()=>now(k13)(later(()=>now(now(k43)(x151))(x152)))),later(()=>now(now(k101)(x151))(x152))]})); // instDecidableNot
-const k41=later(()=>"This card was changed before your edit arrived"); // Board.changed
-const k42=later(()=>_=>p=>l=>now(list(items(l).filter(x=>now(now(p)(x)).c===1)))); // List.filter
-const k43=later(()=>x153=>x154=>field(x154,0)); // Decidable.decide
-const k44=later(()=>null); // Option
-const k45=later(()=>null); // Ui.Sentence
-const k46=later(()=>x155=>x156=>x157=>x158=>now(now(now(now(now(k98)(k8))(x159=>now(x155)(x159)))(x156))(later(()=>now(x158)(k99))))(x160=>now(x157)(x160))); // Board.means.match_1
-const k47=later(()=>x161=>now(now(now(now(k102)(k63))(k8))(x162=>now(k103)(x162)))(later(()=>now(now(now(k68)(k63))(x163=>now(now(k43)(later(()=>now(now(now(k10)(k8))(later(()=>now(k65)(x163))))(x161))))(later(()=>now(now(k11)(later(()=>now(k65)(x163))))(x161)))))(k64)))); // Board.laneLabel
-const k48=later(()=>({c:2,f:[]})); // Ui.PlaceKind.form
-const k49=later(()=>({c:0,f:[x164=>x165=>now(now(k104)(x164))(x165)]})); // instAppendString
-const k50=later(()=>x166=>x167=>x168=>x169=>x170=>now(now(now(now(now(k105)(k17))(x171=>now(now(x166)(x171))(x168)))(x167))(x172=>now(now(now(now(now(k105)(k8))(x173=>now(now(x166)(later(()=>({c:1,f:[x172]}))))(x173)))(x168))(x174=>now(now(x169)(x172))(x174)))(x175=>now(now(x170)(later(()=>({c:1,f:[x172]}))))(x168))))(x176=>now(now(x170)(x167))(x168))); // Board.means.match_3
-const k51=later(()=>x177=>x178=>x179=>now(now(now(k106)(k17))(later(()=>now(k24)(x177))))(x180=>now(now(k43)(null))(later(()=>now(now(now(now(k107)(later(()=>now(now(now(k10)(k8))(later(()=>now(k32)(x180))))(x179))))(x181=>now(now(now(k10)(k8))(later(()=>now(k33)(x180))))(x178)))(later(()=>now(now(k11)(later(()=>now(k32)(x180))))(x179))))(x182=>now(now(k11)(later(()=>now(k33)(x180))))(x178)))))); // Board.State.only
-const k52=later(()=>({c:0,f:[]})); // Ui.PlaceKind.action
-const k53=later(()=>({c:3,f:[]})); // Ui.PlaceKind.sheet
-const k54=later(()=>x183=>({c:1,f:[later(()=>({c:0,f:["Card",later(()=>now(k32)(x183))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["In",later(()=>now(now(now(k108)(k8))(later(()=>now(k47)(later(()=>now(k37)(x183))))))(later(()=>now(k37)(x183))))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["Its notes",later(()=>now(k34)(x183))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["Its number",later(()=>now(k33)(x183))]})),later(()=>({c:0,f:[]}))]}))]}))]}))]})); // Board.Task.which
-const k55=later(()=>x184=>x185=>x186=>x187=>now(now(now(now(now(k98)(k17))(x188=>now(x184)(x188)))(x185))(later(()=>now(x187)(k99))))(x189=>now(x186)(x189))); // Board.means.match_6
-const k56=later(()=>null); // Or
-const k57=later(()=>x190=>x191=>x192=>x193=>({c:0,f:[later(()=>now(now(k109)(later(()=>now(now(k43)(x190))(x192))))(later(()=>now(now(k43)(x191))(x193)))),later(()=>now(now(now(now(k110)(x190))(x191))(x192))(x193))]})); // instDecidableOr
-const k58=later(()=>x194=>x195=>x196=>x197=>x198=>x199=>now(now(now(now(now(now(k111)(x194))(x200=>x201=>now(now(x196)(x200))(x201)))(x202=>x203=>x204=>now(now(now(x197)(x202))(x203))(x204)))(x205=>x206=>x207=>x208=>x209=>now(now(now(now(now(x198)(x205))(x206))(x207))(x208))(x209)))(x210=>x211=>now(now(x199)(x210))(x211)))(x195)); // Board.Command.casesOn
-const k59=later(()=>x212=>x213=>x214=>x215=>x216=>now(now(now(now(now(k112)(x217=>null))(later(()=>now(now(k43)(x213))(x214))))(x216))(x215))(later(()=>now(now(k113)(x213))(x214)))); // dite
-const k60=later(()=>a=>b=>decided(now(a)===now(b))); // String.decEq
-const k61=later(()=>x218=>x219=>x220=>x221=>{const m=open(now(x221));switch(m.c){case 0:return now([x218,x219,x220].reduce((f,x)=>now(f)(x),r222));case 1:return now([x218,x219,x220].reduce((f,x)=>now(f)(x),r226));}return none();}); // Bool.rec
-const k62=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return bool(true);return bool(false);}); // List.any
-const k63=later(()=>null); // Board.Lane
-const k64=later(()=>({c:1,f:[later(()=>({c:0,f:["todo","To do"]})),later(()=>({c:1,f:[later(()=>({c:0,f:["doing","Doing"]})),later(()=>({c:1,f:[later(()=>({c:0,f:["review","Review"]})),later(()=>({c:1,f:[later(()=>({c:0,f:["done","Done"]})),later(()=>({c:0,f:[]}))]}))]}))]}))]})); // Board.lanes
-const k65=later(()=>x230=>field(x230,0)); // Board.Lane.key
-const k66=later(()=>x231=>x232=>({c:0,f:[later(()=>now(now(k114)(x231))(x232)),later(()=>now(now(k115)(x231))(x232))]})); // Bool.decEq
-const k67=later(()=>x233=>x234=>x235=>x236=>x237=>now(now(now(now(now(k98)(x233))(x238=>now(x234)(x238)))(x235))(later(()=>now(x237)(k99))))(x239=>now(x236)(x239))); // Option.isSome.match_1
-const k68=later(()=>_=>p=>l=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return {c:1,f:[l.f[0]]};return {c:0,f:[]};}); // List.find?
-const k69=later(()=>x240=>x241=>field(x241,0)); // Append.append
-const k70=later(()=>_=>a=>b=>now(items(a).reduceRight((r,x)=>({c:1,f:[x,r]}),b))); // List.append
-const k71=later(()=>_=>_=>f=>l=>now(list(items(l).map(x=>later(()=>now(f)(x)))))); // List.map
-const k72=later(()=>x242=>x243=>(x244=>(x245=>(x246=>(x247=>(x248=>({c:0,f:[x244,later(()=>now(now(k116)(x242))(x243)),x245,x246,x247,x248]}))(later(()=>now(now(k117)(x242))(x243))))(later(()=>now(now(k118)(x242))(x243))))(later(()=>now(now(k119)(x242))(x243))))(later(()=>now(now(k120)(x242))(x243))))(later(()=>now(now(k121)(x242))(later(()=>now(now(k122)(x242))(x243)))))); // Std.LinearOrderPackage.ofLE
-const k73=later(()=>x249=>x250=>now(x250)); // inferInstance
-const k74=later(()=>null); // LE
-const k75=later(()=>({c:0,f:[k123]})); // String.instLE
-const k76=later(()=>x251=>x252=>now(now(now(k124)(x251))(x251))(later(()=>now(now(k125)(x251))(x252)))); // DecidableLE
-const k77=later(()=>x253=>x254=>({c:0,f:[later(()=>now(k13)(later(()=>now(now(k43)(later(()=>now(now(now(now(k126)(k8))(k79))(x254))(x253))))(later(()=>now(now(k84)(x254))(x253)))))),later(()=>now(now(k127)(x253))(x254))]})); // String.decLE
-const k78=later(()=>null); // LT
-const k79=later(()=>({c:0,f:[x255=>x256=>now(now(now(now(k126)(k128))(k129))(later(()=>now(k130)(x255))))(later(()=>now(k130)(x256)))]})); // String.instLT
-const k80=later(()=>null); // BEq
-const k81=later(()=>x257=>x258=>({c:0,f:[x259=>x260=>now(now(k43)(later(()=>now(now(now(k10)(x257))(x259))(x260))))(later(()=>now(now(x258)(x259))(x260)))]})); // instBEqOfDecidableEq
-const k82=later(()=>null); // String.instLinearOrderPackage._proof_1
-const k83=later(()=>x261=>x262=>now(now(now(k124)(x261))(x261))(later(()=>now(now(k126)(x261))(x262)))); // DecidableLT
-const k84=later(()=>x263=>x264=>now(now(k131)(later(()=>now(k130)(x263))))(later(()=>now(k130)(x264)))); // String.decidableLT
-const k85=later(()=>null); // String.instLinearOrderPackage._proof_2
-const k86=later(()=>null); // String.instLinearOrderPackage._proof_10
-const k87=later(()=>null); // String.instLinearOrderPackage._proof_3
-const k88=later(()=>null); // Ord
-const k89=later(()=>({c:0,f:[k132]})); // String.instOrd
-const k90=later(()=>null); // String.instLinearOrderPackage._proof_4
-const k91=later(()=>null); // String.instLinearOrderPackage._proof_5
-const k92=later(()=>null); // String.instLinearOrderPackage._proof_6
-const k93=later(()=>null); // String.instLinearOrderPackage._proof_7
-const k94=later(()=>x265=>x266=>x267=>({c:0,f:[x268=>x269=>now(now(now(now(now(k9)(x265))(later(()=>now(now(now(now(k125)(x265))(x266))(x268))(x269))))(later(()=>now(now(x267)(x268))(x269))))(x268))(x269)]})); // Min.leftLeaningOfLE
-const k95=later(()=>x270=>x271=>x272=>({c:0,f:[x273=>x274=>now(now(now(now(now(k9)(x270))(later(()=>now(now(now(now(k125)(x270))(x271))(x274))(x273))))(later(()=>now(now(x272)(x274))(x273))))(x273))(x274)]})); // Max.leftLeaningOfLE
-const k96=later(()=>null); // String.instLinearOrderPackage._proof_8
-const k97=later(()=>null); // String.instLinearOrderPackage._proof_9
-const k98=later(()=>x275=>x276=>x277=>x278=>x279=>now(now(now(now(now(k133)(x275))(x276))(x278))(x280=>now(x279)(x280)))(x277)); // Option.casesOn
-const k99=later(()=>now(k134)); // Unit.unit
-const k100=later(()=>x281=>null); // Not
-const k101=later(()=>null); // instDecidableNot._proof_1
-const k102=later(()=>x282=>x283=>x284=>x285=>now(now(now(now(now(k135)(x282))(x286=>now(k44)(x283)))(x285))(x287=>({c:1,f:[later(()=>now(x284)(x287))]})))(x288=>({c:0,f:[]}))); // Option.map
-const k103=later(()=>x289=>field(x289,1)); // Board.Lane.label
-const k104=later(()=>a=>b=>now(a)+now(b)); // String.append
-const k105=later(()=>x290=>x291=>x292=>x293=>now(now(now(now(now(k133)(x290))(x294=>null))(x295=>now(x295)(later(()=>now(now(now(k136)(later(()=>now(now(k137)(later(()=>now(now(now(k138)(k139))(1n))(later(()=>now(k140)(1n))))))(later(()=>now(now(k141)(2n))(0n))))))(later(()=>now(now(now(k138)(k139))(1n))(later(()=>now(k140)(1n))))))(later(()=>({c:0,f:[]})))))))(x296=>x297=>now(x293)(x296)))(x292)); // Board.means._sparseCasesOn_3
-const k106=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===0)return bool(false);return bool(true);}); // List.all
-const k107=later(()=>x298=>x299=>x300=>x301=>({c:0,f:[later(()=>now(now(now(now(now(k59)(k12))(x298))(x300))(x302=>now(now(k43)(later(()=>now(x299)(x302))))(later(()=>now(x301)(x302)))))(x303=>now(k1))),later(()=>now(now(now(now(k142)(x298))(x299))(x300))(x301))]})); // forall_prop_decidable
-const k108=later(()=>x304=>x305=>x306=>now(now(now(now(now(k135)(x304))(x307=>now(x304)))(x305))(x308=>now(x308)))(x309=>now(x306))); // Option.getD
-const k109=later(()=>x310=>x311=>now(now(now(now(k61)(x312=>now(k12)))(x311))(k1))(x310)); // Bool.or
-const k110=later(()=>null); // instDecidableOr._proof_1
-const k111=later(()=>x313=>x314=>x315=>x316=>x317=>x318=>{const m=open(now(x318));switch(m.c){case 0:return now([x313,x314,x315,x316,x317,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r319));case 1:return now([x313,x314,x315,x316,x317,m.f[0],m.f[1],m.f[2]].reduce((f,x)=>now(f)(x),r327));case 2:return now([x313,x314,x315,x316,x317,m.f[0],m.f[1],m.f[2],m.f[3],m.f[4]].reduce((f,x)=>now(f)(x),r336));case 3:return now([x313,x314,x315,x316,x317,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r347));}return none();}); // Board.Command.rec
-const k112=later(()=>x355=>x356=>x357=>x358=>now(now(now(now(k61)(x355))(x357))(x358))(x356)); // Bool.casesOn
-const k113=later(()=>null); // Decidable.reflects_decide
-const k114=later(()=>x359=>x360=>now(now(now(now(k143)(x361=>now(k12)))(x360))(x362=>now(k13)(x359)))(x363=>now(x359))); // Bool.beq
-const k115=later(()=>null); // Bool.decEq._proof_1
-const k116=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_3
-const k117=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_2
-const k118=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_1
-const k119=later(()=>x364=>x365=>field(x365,3)); // Std.Packages.LinearOrderOfLEArgs.max
-const k120=later(()=>x366=>x367=>field(x367,2)); // Std.Packages.LinearOrderOfLEArgs.min
-const k121=later(()=>x368=>x369=>(x370=>(x371=>({c:0,f:[x370,x371,later(()=>now(now(k144)(x368))(x369)),later(()=>now(now(k145)(x368))(x369))]}))(later(()=>now(now(k146)(x368))(x369))))(later(()=>now(now(k147)(x368))(later(()=>now(now(k148)(x368))(x369)))))); // Std.LinearPreorderPackage.ofLE
-const k122=later(()=>x372=>x373=>field(x373,0)); // Std.Packages.LinearOrderOfLEArgs.toLinearPreorderOfLEArgs
-const k123=later(()=>x374=>x375=>now(k100)(later(()=>now(now(now(now(k126)(k8))(k79))(x375))(x374)))); // String.le
-const k124=later(()=>x376=>x377=>x378=>null); // DecidableRel
-const k125=later(()=>x379=>x380=>field(x380,0)); // LE.le
-const k126=later(()=>x381=>x382=>field(x382,0)); // LT.lt
-const k127=later(()=>null); // String.decLE._proof_1
-const k128=later(()=>null); // ByteArray
-const k129=later(()=>({c:0,f:[x383=>x384=>now(now(now(now(k126)(later(()=>now(k149)(k150))))(later(()=>now(now(k151)(k150))(k152))))(later(()=>now(k153)(x383))))(later(()=>now(k153)(x384)))]})); // ByteArray.instLT
-const k130=later(()=>x385=>field(x385,0)); // String.toByteArray
-const k131=later(()=>now(k154)); // ByteArray.instDecidableLT
-const k132=later(()=>x386=>x387=>now(now(now(now(k155)(k128))(k156))(later(()=>now(k130)(x386))))(later(()=>now(k130)(x387)))); // String.compare
-const k133=later(()=>x388=>x389=>x390=>x391=>x392=>{const m=open(now(x392));switch(m.c){case 0:return now([x388,x389,x390,x391].reduce((f,x)=>now(f)(x),r393));case 1:return now([x388,x389,x390,x391,m.f[0]].reduce((f,x)=>now(f)(x),r398));}return none();}); // Option.rec
-const k134=later(()=>({c:0,f:[]})); // PUnit.unit
-const k135=later(()=>x404=>x405=>x406=>x407=>x408=>now(now(now(now(now(k98)(x404))(x409=>now(x405)(x409)))(x406))(later(()=>now(x408)(k99))))(x410=>now(x407)(x410))); // Option.getD.match_1
-const k136=later(()=>null); // Nat.ne_of_beq_eq_false
-const k137=later(()=>a=>b=>((a,b)=>a&b)(now(a),now(b))); // Nat.land
-const k138=later(()=>x411=>x412=>x413=>field(x413,0)); // OfNat.ofNat
-const k139=later(()=>null); // Nat
-const k140=later(()=>x414=>({c:0,f:[x414]})); // instOfNatNat
-const k141=later(()=>a=>b=>((a,b)=>a>>b)(now(a),now(b))); // Nat.shiftRight
-const k142=later(()=>null); // forall_prop_decidable._proof_1
-const k143=later(()=>x415=>x416=>x417=>x418=>now(now(now(now(k112)(x419=>now(x415)(x419)))(x416))(later(()=>now(x417)(k99))))(later(()=>now(x418)(k99)))); // Bool.Internal.and.match_1
-const k144=later(()=>null); // Std.LinearPreorderPackage.ofLE._proof_1
-const k145=later(()=>null); // Std.Packages.LinearPreorderOfLEArgs.le_total
-const k146=later(()=>x420=>x421=>field(x421,1)); // Std.Packages.LinearPreorderOfLEArgs.ord
-const k147=later(()=>x422=>x423=>(x424=>(x425=>(x426=>(x427=>(x428=>({c:0,f:[x424,x425,x426,x427,x428,later(()=>now(now(k157)(x422))(x423)),later(()=>now(now(k158)(x422))(x423)),later(()=>now(now(k159)(x422))(x423))]}))(later(()=>now(now(k160)(x422))(x423))))(later(()=>now(now(k161)(x422))(x423))))(later(()=>now(now(k162)(x422))(x423))))(later(()=>now(now(k163)(x422))(x423))))(later(()=>now(now(k164)(x422))(x423)))); // Std.PreorderPackage.ofLE
-const k148=later(()=>x429=>x430=>field(x430,0)); // Std.Packages.LinearPreorderOfLEArgs.toPreorderOfLEArgs
-const k149=later(()=>null); // Array
-const k150=later(()=>null); // UInt8
-const k151=later(()=>x431=>x432=>({c:0,f:[x433=>x434=>now(now(now(now(k126)(later(()=>now(k21)(x431))))(later(()=>now(now(k165)(x431))(x432))))(later(()=>now(now(k166)(x431))(x433))))(later(()=>now(now(k166)(x431))(x434)))]})); // Array.instLT
-const k152=later(()=>({c:0,f:[k167]})); // instLTUInt8
-const k153=later(()=>x435=>field(x435,0)); // ByteArray.data
-const k154=later(()=>x436=>x437=>now(now(now(now(k168)(later(()=>now(now(now(now(k126)(k128))(k129))(x436))(x437))))(later(()=>now(now(now(now(k126)(later(()=>now(k149)(k150))))(later(()=>now(now(k151)(k150))(k152))))(later(()=>now(k153)(x436))))(later(()=>now(k153)(x437))))))(later(()=>now(now(k169)(x436))(x437))))(later(()=>now(now(now(now(now(now(k170)(k150))(k171))(k152))(k172))(later(()=>now(k153)(x436))))(later(()=>now(k153)(x437)))))); // ByteArray.decidableLT
-const k155=later(()=>x438=>x439=>field(x439,0)); // Ord.compare
-const k156=later(()=>({c:0,f:[k173]})); // ByteArray.instOrd
-const k157=later(()=>null); // Std.PreorderPackage.ofLE._proof_3
-const k158=later(()=>x440=>x441=>field(x441,1)); // Std.Packages.PreorderOfLEArgs.decidableLE
-const k159=later(()=>x442=>x443=>field(x443,5)); // Std.Packages.PreorderOfLEArgs.decidableLT
-const k160=later(()=>null); // Std.PreorderPackage.ofLE._proof_2
-const k161=later(()=>null); // Std.PreorderPackage.ofLE._proof_1
-const k162=later(()=>x444=>x445=>field(x445,3)); // Std.Packages.PreorderOfLEArgs.beq
-const k163=later(()=>x446=>x447=>field(x447,2)); // Std.Packages.PreorderOfLEArgs.lt
-const k164=later(()=>x448=>x449=>field(x449,0)); // Std.Packages.PreorderOfLEArgs.le
-const k165=later(()=>x450=>x451=>({c:0,f:[later(()=>now(now(k174)(x450))(x451))]})); // List.instLT
-const k166=later(()=>x452=>x453=>field(x453,0)); // Array.toList
-const k167=later(()=>x454=>x455=>now(now(now(now(k126)(later(()=>now(k175)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))))(later(()=>now(k176)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))))(later(()=>now(k177)(x454))))(later(()=>now(k177)(x455)))); // UInt8.lt
-const k168=later(()=>x456=>x457=>x458=>x459=>now(now(now(now(k178)(x457))(x456))(x459))(x458)); // decidable_of_iff
-const k169=later(()=>null); // ByteArray.data_lt_data
-const k170=later(()=>x460=>x461=>x462=>x463=>x464=>x465=>now(now(now(now(k168)(later(()=>now(now(now(now(k126)(later(()=>now(k149)(x460))))(later(()=>now(now(k151)(x460))(x462))))(x464))(x465))))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(now(now(now(k179)(x460))(later(()=>now(now(k81)(x460))(x461))))(x464))(x465))(x466=>x467=>now(now(k43)(later(()=>now(now(now(now(k126)(x460))(x462))(x466))(x467))))(later(()=>now(now(x463)(x466))(x467)))))))(k1))))(later(()=>now(now(now(now(now(now(k180)(x460))(x461))(x462))(x463))(x464))(x465))))(later(()=>now(now(k15)(later(()=>now(now(now(now(now(k179)(x460))(later(()=>now(now(k81)(x460))(x461))))(x464))(x465))(x468=>x469=>now(now(k43)(later(()=>now(now(now(now(k126)(x460))(x462))(x468))(x469))))(later(()=>now(now(x463)(x468))(x469)))))))(k1)))); // Array.instDecidableLTOfDecidableEq
-const k171=later(()=>now(k181)); // instDecidableEqUInt8
-const k172=later(()=>x470=>x471=>({c:0,f:[later(()=>now(now(k182)(later(()=>now(k183)(later(()=>now(now(k184)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))(later(()=>now(k177)(x470))))))))(later(()=>now(now(k184)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))(later(()=>now(k177)(x471)))))),later(()=>now(now(k185)(x470))(x471))]})); // UInt8.decLt
-const k173=later(()=>x472=>x473=>now(now(now(now(k155)(later(()=>now(k149)(k150))))(later(()=>now(now(k186)(k150))(k187))))(later(()=>now(k153)(x472))))(later(()=>now(k153)(x473)))); // ByteArray.compare
-const k174=later(()=>x474=>x475=>now(now(k188)(x474))(x476=>x477=>now(now(now(now(k126)(x474))(x475))(x476))(x477))); // List.lt
-const k175=later(()=>null); // BitVec
-const k176=later(()=>x478=>({c:0,f:[x479=>x480=>now(now(now(now(k126)(k139))(k189))(later(()=>now(now(k184)(x478))(x479))))(later(()=>now(now(k184)(x478))(x480)))]})); // instLTBitVec
-const k177=later(()=>x481=>field(x481,0)); // UInt8.toBitVec
-const k178=later(()=>x482=>x483=>x484=>x485=>({c:0,f:[later(()=>now(now(k43)(x482))(x484)),later(()=>now(now(now(now(k190)(x482))(x483))(x484))(x485))]})); // decidable_of_decidable_of_iff
-const k179=later(()=>x486=>x487=>x488=>x489=>x490=>now(now(now(now(now(now(k191)(x486))(x487))(x488))(x489))(x490))(later(()=>now(now(now(k138)(k139))(0n))(later(()=>now(k140)(0n)))))); // Array.lex
-const k180=later(()=>null); // Array.instDecidableLTOfDecidableEq._proof_1
-const k181=later(()=>x491=>x492=>({c:0,f:[later(()=>now(now(k43)(later(()=>now(now(now(k10)(later(()=>now(k175)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))))(later(()=>now(k177)(x491))))(later(()=>now(k177)(x492))))))(later(()=>now(now(now(k192)(later(()=>now(now(now(k138)(k139))(8n))(later(()=>now(k140)(8n))))))(later(()=>now(k177)(x491))))(later(()=>now(k177)(x492)))))),later(()=>now(now(k193)(x491))(x492))]})); // UInt8.decEq
-const k182=later(()=>a=>b=>((a,b)=>bool(a<=b))(now(a),now(b))); // Nat.ble
-const k183=later(()=>n=>now(n)+1n); // Nat.succ
-const k184=later(()=>x493=>x494=>now(now(k194)(later(()=>now(now(now(now(now(now(k195)(k139))(k139))(k139))(later(()=>now(now(now(k196)(k139))(k139))(later(()=>now(now(k197)(k139))(k198))))))(later(()=>now(now(now(k138)(k139))(2n))(later(()=>now(k140)(2n))))))(x493))))(later(()=>now(now(k199)(x493))(x494)))); // BitVec.toNat
-const k185=later(()=>null); // UInt8.decLt._proof_1
-const k186=later(()=>x495=>x496=>({c:0,f:[later(()=>now(now(k200)(x495))(later(()=>now(now(k155)(x495))(x496))))]})); // Array.instOrd
-const k187=later(()=>({c:0,f:[x497=>x498=>now(now(now(now(now(now(k201)(k150))(x497))(x498))(k152))(later(()=>now(now(k172)(x497))(x498))))(k171)]})); // UInt8.instOrd
-const k188=later(()=>null); // List.Lex
-const k189=later(()=>({c:0,f:[k202]})); // instLTNat
-const k190=later(()=>null); // decidable_of_decidable_of_iff._proof_1
-const k191=later(()=>x499=>x500=>x501=>x502=>x503=>now(now(now(now(k203)(k139))(x504=>now(k12)))(x505=>now(now(now(now(now(now(k204)(k139))(k139))(k139))(later(()=>now(now(k205)(k139))(k206))))(later(()=>now(now(k207)(x499))(x501))))(x505)))(x506=>x507=>now(now(now(now(now(k59)(k12))(later(()=>now(now(now(now(k125)(k139))(k208))(later(()=>now(now(k207)(x499))(x501))))(x506))))(later(()=>now(now(k209)(later(()=>now(now(k207)(x499))(x501))))(x506))))(x508=>now(now(k43)(later(()=>now(now(now(now(k126)(k139))(k189))(x506))(later(()=>now(now(k207)(x499))(x502))))))(later(()=>now(now(k210)(x506))(later(()=>now(now(k207)(x499))(x502)))))))(x509=>now(now(now(now(now(k59)(k12))(later(()=>now(now(now(now(k125)(k139))(k208))(later(()=>now(now(k207)(x499))(x502))))(x506))))(later(()=>now(now(k209)(later(()=>now(now(k207)(x499))(x502))))(x506))))(x510=>now(k2)))(x511=>now(now(now(now(now(k59)(k12))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(x503)(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x512=>x513=>now(now(now(now(k126)(k139))(k189))(x513))(later(()=>now(now(k207)(x499))(x512)))))(later(()=>now(k212)(x499))))(x501))(x506))(later(()=>now(now(now(now(now(k213)(x499))(x501))(x502))(x506))(x509))))))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x514=>x515=>now(now(now(now(k126)(k139))(k189))(x515))(later(()=>now(now(k207)(x499))(x514)))))(later(()=>now(k212)(x499))))(x502))(x506))(later(()=>now(now(now(now(now(k214)(x499))(x501))(x502))(x506))(x511))))))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(x503)(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x516=>x517=>now(now(now(now(k126)(k139))(k189))(x517))(later(()=>now(now(k207)(x499))(x516)))))(later(()=>now(k212)(x499))))(x501))(x506))(later(()=>now(now(now(now(now(k213)(x499))(x501))(x502))(x506))(x509))))))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x518=>x519=>now(now(now(now(k126)(k139))(k189))(x519))(later(()=>now(now(k207)(x499))(x518)))))(later(()=>now(k212)(x499))))(x502))(x506))(later(()=>now(now(now(now(now(k214)(x499))(x501))(x502))(x506))(x511))))))))(k1))))(x520=>now(k1)))(x521=>now(now(now(now(now(k59)(k12))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(now(now(k27)(x499))(x500))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x522=>x523=>now(now(now(now(k126)(k139))(k189))(x523))(later(()=>now(now(k207)(x499))(x522)))))(later(()=>now(k212)(x499))))(x501))(x506))(later(()=>now(now(now(now(now(k213)(x499))(x501))(x502))(x506))(x509))))))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x524=>x525=>now(now(now(now(k126)(k139))(k189))(x525))(later(()=>now(now(k207)(x499))(x524)))))(later(()=>now(k212)(x499))))(x502))(x506))(later(()=>now(now(now(now(now(k214)(x499))(x501))(x502))(x506))(x511))))))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(now(now(k27)(x499))(x500))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x526=>x527=>now(now(now(now(k126)(k139))(k189))(x527))(later(()=>now(now(k207)(x499))(x526)))))(later(()=>now(k212)(x499))))(x501))(x506))(later(()=>now(now(now(now(now(k213)(x499))(x501))(x502))(x506))(x509))))))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x499))))(k139))(x499))(x528=>x529=>now(now(now(now(k126)(k139))(k189))(x529))(later(()=>now(now(k207)(x499))(x528)))))(later(()=>now(k212)(x499))))(x502))(x506))(later(()=>now(now(now(now(now(k214)(x499))(x501))(x502))(x506))(x511))))))))(k1))))(x530=>now(now(x507)(later(()=>now(now(now(now(now(now(k215)(k139))(k139))(k139))(later(()=>now(now(k216)(k139))(k217))))(x506))(later(()=>now(now(now(k138)(k139))(1n))(later(()=>now(k140)(1n))))))))(later(()=>now(now(now(now(now(k218)(x499))(x501))(x502))(x506))(x509)))))(x531=>now(k2))))))); // Array.lex.go
-const k192=later(()=>x532=>now(k219)(x532)); // instDecidableEqBitVec
-const k193=later(()=>null); // UInt8.decEq._proof_1
-const k194=later(()=>x533=>x534=>field(x534,0)); // Fin.val
-const k195=later(()=>x535=>x536=>x537=>x538=>field(x538,0)); // HPow.hPow
-const k196=later(()=>x539=>x540=>x541=>({c:0,f:[x542=>x543=>now(now(now(now(now(k220)(x539))(x540))(x541))(x542))(x543)]})); // instHPow
-const k197=later(()=>x544=>x545=>({c:0,f:[x546=>x547=>now(now(now(now(k221)(x544))(x545))(x546))(x547)]})); // instPowNat
-const k198=later(()=>({c:0,f:[k222]})); // instNatPowNat
-const k199=later(()=>x548=>x549=>field(x549,0)); // BitVec.toFin
-const k200=later(()=>x550=>x551=>x552=>x553=>now(now(now(now(now(k223)(x550))(x551))(x552))(x553))(later(()=>now(now(now(k138)(k139))(0n))(later(()=>now(k140)(0n)))))); // Array.compareLex
-const k201=later(()=>x554=>x555=>x556=>x557=>x558=>x559=>now(now(now(now(now(k9)(k224))(later(()=>now(now(now(now(k126)(x554))(x557))(x555))(x556))))(x558))(k225))(later(()=>now(now(now(now(now(k9)(k224))(later(()=>now(now(now(k10)(x554))(x555))(x556))))(later(()=>now(now(x559)(x555))(x556))))(k226))(k227)))); // compareOfLessAndEq
-const k202=later(()=>x560=>x561=>now(now(k228)(later(()=>now(k183)(x560))))(x561)); // Nat.lt
-const k203=later(()=>x562=>x563=>x564=>x565=>x566=>now(now(now(now(now(now(now(k229)(x562))(x563))(x564))(x565))(later(()=>now(k230)(later(()=>now(now(now(now(now(now(k215)(k139))(k139))(k139))(later(()=>now(now(k216)(k139))(k217))))(later(()=>now(x564)(x566))))(later(()=>now(now(now(k138)(k139))(1n))(later(()=>now(k140)(1n))))))))))(x566))(later(()=>now(now(now(k231)(x562))(x564))(x566)))); // WellFounded.Nat.fix
-const k204=later(()=>x567=>x568=>x569=>x570=>field(x570,0)); // HSub.hSub
-const k205=later(()=>x571=>x572=>({c:0,f:[x573=>x574=>now(now(now(now(k232)(x571))(x572))(x573))(x574)]})); // instHSub
-const k206=later(()=>({c:0,f:[k233]})); // instSubNat
-const k207=later(()=>x575=>x576=>now(now(k234)(x575))(later(()=>now(now(k166)(x575))(x576)))); // Array.size
-const k208=later(()=>({c:0,f:[k228]})); // instLENat
-const k209=later(()=>a=>b=>((a,b)=>decided(a<=b))(now(a),now(b))); // Nat.decLe
-const k210=later(()=>a=>b=>((a,b)=>decided(a<b))(now(a),now(b))); // Nat.decLt
-const k211=later(()=>x577=>x578=>x579=>x580=>x581=>field(x581,0)); // GetElem.getElem
-const k212=later(()=>x582=>({c:0,f:[x583=>x584=>x585=>now(now(now(now(k235)(x582))(x583))(x584))(x585)]})); // Array.instGetElemNatLtSize
-const k213=later(()=>null); // Array.lex._proof_2
-const k214=later(()=>null); // Array.lex._proof_4
-const k215=later(()=>x586=>x587=>x588=>x589=>field(x589,0)); // HAdd.hAdd
-const k216=later(()=>x590=>x591=>({c:0,f:[x592=>x593=>now(now(now(now(k236)(x590))(x591))(x592))(x593)]})); // instHAdd
-const k217=later(()=>({c:0,f:[k237]})); // instAddNat
-const k218=later(()=>null); // Array.lex.go._proof_1
-const k219=later(()=>x594=>x595=>x596=>({c:0,f:[later(()=>now(now(k43)(later(()=>now(now(now(k10)(later(()=>now(k238)(later(()=>now(now(now(now(now(now(k195)(k139))(k139))(k139))(later(()=>now(now(now(k196)(k139))(k139))(later(()=>now(now(k197)(k139))(k198))))))(later(()=>now(now(now(k138)(k139))(2n))(later(()=>now(k140)(2n))))))(x594))))))(later(()=>now(now(k199)(x594))(x595))))(later(()=>now(now(k199)(x594))(x596))))))(later(()=>now(now(now(k239)(later(()=>now(now(now(now(now(now(k195)(k139))(k139))(k139))(later(()=>now(now(now(k196)(k139))(k139))(later(()=>now(now(k197)(k139))(k198))))))(later(()=>now(now(now(k138)(k139))(2n))(later(()=>now(k140)(2n))))))(x594))))(later(()=>now(now(k199)(x594))(x595))))(later(()=>now(now(k199)(x594))(x596)))))),later(()=>now(now(now(k240)(x594))(x595))(x596))]})); // BitVec.decEq
-const k220=later(()=>x597=>x598=>x599=>field(x599,0)); // Pow.pow
-const k221=later(()=>x600=>x601=>field(x601,0)); // NatPow.pow
-const k222=later(()=>a=>b=>((a,b)=>a**b)(now(a),now(b))); // Nat.pow
-const k223=later(()=>x602=>x603=>x604=>x605=>now(now(now(now(k203)(k139))(x606=>now(k224)))(x607=>now(now(now(now(now(now(k204)(k139))(k139))(k139))(later(()=>now(now(k205)(k139))(k206))))(later(()=>now(now(k207)(x602))(x604))))(x607)))(x608=>x609=>now(now(now(now(now(k59)(k224))(later(()=>now(now(now(now(k125)(k139))(k208))(later(()=>now(now(k207)(x602))(x604))))(x608))))(later(()=>now(now(k209)(later(()=>now(now(k207)(x602))(x604))))(x608))))(x610=>now(now(now(now(now(k59)(k224))(later(()=>now(now(now(now(k125)(k139))(k208))(later(()=>now(now(k207)(x602))(x605))))(x608))))(later(()=>now(now(k209)(later(()=>now(now(k207)(x602))(x605))))(x608))))(x611=>now(k226)))(x612=>now(k225))))(x613=>now(now(now(now(now(k59)(k224))(later(()=>now(now(now(now(k125)(k139))(k208))(later(()=>now(now(k207)(x602))(x605))))(x608))))(later(()=>now(now(k209)(later(()=>now(now(k207)(x602))(x605))))(x608))))(x614=>now(k227)))(x615=>now(now(now(now(now(k241)(x616=>now(k224)))(later(()=>now(now(x603)(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x602))))(k139))(x602))(x617=>x618=>now(now(now(now(k126)(k139))(k189))(x618))(later(()=>now(now(k207)(x602))(x617)))))(later(()=>now(k212)(x602))))(x604))(x608))(later(()=>now(now(now(now(now(k242)(x602))(x604))(x605))(x608))(x613))))))(later(()=>now(now(now(now(now(now(now(now(k211)(later(()=>now(k149)(x602))))(k139))(x602))(x619=>x620=>now(now(now(now(k126)(k139))(k189))(x620))(later(()=>now(now(k207)(x602))(x619)))))(later(()=>now(k212)(x602))))(x605))(x608))(later(()=>now(now(now(now(now(k243)(x602))(x604))(x605))(x608))(x615))))))))(x621=>now(k225)))(x622=>now(now(x609)(later(()=>now(now(now(now(now(now(k215)(k139))(k139))(k139))(later(()=>now(now(k216)(k139))(k217))))(x608))(later(()=>now(now(now(k138)(k139))(1n))(later(()=>now(k140)(1n))))))))(later(()=>now(now(now(now(now(k244)(x602))(x604))(x605))(x608))(x613)))))(x623=>now(k227)))))); // Array.compareLex.go
-const k224=later(()=>null); // Ordering
-const k225=later(()=>({c:0,f:[]})); // Ordering.lt
-const k226=later(()=>({c:1,f:[]})); // Ordering.eq
-const k227=later(()=>({c:2,f:[]})); // Ordering.gt
-const k228=later(()=>null); // Nat.le
-const k229=later(()=>x624=>x625=>x626=>x627=>x628=>now(now(now(now(k245)(x629=>null))(x630=>x631=>now(now(k246)(later(()=>now(x625)(x630))))(later(()=>now(now(now(now(k247)(x624))(x626))(x630))(x631)))))(x632=>x633=>x634=>x635=>now(now(x627)(x634))(x636=>x637=>now(now(x633)(x636))(later(()=>now(now(now(now(now(now(now(k248)(x624))(x626))(x632))(x634))(x635))(x636))(x637))))))(x628)); // WellFounded.Nat.fix.go
-const k230=later(()=>x638=>now(now(now(now(now(k9)(k139))(later(()=>now(now(now(k10)(k12))(later(()=>now(now(k249)(x638))(x638))))(k1))))(later(()=>now(now(k15)(later(()=>now(now(k249)(x638))(x638))))(k1))))(x638))(x638)); // WellFounded.Nat.eager
-const k231=later(()=>null); // WellFounded.Nat.fix._proof_2
-const k232=later(()=>x639=>x640=>field(x640,0)); // Sub.sub
-const k233=later(()=>a=>b=>((a,b)=>a<b?0n:a-b)(now(a),now(b))); // Nat.sub
-const k234=later(()=>_=>l=>BigInt(items(l).length)); // List.length
-const k235=later(()=>x641=>x642=>x643=>x644=>now(now(now(k250)(x641))(later(()=>now(now(k166)(x641))(x642))))(later(()=>({c:0,f:[x643,x644]})))); // Array.getInternal
-const k236=later(()=>x645=>x646=>field(x646,0)); // Add.add
-const k237=later(()=>a=>b=>((a,b)=>a+b)(now(a),now(b))); // Nat.add
-const k238=later(()=>null); // Fin
-const k239=later(()=>x647=>x648=>x649=>({c:0,f:[later(()=>now(now(k43)(later(()=>now(now(now(k10)(k139))(later(()=>now(now(k194)(x647))(x648))))(later(()=>now(now(k194)(x647))(x649))))))(later(()=>now(now(k251)(later(()=>now(now(k194)(x647))(x648))))(later(()=>now(now(k194)(x647))(x649)))))),later(()=>now(now(now(k252)(x647))(x648))(x649))]})); // instDecidableEqFin
-const k240=later(()=>null); // BitVec.decEq._proof_1
-const k241=later(()=>x650=>x651=>x652=>x653=>x654=>now(now(now(now(now(k253)(x655=>now(x650)(x655)))(x651))(later(()=>now(x652)(k99))))(later(()=>now(x653)(k99))))(later(()=>now(x654)(k99)))); // Array.compareLex.match_1
-const k242=later(()=>null); // Array.compareLex._proof_4
-const k243=later(()=>null); // Array.compareLex._proof_6
-const k244=later(()=>null); // Array.compareLex.go._proof_1
-const k245=later(()=>x656=>x657=>x658=>x659=>{const m=open(now(x659));switch(m.c){case 0:return now([x656,x657,x658].reduce((f,x)=>now(f)(x),r660));case 1:return now([x656,x657,x658,m.f[0]].reduce((f,x)=>now(f)(x),r664));}return none();}); // Nat.rec
-const k246=later(()=>x669=>x670=>now(now(k254)(x671=>now(x669)))(x670)); // False.elim
-const k247=later(()=>null); // WellFounded.Nat.fix.go._proof_1
-const k248=later(()=>null); // WellFounded.Nat.fix._proof_1
-const k249=later(()=>a=>b=>((a,b)=>bool(a===b))(now(a),now(b))); // Nat.beq
-const k250=later(()=>x672=>x673=>x674=>now(now(now(now(now(k255)(x672))(x675=>null))(x673))(later(()=>now(k256)(x672))))(x674)); // List.get
-const k251=later(()=>now(k257)); // instDecidableEqNat
-const k252=later(()=>null); // instDecidableEqFin._proof_1
-const k253=later(()=>x676=>x677=>x678=>x679=>x680=>now(now(now(now(now(k258)(x676))(x678))(x679))(x680))(x677)); // Ordering.casesOn
-const k254=later(()=>x681=>x682=>none()); // False.rec
-const k255=later(()=>x683=>x684=>x685=>x686=>field(later(()=>now(now(now(now(k259)(x683))(x684))(x685))(x686)),0)); // List.brecOn
-const k256=later(()=>x687=>x688=>x689=>x690=>now(now(now(now(now(now(now(k260)(x687))(x691=>x692=>null))(x688))(x690))(x693=>x694=>x695=>x696=>now(x693)))(x697=>x698=>x699=>x700=>x701=>field(x701,0)(later(()=>({c:0,f:[x699,later(()=>now(now(now(k261)(later(()=>now(k183)(x699))))(later(()=>now(now(k234)(x687))(x698))))(x700))]})))))(x689)); // List.get._f
-const k257=later(()=>a=>b=>((a,b)=>decided(a===b))(now(a),now(b))); // Nat.decEq
-const k258=later(()=>x702=>x703=>x704=>x705=>x706=>{const m=open(now(x706));switch(m.c){case 0:return now([x702,x703,x704,x705].reduce((f,x)=>now(f)(x),r707));case 1:return now([x702,x703,x704,x705].reduce((f,x)=>now(f)(x),r712));case 2:return now([x702,x703,x704,x705].reduce((f,x)=>now(f)(x),r717));}return none();}); // Ordering.rec
-const k259=later(()=>x722=>x723=>x724=>x725=>now(now(now(now(now(k262)(x722))(x726=>now(now(k263)(later(()=>now(x723)(x726))))(later(()=>now(now(now(k264)(x722))(x723))(x726)))))(later(()=>({c:0,f:[later(()=>now(now(x725)(later(()=>({c:0,f:[]}))))(k134)),k134]}))))(x727=>x728=>x729=>({c:0,f:[later(()=>now(now(x725)(later(()=>({c:1,f:[x727,x728]}))))(x729)),x729]})))(x724)); // List.brecOn.go
-const k260=later(()=>x730=>x731=>x732=>x733=>x734=>x735=>now(now(now(now(now(now(k265)(x730))(x736=>null))(x732))(x737=>now(now(k246)(later(()=>now(now(x731)(later(()=>({c:0,f:[]}))))(x737))))(later(()=>now(now(now(now(k266)(later(()=>now(now(k234)(x730))(later(()=>({c:0,f:[]}))))))(x738=>now(k267)))(x737))(x739=>x740=>now(now(now(now(now(now(now(now(k268)(later(()=>now(k183)(x739))))(x741=>x742=>null))(later(()=>now(now(k234)(x730))(later(()=>({c:0,f:[]}))))))(x740))(x743=>now(now(k246)(null))(later(()=>now(now(now(now(now(k269)(k139))(k270))(0n))(later(()=>now(k183)(x739))))(x743)))))(x744=>x745=>x746=>now(now(k246)(null))(later(()=>now(now(now(now(now(k269)(k139))(k270))(0n))(later(()=>now(k183)(x744))))(x746)))))(later(()=>({c:0,f:[]}))))(later(()=>({c:0,f:[]}))))))))(x747=>x748=>x749=>now(now(now(now(k266)(later(()=>now(now(k234)(x730))(later(()=>({c:1,f:[x747,x748]}))))))(x750=>now(now(x731)(later(()=>({c:1,f:[x747,x748]}))))(x750)))(x749))(x751=>x752=>now(now(now(now(now(k271)(x753=>null))(x751))(x754=>now(now(now(x734)(x747))(x748))(x754)))(x755=>x756=>now(now(now(now(x735)(x747))(x748))(x755))(x756)))(x752))))(x733)); // List.get.match_1
-const k261=later(()=>null); // Nat.le_of_succ_le_succ
-const k262=later(()=>x757=>x758=>x759=>x760=>x761=>{const m=open(now(x761));switch(m.c){case 0:return now([x757,x758,x759,x760].reduce((f,x)=>now(f)(x),r762));case 1:return now([x757,x758,x759,x760,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r767));}return none();}); // List.rec
-const k263=later(()=>null); // PProd
-const k264=later(()=>x774=>x775=>x776=>now(now(now(now(now(k262)(x774))(x777=>null))(k272))(x778=>x779=>x780=>now(now(k263)(later(()=>now(x775)(x779))))(x780)))(x776)); // List.below
-const k265=later(()=>x781=>x782=>x783=>x784=>x785=>now(now(now(now(now(k262)(x781))(x782))(x784))(x786=>x787=>x788=>now(now(x785)(x786))(x787)))(x783)); // List.casesOn
-const k266=later(()=>x789=>x790=>x791=>x792=>now(now(now(now(k273)(x789))(x790))(x793=>x794=>now(now(x792)(x793))(x794)))(x791)); // Fin.casesOn
-const k267=later(()=>null); // False
-const k268=later(()=>x795=>x796=>x797=>x798=>x799=>x800=>now(now(now(now(now(now(k274)(x795))(x796))(x799))(x801=>x802=>x803=>now(now(x800)(x801))(x802)))(x797))(x798)); // Nat.le.casesOn
-const k269=later(()=>null); // noConfusion_of_Nat
-const k270=later(()=>x804=>now(now(now(now(k271)(x805=>now(k139)))(x804))(0n))(x806=>1n)); // Nat.ctorIdx
-const k271=later(()=>x807=>x808=>x809=>x810=>now(now(now(now(k245)(x807))(x809))(x811=>x812=>now(x810)(x811)))(x808)); // Nat.casesOn
-const k272=later(()=>null); // PUnit
-const k273=later(()=>x813=>x814=>x815=>x816=>{const m=open(now(x816));switch(m.c){case 0:return now([x813,x814,x815,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r817));}return none();}); // Fin.rec
-const k274=later(()=>x823=>x824=>x825=>x826=>x827=>x828=>none()); // Nat.le.rec
+const k5=later(()=>x30=>x31=>x32=>x33=>now(now(now(now(now(now(k10)(x34=>now(k50)(k51)))(x33))(x35=>x36=>now(now(now(now(k52)(x37=>now(k50)(k51)))(later(()=>now(now(k53)(x30))(x36))))(x38=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(now(k44)(k12))(x35))(""))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(x35))(""))))(later(()=>now(now(k15)(x35))(""))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k54,later(()=>now(k55)(x30)),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k56)(x30)),x35]})),later(()=>({c:0,f:[]}))]})),later(()=>({c:1,f:[later(()=>now(now(now(now(now(now(k25)(k12))(k12))(k12))(later(()=>now(now(k27)(k12))(k57))))(later(()=>now(k58)(x30))))(x38))]}))]}))]}))))(later(()=>({c:0,f:[]})))))(x39=>({c:0,f:[]}))))(x40=>x41=>x42=>now(now(now(now(now(k59)(x43=>x44=>now(k50)(k51)))(later(()=>now(now(k23)(x31))(x40))))(later(()=>now(now(k53)(x30))(x42))))(x45=>x46=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x45))))(x41))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k37)(x45))))(x41))))(later(()=>now(now(k15)(later(()=>now(k37)(x45))))(x41))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(now(k60)(x31))(x40))(x41))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(now(k60)(x31))(x40))(x41))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k61,later(()=>now(k62)(x30)),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k63)(x30)),x41]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k64)(x30)),x46]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:0,f:[]}))]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k65,later(()=>now(k62)(x30)),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k64)(x30)),x46]})),later(()=>now(now(k66)(x45))(x30))]})),later(()=>({c:1,f:[later(()=>now(k67)(x30))]}))]}))]})))))))(x47=>x48=>({c:0,f:[]}))))(x49=>x50=>x51=>x52=>x53=>now(now(now(now(k68)(x54=>now(k50)(k51)))(later(()=>now(now(k23)(x31))(x49))))(x55=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(k69)(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x55))))(x50))))(later(()=>now(now(k69)(later(()=>now(now(now(k44)(k12))(later(()=>now(k39)(x55))))(x51))))(later(()=>now(now(now(k14)(k12))(x52))(""))))))))(later(()=>now(now(now(now(k70)(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x55))))(x50))))(later(()=>now(now(k69)(later(()=>now(now(now(k44)(k12))(later(()=>now(k39)(x55))))(x51))))(later(()=>now(now(now(k14)(k12))(x52))(""))))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k37)(x55))))(x50))))(later(()=>now(now(k15)(later(()=>now(k37)(x55))))(x50))))))(later(()=>now(now(now(now(k70)(later(()=>now(now(now(k44)(k12))(later(()=>now(k39)(x55))))(x51))))(later(()=>now(now(now(k14)(k12))(x52))(""))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k39)(x55))))(x51))))(later(()=>now(now(k15)(later(()=>now(k39)(x55))))(x51))))))(later(()=>now(now(k15)(x52))(""))))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(now(k60)(x31))(x49))(x50))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(now(k60)(x31))(x49))(x50))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k54,later(()=>now(now(now(now(now(now(k25)(k12))(k12))(k12))(later(()=>now(now(k27)(k12))(k57))))(later(()=>now(k71)(x30))))(x50)),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k56)(x30)),x52]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k72)(x30)),x53]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:1,f:[later(()=>now(k73)(x30))]}))]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k65,later(()=>now(k74)(x30)),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k75)(x30)),x52]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k76)(x30)),x53]})),later(()=>now(now(k66)(x55))(x30))]}))]})),later(()=>({c:1,f:[later(()=>now(k73)(x30))]}))]}))]})))))))(x56=>({c:0,f:[]}))))(x57=>x58=>now(now(now(now(k68)(x59=>now(k50)(k51)))(later(()=>now(now(k23)(x31))(x57))))(x60=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(k69)(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x60))))(x58))))(later(()=>now(now(now(k44)(k12))(later(()=>now(k40)(x60))))(x32))))))(later(()=>now(now(now(now(k70)(later(()=>now(now(now(k44)(k12))(later(()=>now(k37)(x60))))(x58))))(later(()=>now(now(now(k44)(k12))(later(()=>now(k40)(x60))))(x32))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k37)(x60))))(x58))))(later(()=>now(now(k15)(later(()=>now(k37)(x60))))(x58))))))(later(()=>now(now(k45)(later(()=>now(now(now(k14)(k12))(later(()=>now(k40)(x60))))(x32))))(later(()=>now(now(k15)(later(()=>now(k40)(x60))))(x32))))))))(later(()=>({c:0,f:[]}))))(later(()=>now(now(now(now(now(k13)(later(()=>now(k50)(k51))))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(now(k60)(x31))(x57))(x58))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(now(k60)(x31))(x57))(x58))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k61,later(()=>now(now(now(now(now(now(k25)(k12))(k12))(k12))(later(()=>now(now(k27)(k12))(k57))))(later(()=>now(k77)(x30))))(x58)),later(()=>({c:0,f:[]})),later(()=>({c:0,f:[]}))]}))]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k65,later(()=>now(k78)(x30)),later(()=>now(now(k66)(x60))(x30)),later(()=>({c:1,f:[later(()=>now(k79)(x30))]}))]}))]})))))))(x61=>({c:0,f:[]})))); // Board.means
+const k6=later(()=>x62=>now(now(now(now(now(k13)(k80))(later(()=>now(now(now(k14)(k12))(x62))("de"))))(later(()=>now(now(k15)(x62))("de"))))(k81))(k82)); // Board.words
+const k7=later(()=>x63=>field(x63,1)); // Ui.Reader.lang
+const k8=later(()=>x64=>field(x64,0)); // Ui.Reader.who
+const k9=later(()=>x65=>x66=>x67=>x68=>now(now(now(now(now(now(k10)(x69=>now(k50)(k12)))(x68))(x70=>x71=>now(now(now(now(now(k13)(later(()=>now(k50)(k12))))(later(()=>now(now(now(k14)(k12))(x70))(""))))(later(()=>now(now(k15)(x70))(""))))(later(()=>({c:1,f:[later(()=>now(k83)(x65))]}))))(later(()=>({c:0,f:[]})))))(x72=>x73=>x74=>({c:0,f:[]})))(x75=>x76=>x77=>x78=>x79=>now(now(now(now(now(k13)(later(()=>now(k50)(k12))))(later(()=>now(now(now(k14)(k12))(x78))(""))))(later(()=>now(now(k15)(x78))(""))))(later(()=>({c:1,f:[later(()=>now(k83)(x65))]}))))(later(()=>({c:0,f:[]})))))(x80=>x81=>now(now(now(now(k68)(x82=>now(k50)(k12)))(later(()=>now(now(k23)(x66))(x80))))(x83=>now(now(now(now(now(k13)(later(()=>now(k50)(k12))))(later(()=>now(now(now(k14)(k12))(later(()=>now(k40)(x83))))(x67))))(later(()=>now(now(k15)(later(()=>now(k40)(x83))))(x67))))(later(()=>({c:0,f:[]}))))(later(()=>({c:1,f:[later(()=>now(k84)(x65))]})))))(x84=>({c:0,f:[]})))); // Board.why
+const k10=later(()=>x85=>x86=>x87=>x88=>x89=>x90=>now(now(now(now(now(now(k85)(x91=>now(x85)(x91)))(x86))(x92=>x93=>now(now(x87)(x92))(x93)))(x94=>x95=>x96=>now(now(now(x88)(x94))(x95))(x96)))(x97=>x98=>x99=>x100=>x101=>now(now(now(now(now(x89)(x97))(x98))(x99))(x100))(x101)))(x102=>x103=>now(now(x90)(x102))(x103))); // Board.means.match_8
+const k11=later(()=>null); // Except
+const k12=later(()=>null); // String
+const k13=later(()=>x104=>x105=>x106=>x107=>x108=>now(now(now(now(now(k86)(x104))(x105))(x106))(x109=>now(x107)))(x110=>now(x108))); // ite
+const k14=later(()=>null); // Eq
+const k15=later(()=>now(k87)); // instDecidableEqString
+const k16=later(()=>"A card needs a title"); // Board.untitled
+const k17=later(()=>null); // Bool
+const k18=later(()=>x111=>now(now(now(now(k88)(x112=>now(k17)))(k1))(k2))(x111)); // Bool.not
+const k19=later(()=>x113=>now(now(now(k89)(k90))(later(()=>now(k91)(k82))))(x114=>now(now(k48)(later(()=>now(now(now(k14)(k12))(later(()=>now(k92)(x114))))(x113))))(later(()=>now(now(k15)(later(()=>now(k92)(x114))))(x113))))); // Board.isLane
+const k20=later(()=>now(k93)); // instDecidableEqBool
+const k21=later(()=>x115=>x116=>now(now(now(now(now(k94)(x115))(x117=>now(k17)))(x116))(x118=>now(k1)))(x119=>now(k2))); // Option.isSome
+const k22=later(()=>null); // Board.Task
+const k23=later(()=>x120=>x121=>now(now(now(k95)(k22))(x122=>now(now(k48)(later(()=>now(now(now(k14)(k12))(later(()=>now(k38)(x122))))(x121))))(later(()=>now(now(k15)(later(()=>now(k38)(x122))))(x121)))))(later(()=>now(k29)(x120)))); // Board.State.find
+const k24=later(()=>x123=>field(x123,2)); // Ui.Tx.id
+const k25=later(()=>x124=>x125=>x126=>x127=>field(x127,0)); // HAppend.hAppend
+const k26=later(()=>null); // List
+const k27=later(()=>x128=>x129=>({c:0,f:[x130=>x131=>now(now(now(now(k96)(x128))(x129))(x130))(x131)]})); // instHAppendOfAppend
+const k28=later(()=>x132=>({c:0,f:[later(()=>now(k97)(x132))]})); // List.instAppend
+const k29=later(()=>x133=>field(x133,0)); // Board.State.tasks
+const k30=later(()=>x134=>field(x134,1)); // Ui.Tx.who
+const k31=later(()=>x135=>x136=>x137=>x138=>now(now(now(now(k43)(x139=>now(now(k11)(k12))(k3)))(later(()=>now(now(k23)(x135))(x136))))(x140=>({c:0,f:["There is no such card"]})))(x141=>now(now(now(now(now(k13)(later(()=>now(now(k11)(k12))(k3))))(later(()=>now(now(now(k14)(k17))(later(()=>now(k18)(later(()=>now(x137)(x141))))))(k1))))(later(()=>now(now(k20)(later(()=>now(k18)(later(()=>now(x137)(x141))))))(k1))))(later(()=>({c:0,f:[k46]}))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(k98)(k22))(k22))(x142=>now(now(now(now(now(k13)(k22))(later(()=>now(now(now(k14)(k12))(later(()=>now(k38)(x142))))(x136))))(later(()=>now(now(k15)(later(()=>now(k38)(x142))))(x136))))(later(()=>now(x138)(x142))))(x142)))(later(()=>now(k29)(x135))))]}))]}))))); // Board.change
+const k32=later(()=>x143=>x144=>field(x144,0)); // BEq.beq
+const k33=later(()=>x145=>x146=>field(x146,2)); // Std.PreorderPackage.toBEq
+const k34=later(()=>x147=>x148=>field(x148,0)); // Std.LinearPreorderPackage.toPreorderPackage
+const k35=later(()=>x149=>x150=>field(x150,0)); // Std.LinearOrderPackage.toLinearPreorderPackage
+const k36=later(()=>now(now(k99)(k12))(later(()=>({c:0,f:[later(()=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)),later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104)),later(()=>(x151=>now(now(k100)(later(()=>now(k105)(k12))))(k106))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),later(()=>(x152=>(x153=>now(now(k100)(later(()=>now(k107)(k12))))(later(()=>now(now(k108)(k12))(k15))))(later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104))))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),k109,later(()=>(x154=>(x155=>(x156=>(x157=>now(now(k100)(later(()=>now(now(k110)(k12))(x156))))(k111))(k109))(later(()=>now(now(k100)(later(()=>now(k105)(k12))))(k106))))(later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104))))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),k112,k113,k114]})),later(()=>(x158=>(x159=>now(now(k100)(later(()=>now(k115)(k12))))(k116))(later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104))))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),k117,k118,k119]})),k120,later(()=>(x160=>(x161=>now(now(now(k121)(k12))(x160))(x161))(later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104))))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),later(()=>(x162=>(x163=>now(now(now(k122)(k12))(x162))(x163))(later(()=>now(now(k100)(later(()=>now(now(k103)(k12))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102))))))(k104))))(later(()=>now(now(k100)(later(()=>now(k101)(k12))))(k102)))),k123,k124]})))); // String.instLinearOrderPackage
+const k37=later(()=>x164=>field(x164,1)); // Board.Task.title
+const k38=later(()=>x165=>field(x165,0)); // Board.Task.key
+const k39=later(()=>x166=>field(x166,2)); // Board.Task.notes
+const k40=later(()=>x167=>field(x167,4)); // Board.Task.by_
+const k41=later(()=>x168=>x169=>now(now(now(now(k88)(x170=>now(k17)))(k2))(x169))(x168)); // Bool.and
+const k42=later(()=>x171=>field(x171,3)); // Board.Task.lane
+const k43=later(()=>x172=>x173=>x174=>x175=>now(now(now(now(now(k125)(k22))(x176=>now(x172)(x176)))(x173))(later(()=>now(x174)(k126))))(x177=>now(x175)(x177))); // Board.change.match_1
+const k44=later(()=>x178=>x179=>x180=>now(k127)(later(()=>now(now(now(k14)(x178))(x179))(x180)))); // Ne
+const k45=later(()=>x181=>x182=>({c:0,f:[later(()=>now(k18)(later(()=>now(now(k48)(x181))(x182)))),later(()=>now(now(k128)(x181))(x182))]})); // instDecidableNot
+const k46=later(()=>"This card was changed before your edit arrived"); // Board.changed
+const k47=later(()=>_=>p=>l=>now(list(items(l).filter(x=>now(now(p)(x)).c===1)))); // List.filter
+const k48=later(()=>x183=>x184=>field(x184,0)); // Decidable.decide
+const k49=later(()=>"Only whoever wrote a card can remove it"); // Board.notYours
+const k50=later(()=>null); // Option
+const k51=later(()=>null); // Ui.Sentence
+const k52=later(()=>x185=>x186=>x187=>x188=>now(now(now(now(now(k125)(k12))(x189=>now(x185)(x189)))(x186))(later(()=>now(x188)(k126))))(x190=>now(x187)(x190))); // Board.means.match_1
+const k53=later(()=>x191=>x192=>now(now(now(now(k129)(k90))(k12))(x193=>now(k130)(x193)))(later(()=>now(now(now(k95)(k90))(x194=>now(now(k48)(later(()=>now(now(now(k14)(k12))(later(()=>now(k92)(x194))))(x192))))(later(()=>now(now(k15)(later(()=>now(k92)(x194))))(x192)))))(later(()=>now(k91)(x191)))))); // Board.laneLabel
+const k54=later(()=>({c:2,f:[]})); // Ui.PlaceKind.form
+const k55=later(()=>x195=>field(x195,14)); // Board.Words.newCard
+const k56=later(()=>x196=>field(x196,9)); // Board.Words.title
+const k57=later(()=>({c:0,f:[x197=>x198=>now(now(k131)(x197))(x198)]})); // instAppendString
+const k58=later(()=>x199=>field(x199,15)); // Board.Words.addTo
+const k59=later(()=>x200=>x201=>x202=>x203=>x204=>now(now(now(now(now(k132)(k22))(x205=>now(now(x200)(x205))(x202)))(x201))(x206=>now(now(now(now(now(k132)(k12))(x207=>now(now(x200)(later(()=>({c:1,f:[x206]}))))(x207)))(x202))(x208=>now(now(x203)(x206))(x208)))(x209=>now(now(x204)(later(()=>({c:1,f:[x206]}))))(x202))))(x210=>now(now(x204)(x201))(x202))); // Board.means.match_3
+const k60=later(()=>x211=>x212=>x213=>now(now(now(k133)(k22))(later(()=>now(k29)(x211))))(x214=>now(now(k48)(null))(later(()=>now(now(now(now(k134)(later(()=>now(now(now(k14)(k12))(later(()=>now(k37)(x214))))(x213))))(x215=>now(now(now(k14)(k12))(later(()=>now(k38)(x214))))(x212)))(later(()=>now(now(k15)(later(()=>now(k37)(x214))))(x213))))(x216=>now(now(k15)(later(()=>now(k38)(x214))))(x212)))))); // Board.State.only
+const k61=later(()=>({c:0,f:[]})); // Ui.PlaceKind.action
+const k62=later(()=>x217=>field(x217,16)); // Board.Words.moveCard
+const k63=later(()=>x218=>field(x218,5)); // Board.Words.card
+const k64=later(()=>x219=>field(x219,13)); // Board.Words.to_
+const k65=later(()=>({c:3,f:[]})); // Ui.PlaceKind.sheet
+const k66=later(()=>x220=>x221=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k63)(x221)),later(()=>now(k37)(x220))]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k135)(x221)),later(()=>now(now(now(k136)(k12))(later(()=>now(now(k53)(x221))(later(()=>now(k42)(x220))))))(later(()=>now(k42)(x220))))]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k137)(x221)),later(()=>now(k39)(x220))]})),later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k138)(x221)),later(()=>now(k38)(x220))]})),later(()=>({c:0,f:[]}))]}))]}))]}))]})); // Board.Task.which
+const k67=later(()=>x222=>field(x222,17)); // Board.Words.move
+const k68=later(()=>x223=>x224=>x225=>x226=>now(now(now(now(now(k125)(k22))(x227=>now(x223)(x227)))(x224))(later(()=>now(x226)(k126))))(x228=>now(x225)(x228))); // Board.means.match_6
+const k69=later(()=>null); // Or
+const k70=later(()=>x229=>x230=>x231=>x232=>({c:0,f:[later(()=>now(now(k139)(later(()=>now(now(k48)(x229))(x231))))(later(()=>now(now(k48)(x230))(x232)))),later(()=>now(now(now(now(k140)(x229))(x230))(x231))(x232))]})); // instDecidableOr
+const k71=later(()=>x233=>field(x233,18)); // Board.Words.editing
+const k72=later(()=>x234=>field(x234,10)); // Board.Words.notes
+const k73=later(()=>x235=>field(x235,20)); // Board.Words.save
+const k74=later(()=>x236=>field(x236,19)); // Board.Words.editCard
+const k75=later(()=>x237=>field(x237,11)); // Board.Words.newTitle
+const k76=later(()=>x238=>field(x238,12)); // Board.Words.newNotes
+const k77=later(()=>x239=>field(x239,21)); // Board.Words.removing
+const k78=later(()=>x240=>field(x240,22)); // Board.Words.removeCard
+const k79=later(()=>x241=>field(x241,23)); // Board.Words.remove
+const k80=later(()=>null); // Board.Words
+const k81=later(()=>({c:0,f:["de","Zu tun","In Arbeit","Prüfung","Fertig","Karte","Liegt in","Ihre Notizen","Ihre Nummer","Titel","Notizen","Neuer Titel","Neue Notizen","Nach","Neue Karte","Anlegen unter ","Karte verschieben","Verschieben","Karte bearbeiten: ","Karte bearbeiten","Speichern","Entfernen: ","Karte entfernen","Entfernen","Eine Karte braucht einen Titel","Nur wer eine Karte geschrieben hat, kann sie entfernen","Diese Karte wurde geändert, bevor deine Änderung ankam"]})); // Board.german
+const k82=later(()=>({c:0,f:["en","To do","Doing","Review","Done","Card","In","Its notes","Its number","Title","Notes","New title","New notes","To","New card","Add to ","Move card","Move","Edit card: ","Edit card","Save","Remove ","Remove card","Remove",k16,k49,k46]})); // Board.english
+const k83=later(()=>x242=>field(x242,24)); // Board.Words.untitled
+const k84=later(()=>x243=>field(x243,25)); // Board.Words.notYours
+const k85=later(()=>x244=>x245=>x246=>x247=>x248=>x249=>now(now(now(now(now(now(k141)(x244))(x250=>x251=>now(now(x246)(x250))(x251)))(x252=>x253=>x254=>now(now(now(x247)(x252))(x253))(x254)))(x255=>x256=>x257=>x258=>x259=>now(now(now(now(now(x248)(x255))(x256))(x257))(x258))(x259)))(x260=>x261=>now(now(x249)(x260))(x261)))(x245)); // Board.Command.casesOn
+const k86=later(()=>x262=>x263=>x264=>x265=>x266=>now(now(now(now(now(k142)(x267=>null))(later(()=>now(now(k48)(x263))(x264))))(x266))(x265))(later(()=>now(now(k143)(x263))(x264)))); // dite
+const k87=later(()=>a=>b=>decided(now(a)===now(b))); // String.decEq
+const k88=later(()=>x268=>x269=>x270=>x271=>{const m=open(now(x271));switch(m.c){case 0:return now([x268,x269,x270].reduce((f,x)=>now(f)(x),r272));case 1:return now([x268,x269,x270].reduce((f,x)=>now(f)(x),r276));}return none();}); // Bool.rec
+const k89=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return bool(true);return bool(false);}); // List.any
+const k90=later(()=>null); // Board.Lane
+const k91=later(()=>x280=>({c:1,f:[later(()=>({c:0,f:["todo",later(()=>now(k144)(x280))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["doing",later(()=>now(k145)(x280))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["review",later(()=>now(k146)(x280))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["done",later(()=>now(k147)(x280))]})),later(()=>({c:0,f:[]}))]}))]}))]}))]})); // Board.lanes
+const k92=later(()=>x281=>field(x281,0)); // Board.Lane.key
+const k93=later(()=>x282=>x283=>({c:0,f:[later(()=>now(now(k148)(x282))(x283)),later(()=>now(now(k149)(x282))(x283))]})); // Bool.decEq
+const k94=later(()=>x284=>x285=>x286=>x287=>x288=>now(now(now(now(now(k125)(x284))(x289=>now(x285)(x289)))(x286))(later(()=>now(x288)(k126))))(x290=>now(x287)(x290))); // Option.isSome.match_1
+const k95=later(()=>_=>p=>l=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return {c:1,f:[l.f[0]]};return {c:0,f:[]};}); // List.find?
+const k96=later(()=>x291=>x292=>field(x292,0)); // Append.append
+const k97=later(()=>_=>a=>b=>now(items(a).reduceRight((r,x)=>({c:1,f:[x,r]}),b))); // List.append
+const k98=later(()=>_=>_=>f=>l=>now(list(items(l).map(x=>later(()=>now(f)(x)))))); // List.map
+const k99=later(()=>x293=>x294=>(x295=>(x296=>(x297=>(x298=>(x299=>({c:0,f:[x295,later(()=>now(now(k150)(x293))(x294)),x296,x297,x298,x299]}))(later(()=>now(now(k151)(x293))(x294))))(later(()=>now(now(k152)(x293))(x294))))(later(()=>now(now(k153)(x293))(x294))))(later(()=>now(now(k154)(x293))(x294))))(later(()=>now(now(k155)(x293))(later(()=>now(now(k156)(x293))(x294)))))); // Std.LinearOrderPackage.ofLE
+const k100=later(()=>x300=>x301=>now(x301)); // inferInstance
+const k101=later(()=>null); // LE
+const k102=later(()=>({c:0,f:[k157]})); // String.instLE
+const k103=later(()=>x302=>x303=>now(now(now(k158)(x302))(x302))(later(()=>now(now(k159)(x302))(x303)))); // DecidableLE
+const k104=later(()=>x304=>x305=>({c:0,f:[later(()=>now(k18)(later(()=>now(now(k48)(later(()=>now(now(now(now(k160)(k12))(k106))(x305))(x304))))(later(()=>now(now(k111)(x305))(x304)))))),later(()=>now(now(k161)(x304))(x305))]})); // String.decLE
+const k105=later(()=>null); // LT
+const k106=later(()=>({c:0,f:[x306=>x307=>now(now(now(now(k160)(k162))(k163))(later(()=>now(k164)(x306))))(later(()=>now(k164)(x307)))]})); // String.instLT
+const k107=later(()=>null); // BEq
+const k108=later(()=>x308=>x309=>({c:0,f:[x310=>x311=>now(now(k48)(later(()=>now(now(now(k14)(x308))(x310))(x311))))(later(()=>now(now(x309)(x310))(x311)))]})); // instBEqOfDecidableEq
+const k109=later(()=>null); // String.instLinearOrderPackage._proof_1
+const k110=later(()=>x312=>x313=>now(now(now(k158)(x312))(x312))(later(()=>now(now(k160)(x312))(x313)))); // DecidableLT
+const k111=later(()=>x314=>x315=>now(now(k165)(later(()=>now(k164)(x314))))(later(()=>now(k164)(x315)))); // String.decidableLT
+const k112=later(()=>null); // String.instLinearOrderPackage._proof_2
+const k113=later(()=>null); // String.instLinearOrderPackage._proof_10
+const k114=later(()=>null); // String.instLinearOrderPackage._proof_3
+const k115=later(()=>null); // Ord
+const k116=later(()=>({c:0,f:[k166]})); // String.instOrd
+const k117=later(()=>null); // String.instLinearOrderPackage._proof_4
+const k118=later(()=>null); // String.instLinearOrderPackage._proof_5
+const k119=later(()=>null); // String.instLinearOrderPackage._proof_6
+const k120=later(()=>null); // String.instLinearOrderPackage._proof_7
+const k121=later(()=>x316=>x317=>x318=>({c:0,f:[x319=>x320=>now(now(now(now(now(k13)(x316))(later(()=>now(now(now(now(k159)(x316))(x317))(x319))(x320))))(later(()=>now(now(x318)(x319))(x320))))(x319))(x320)]})); // Min.leftLeaningOfLE
+const k122=later(()=>x321=>x322=>x323=>({c:0,f:[x324=>x325=>now(now(now(now(now(k13)(x321))(later(()=>now(now(now(now(k159)(x321))(x322))(x325))(x324))))(later(()=>now(now(x323)(x325))(x324))))(x324))(x325)]})); // Max.leftLeaningOfLE
+const k123=later(()=>null); // String.instLinearOrderPackage._proof_8
+const k124=later(()=>null); // String.instLinearOrderPackage._proof_9
+const k125=later(()=>x326=>x327=>x328=>x329=>x330=>now(now(now(now(now(k167)(x326))(x327))(x329))(x331=>now(x330)(x331)))(x328)); // Option.casesOn
+const k126=later(()=>now(k168)); // Unit.unit
+const k127=later(()=>x332=>null); // Not
+const k128=later(()=>null); // instDecidableNot._proof_1
+const k129=later(()=>x333=>x334=>x335=>x336=>now(now(now(now(now(k169)(x333))(x337=>now(k50)(x334)))(x336))(x338=>({c:1,f:[later(()=>now(x335)(x338))]})))(x339=>({c:0,f:[]}))); // Option.map
+const k130=later(()=>x340=>field(x340,1)); // Board.Lane.label
+const k131=later(()=>a=>b=>now(a)+now(b)); // String.append
+const k132=later(()=>x341=>x342=>x343=>x344=>now(now(now(now(now(k167)(x341))(x345=>null))(x346=>now(x346)(later(()=>now(now(now(k170)(later(()=>now(now(k171)(later(()=>now(now(now(k172)(k173))(1n))(later(()=>now(k174)(1n))))))(later(()=>now(now(k175)(2n))(0n))))))(later(()=>now(now(now(k172)(k173))(1n))(later(()=>now(k174)(1n))))))(later(()=>({c:0,f:[]})))))))(x347=>x348=>now(x344)(x347)))(x343)); // Board.means._sparseCasesOn_3
+const k133=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===0)return bool(false);return bool(true);}); // List.all
+const k134=later(()=>x349=>x350=>x351=>x352=>({c:0,f:[later(()=>now(now(now(now(now(k86)(k17))(x349))(x351))(x353=>now(now(k48)(later(()=>now(x350)(x353))))(later(()=>now(x352)(x353)))))(x354=>now(k1))),later(()=>now(now(now(now(k176)(x349))(x350))(x351))(x352))]})); // forall_prop_decidable
+const k135=later(()=>x355=>field(x355,6)); // Board.Words.in_
+const k136=later(()=>x356=>x357=>x358=>now(now(now(now(now(k169)(x356))(x359=>now(x356)))(x357))(x360=>now(x360)))(x361=>now(x358))); // Option.getD
+const k137=later(()=>x362=>field(x362,7)); // Board.Words.itsNotes
+const k138=later(()=>x363=>field(x363,8)); // Board.Words.itsNumber
+const k139=later(()=>x364=>x365=>now(now(now(now(k88)(x366=>now(k17)))(x365))(k1))(x364)); // Bool.or
+const k140=later(()=>null); // instDecidableOr._proof_1
+const k141=later(()=>x367=>x368=>x369=>x370=>x371=>x372=>{const m=open(now(x372));switch(m.c){case 0:return now([x367,x368,x369,x370,x371,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r373));case 1:return now([x367,x368,x369,x370,x371,m.f[0],m.f[1],m.f[2]].reduce((f,x)=>now(f)(x),r381));case 2:return now([x367,x368,x369,x370,x371,m.f[0],m.f[1],m.f[2],m.f[3],m.f[4]].reduce((f,x)=>now(f)(x),r390));case 3:return now([x367,x368,x369,x370,x371,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r401));}return none();}); // Board.Command.rec
+const k142=later(()=>x409=>x410=>x411=>x412=>now(now(now(now(k88)(x409))(x411))(x412))(x410)); // Bool.casesOn
+const k143=later(()=>null); // Decidable.reflects_decide
+const k144=later(()=>x413=>field(x413,1)); // Board.Words.todo
+const k145=later(()=>x414=>field(x414,2)); // Board.Words.doing
+const k146=later(()=>x415=>field(x415,3)); // Board.Words.review
+const k147=later(()=>x416=>field(x416,4)); // Board.Words.done
+const k148=later(()=>x417=>x418=>now(now(now(now(k177)(x419=>now(k17)))(x418))(x420=>now(k18)(x417)))(x421=>now(x417))); // Bool.beq
+const k149=later(()=>null); // Bool.decEq._proof_1
+const k150=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_3
+const k151=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_2
+const k152=later(()=>null); // Std.LinearOrderPackage.ofLE._proof_1
+const k153=later(()=>x422=>x423=>field(x423,3)); // Std.Packages.LinearOrderOfLEArgs.max
+const k154=later(()=>x424=>x425=>field(x425,2)); // Std.Packages.LinearOrderOfLEArgs.min
+const k155=later(()=>x426=>x427=>(x428=>(x429=>({c:0,f:[x428,x429,later(()=>now(now(k178)(x426))(x427)),later(()=>now(now(k179)(x426))(x427))]}))(later(()=>now(now(k180)(x426))(x427))))(later(()=>now(now(k181)(x426))(later(()=>now(now(k182)(x426))(x427)))))); // Std.LinearPreorderPackage.ofLE
+const k156=later(()=>x430=>x431=>field(x431,0)); // Std.Packages.LinearOrderOfLEArgs.toLinearPreorderOfLEArgs
+const k157=later(()=>x432=>x433=>now(k127)(later(()=>now(now(now(now(k160)(k12))(k106))(x433))(x432)))); // String.le
+const k158=later(()=>x434=>x435=>x436=>null); // DecidableRel
+const k159=later(()=>x437=>x438=>field(x438,0)); // LE.le
+const k160=later(()=>x439=>x440=>field(x440,0)); // LT.lt
+const k161=later(()=>null); // String.decLE._proof_1
+const k162=later(()=>null); // ByteArray
+const k163=later(()=>({c:0,f:[x441=>x442=>now(now(now(now(k160)(later(()=>now(k183)(k184))))(later(()=>now(now(k185)(k184))(k186))))(later(()=>now(k187)(x441))))(later(()=>now(k187)(x442)))]})); // ByteArray.instLT
+const k164=later(()=>x443=>field(x443,0)); // String.toByteArray
+const k165=later(()=>now(k188)); // ByteArray.instDecidableLT
+const k166=later(()=>x444=>x445=>now(now(now(now(k189)(k162))(k190))(later(()=>now(k164)(x444))))(later(()=>now(k164)(x445)))); // String.compare
+const k167=later(()=>x446=>x447=>x448=>x449=>x450=>{const m=open(now(x450));switch(m.c){case 0:return now([x446,x447,x448,x449].reduce((f,x)=>now(f)(x),r451));case 1:return now([x446,x447,x448,x449,m.f[0]].reduce((f,x)=>now(f)(x),r456));}return none();}); // Option.rec
+const k168=later(()=>({c:0,f:[]})); // PUnit.unit
+const k169=later(()=>x462=>x463=>x464=>x465=>x466=>now(now(now(now(now(k125)(x462))(x467=>now(x463)(x467)))(x464))(later(()=>now(x466)(k126))))(x468=>now(x465)(x468))); // Option.getD.match_1
+const k170=later(()=>null); // Nat.ne_of_beq_eq_false
+const k171=later(()=>a=>b=>((a,b)=>a&b)(now(a),now(b))); // Nat.land
+const k172=later(()=>x469=>x470=>x471=>field(x471,0)); // OfNat.ofNat
+const k173=later(()=>null); // Nat
+const k174=later(()=>x472=>({c:0,f:[x472]})); // instOfNatNat
+const k175=later(()=>a=>b=>((a,b)=>a>>b)(now(a),now(b))); // Nat.shiftRight
+const k176=later(()=>null); // forall_prop_decidable._proof_1
+const k177=later(()=>x473=>x474=>x475=>x476=>now(now(now(now(k142)(x477=>now(x473)(x477)))(x474))(later(()=>now(x475)(k126))))(later(()=>now(x476)(k126)))); // Bool.Internal.and.match_1
+const k178=later(()=>null); // Std.LinearPreorderPackage.ofLE._proof_1
+const k179=later(()=>null); // Std.Packages.LinearPreorderOfLEArgs.le_total
+const k180=later(()=>x478=>x479=>field(x479,1)); // Std.Packages.LinearPreorderOfLEArgs.ord
+const k181=later(()=>x480=>x481=>(x482=>(x483=>(x484=>(x485=>(x486=>({c:0,f:[x482,x483,x484,x485,x486,later(()=>now(now(k191)(x480))(x481)),later(()=>now(now(k192)(x480))(x481)),later(()=>now(now(k193)(x480))(x481))]}))(later(()=>now(now(k194)(x480))(x481))))(later(()=>now(now(k195)(x480))(x481))))(later(()=>now(now(k196)(x480))(x481))))(later(()=>now(now(k197)(x480))(x481))))(later(()=>now(now(k198)(x480))(x481)))); // Std.PreorderPackage.ofLE
+const k182=later(()=>x487=>x488=>field(x488,0)); // Std.Packages.LinearPreorderOfLEArgs.toPreorderOfLEArgs
+const k183=later(()=>null); // Array
+const k184=later(()=>null); // UInt8
+const k185=later(()=>x489=>x490=>({c:0,f:[x491=>x492=>now(now(now(now(k160)(later(()=>now(k26)(x489))))(later(()=>now(now(k199)(x489))(x490))))(later(()=>now(now(k200)(x489))(x491))))(later(()=>now(now(k200)(x489))(x492)))]})); // Array.instLT
+const k186=later(()=>({c:0,f:[k201]})); // instLTUInt8
+const k187=later(()=>x493=>field(x493,0)); // ByteArray.data
+const k188=later(()=>x494=>x495=>now(now(now(now(k202)(later(()=>now(now(now(now(k160)(k162))(k163))(x494))(x495))))(later(()=>now(now(now(now(k160)(later(()=>now(k183)(k184))))(later(()=>now(now(k185)(k184))(k186))))(later(()=>now(k187)(x494))))(later(()=>now(k187)(x495))))))(later(()=>now(now(k203)(x494))(x495))))(later(()=>now(now(now(now(now(now(k204)(k184))(k205))(k186))(k206))(later(()=>now(k187)(x494))))(later(()=>now(k187)(x495)))))); // ByteArray.decidableLT
+const k189=later(()=>x496=>x497=>field(x497,0)); // Ord.compare
+const k190=later(()=>({c:0,f:[k207]})); // ByteArray.instOrd
+const k191=later(()=>null); // Std.PreorderPackage.ofLE._proof_3
+const k192=later(()=>x498=>x499=>field(x499,1)); // Std.Packages.PreorderOfLEArgs.decidableLE
+const k193=later(()=>x500=>x501=>field(x501,5)); // Std.Packages.PreorderOfLEArgs.decidableLT
+const k194=later(()=>null); // Std.PreorderPackage.ofLE._proof_2
+const k195=later(()=>null); // Std.PreorderPackage.ofLE._proof_1
+const k196=later(()=>x502=>x503=>field(x503,3)); // Std.Packages.PreorderOfLEArgs.beq
+const k197=later(()=>x504=>x505=>field(x505,2)); // Std.Packages.PreorderOfLEArgs.lt
+const k198=later(()=>x506=>x507=>field(x507,0)); // Std.Packages.PreorderOfLEArgs.le
+const k199=later(()=>x508=>x509=>({c:0,f:[later(()=>now(now(k208)(x508))(x509))]})); // List.instLT
+const k200=later(()=>x510=>x511=>field(x511,0)); // Array.toList
+const k201=later(()=>x512=>x513=>now(now(now(now(k160)(later(()=>now(k209)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))))(later(()=>now(k210)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))))(later(()=>now(k211)(x512))))(later(()=>now(k211)(x513)))); // UInt8.lt
+const k202=later(()=>x514=>x515=>x516=>x517=>now(now(now(now(k212)(x515))(x514))(x517))(x516)); // decidable_of_iff
+const k203=later(()=>null); // ByteArray.data_lt_data
+const k204=later(()=>x518=>x519=>x520=>x521=>x522=>x523=>now(now(now(now(k202)(later(()=>now(now(now(now(k160)(later(()=>now(k183)(x518))))(later(()=>now(now(k185)(x518))(x520))))(x522))(x523))))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(now(now(now(k213)(x518))(later(()=>now(now(k108)(x518))(x519))))(x522))(x523))(x524=>x525=>now(now(k48)(later(()=>now(now(now(now(k160)(x518))(x520))(x524))(x525))))(later(()=>now(now(x521)(x524))(x525)))))))(k1))))(later(()=>now(now(now(now(now(now(k214)(x518))(x519))(x520))(x521))(x522))(x523))))(later(()=>now(now(k20)(later(()=>now(now(now(now(now(k213)(x518))(later(()=>now(now(k108)(x518))(x519))))(x522))(x523))(x526=>x527=>now(now(k48)(later(()=>now(now(now(now(k160)(x518))(x520))(x526))(x527))))(later(()=>now(now(x521)(x526))(x527)))))))(k1)))); // Array.instDecidableLTOfDecidableEq
+const k205=later(()=>now(k215)); // instDecidableEqUInt8
+const k206=later(()=>x528=>x529=>({c:0,f:[later(()=>now(now(k216)(later(()=>now(k217)(later(()=>now(now(k218)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))(later(()=>now(k211)(x528))))))))(later(()=>now(now(k218)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))(later(()=>now(k211)(x529)))))),later(()=>now(now(k219)(x528))(x529))]})); // UInt8.decLt
+const k207=later(()=>x530=>x531=>now(now(now(now(k189)(later(()=>now(k183)(k184))))(later(()=>now(now(k220)(k184))(k221))))(later(()=>now(k187)(x530))))(later(()=>now(k187)(x531)))); // ByteArray.compare
+const k208=later(()=>x532=>x533=>now(now(k222)(x532))(x534=>x535=>now(now(now(now(k160)(x532))(x533))(x534))(x535))); // List.lt
+const k209=later(()=>null); // BitVec
+const k210=later(()=>x536=>({c:0,f:[x537=>x538=>now(now(now(now(k160)(k173))(k223))(later(()=>now(now(k218)(x536))(x537))))(later(()=>now(now(k218)(x536))(x538)))]})); // instLTBitVec
+const k211=later(()=>x539=>field(x539,0)); // UInt8.toBitVec
+const k212=later(()=>x540=>x541=>x542=>x543=>({c:0,f:[later(()=>now(now(k48)(x540))(x542)),later(()=>now(now(now(now(k224)(x540))(x541))(x542))(x543))]})); // decidable_of_decidable_of_iff
+const k213=later(()=>x544=>x545=>x546=>x547=>x548=>now(now(now(now(now(now(k225)(x544))(x545))(x546))(x547))(x548))(later(()=>now(now(now(k172)(k173))(0n))(later(()=>now(k174)(0n)))))); // Array.lex
+const k214=later(()=>null); // Array.instDecidableLTOfDecidableEq._proof_1
+const k215=later(()=>x549=>x550=>({c:0,f:[later(()=>now(now(k48)(later(()=>now(now(now(k14)(later(()=>now(k209)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))))(later(()=>now(k211)(x549))))(later(()=>now(k211)(x550))))))(later(()=>now(now(now(k226)(later(()=>now(now(now(k172)(k173))(8n))(later(()=>now(k174)(8n))))))(later(()=>now(k211)(x549))))(later(()=>now(k211)(x550)))))),later(()=>now(now(k227)(x549))(x550))]})); // UInt8.decEq
+const k216=later(()=>a=>b=>((a,b)=>bool(a<=b))(now(a),now(b))); // Nat.ble
+const k217=later(()=>n=>now(n)+1n); // Nat.succ
+const k218=later(()=>x551=>x552=>now(now(k228)(later(()=>now(now(now(now(now(now(k229)(k173))(k173))(k173))(later(()=>now(now(now(k230)(k173))(k173))(later(()=>now(now(k231)(k173))(k232))))))(later(()=>now(now(now(k172)(k173))(2n))(later(()=>now(k174)(2n))))))(x551))))(later(()=>now(now(k233)(x551))(x552)))); // BitVec.toNat
+const k219=later(()=>null); // UInt8.decLt._proof_1
+const k220=later(()=>x553=>x554=>({c:0,f:[later(()=>now(now(k234)(x553))(later(()=>now(now(k189)(x553))(x554))))]})); // Array.instOrd
+const k221=later(()=>({c:0,f:[x555=>x556=>now(now(now(now(now(now(k235)(k184))(x555))(x556))(k186))(later(()=>now(now(k206)(x555))(x556))))(k205)]})); // UInt8.instOrd
+const k222=later(()=>null); // List.Lex
+const k223=later(()=>({c:0,f:[k236]})); // instLTNat
+const k224=later(()=>null); // decidable_of_decidable_of_iff._proof_1
+const k225=later(()=>x557=>x558=>x559=>x560=>x561=>now(now(now(now(k237)(k173))(x562=>now(k17)))(x563=>now(now(now(now(now(now(k238)(k173))(k173))(k173))(later(()=>now(now(k239)(k173))(k240))))(later(()=>now(now(k241)(x557))(x559))))(x563)))(x564=>x565=>now(now(now(now(now(k86)(k17))(later(()=>now(now(now(now(k159)(k173))(k242))(later(()=>now(now(k241)(x557))(x559))))(x564))))(later(()=>now(now(k243)(later(()=>now(now(k241)(x557))(x559))))(x564))))(x566=>now(now(k48)(later(()=>now(now(now(now(k160)(k173))(k223))(x564))(later(()=>now(now(k241)(x557))(x560))))))(later(()=>now(now(k244)(x564))(later(()=>now(now(k241)(x557))(x560)))))))(x567=>now(now(now(now(now(k86)(k17))(later(()=>now(now(now(now(k159)(k173))(k242))(later(()=>now(now(k241)(x557))(x560))))(x564))))(later(()=>now(now(k243)(later(()=>now(now(k241)(x557))(x560))))(x564))))(x568=>now(k2)))(x569=>now(now(now(now(now(k86)(k17))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(x561)(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x570=>x571=>now(now(now(now(k160)(k173))(k223))(x571))(later(()=>now(now(k241)(x557))(x570)))))(later(()=>now(k246)(x557))))(x559))(x564))(later(()=>now(now(now(now(now(k247)(x557))(x559))(x560))(x564))(x567))))))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x572=>x573=>now(now(now(now(k160)(k173))(k223))(x573))(later(()=>now(now(k241)(x557))(x572)))))(later(()=>now(k246)(x557))))(x560))(x564))(later(()=>now(now(now(now(now(k248)(x557))(x559))(x560))(x564))(x569))))))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(x561)(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x574=>x575=>now(now(now(now(k160)(k173))(k223))(x575))(later(()=>now(now(k241)(x557))(x574)))))(later(()=>now(k246)(x557))))(x559))(x564))(later(()=>now(now(now(now(now(k247)(x557))(x559))(x560))(x564))(x567))))))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x576=>x577=>now(now(now(now(k160)(k173))(k223))(x577))(later(()=>now(now(k241)(x557))(x576)))))(later(()=>now(k246)(x557))))(x560))(x564))(later(()=>now(now(now(now(now(k248)(x557))(x559))(x560))(x564))(x569))))))))(k1))))(x578=>now(k1)))(x579=>now(now(now(now(now(k86)(k17))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(now(now(k32)(x557))(x558))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x580=>x581=>now(now(now(now(k160)(k173))(k223))(x581))(later(()=>now(now(k241)(x557))(x580)))))(later(()=>now(k246)(x557))))(x559))(x564))(later(()=>now(now(now(now(now(k247)(x557))(x559))(x560))(x564))(x567))))))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x582=>x583=>now(now(now(now(k160)(k173))(k223))(x583))(later(()=>now(now(k241)(x557))(x582)))))(later(()=>now(k246)(x557))))(x560))(x564))(later(()=>now(now(now(now(now(k248)(x557))(x559))(x560))(x564))(x569))))))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(now(now(k32)(x557))(x558))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x584=>x585=>now(now(now(now(k160)(k173))(k223))(x585))(later(()=>now(now(k241)(x557))(x584)))))(later(()=>now(k246)(x557))))(x559))(x564))(later(()=>now(now(now(now(now(k247)(x557))(x559))(x560))(x564))(x567))))))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x557))))(k173))(x557))(x586=>x587=>now(now(now(now(k160)(k173))(k223))(x587))(later(()=>now(now(k241)(x557))(x586)))))(later(()=>now(k246)(x557))))(x560))(x564))(later(()=>now(now(now(now(now(k248)(x557))(x559))(x560))(x564))(x569))))))))(k1))))(x588=>now(now(x565)(later(()=>now(now(now(now(now(now(k249)(k173))(k173))(k173))(later(()=>now(now(k250)(k173))(k251))))(x564))(later(()=>now(now(now(k172)(k173))(1n))(later(()=>now(k174)(1n))))))))(later(()=>now(now(now(now(now(k252)(x557))(x559))(x560))(x564))(x567)))))(x589=>now(k2))))))); // Array.lex.go
+const k226=later(()=>x590=>now(k253)(x590)); // instDecidableEqBitVec
+const k227=later(()=>null); // UInt8.decEq._proof_1
+const k228=later(()=>x591=>x592=>field(x592,0)); // Fin.val
+const k229=later(()=>x593=>x594=>x595=>x596=>field(x596,0)); // HPow.hPow
+const k230=later(()=>x597=>x598=>x599=>({c:0,f:[x600=>x601=>now(now(now(now(now(k254)(x597))(x598))(x599))(x600))(x601)]})); // instHPow
+const k231=later(()=>x602=>x603=>({c:0,f:[x604=>x605=>now(now(now(now(k255)(x602))(x603))(x604))(x605)]})); // instPowNat
+const k232=later(()=>({c:0,f:[k256]})); // instNatPowNat
+const k233=later(()=>x606=>x607=>field(x607,0)); // BitVec.toFin
+const k234=later(()=>x608=>x609=>x610=>x611=>now(now(now(now(now(k257)(x608))(x609))(x610))(x611))(later(()=>now(now(now(k172)(k173))(0n))(later(()=>now(k174)(0n)))))); // Array.compareLex
+const k235=later(()=>x612=>x613=>x614=>x615=>x616=>x617=>now(now(now(now(now(k13)(k258))(later(()=>now(now(now(now(k160)(x612))(x615))(x613))(x614))))(x616))(k259))(later(()=>now(now(now(now(now(k13)(k258))(later(()=>now(now(now(k14)(x612))(x613))(x614))))(later(()=>now(now(x617)(x613))(x614))))(k260))(k261)))); // compareOfLessAndEq
+const k236=later(()=>x618=>x619=>now(now(k262)(later(()=>now(k217)(x618))))(x619)); // Nat.lt
+const k237=later(()=>x620=>x621=>x622=>x623=>x624=>now(now(now(now(now(now(now(k263)(x620))(x621))(x622))(x623))(later(()=>now(k264)(later(()=>now(now(now(now(now(now(k249)(k173))(k173))(k173))(later(()=>now(now(k250)(k173))(k251))))(later(()=>now(x622)(x624))))(later(()=>now(now(now(k172)(k173))(1n))(later(()=>now(k174)(1n))))))))))(x624))(later(()=>now(now(now(k265)(x620))(x622))(x624)))); // WellFounded.Nat.fix
+const k238=later(()=>x625=>x626=>x627=>x628=>field(x628,0)); // HSub.hSub
+const k239=later(()=>x629=>x630=>({c:0,f:[x631=>x632=>now(now(now(now(k266)(x629))(x630))(x631))(x632)]})); // instHSub
+const k240=later(()=>({c:0,f:[k267]})); // instSubNat
+const k241=later(()=>x633=>x634=>now(now(k268)(x633))(later(()=>now(now(k200)(x633))(x634)))); // Array.size
+const k242=later(()=>({c:0,f:[k262]})); // instLENat
+const k243=later(()=>a=>b=>((a,b)=>decided(a<=b))(now(a),now(b))); // Nat.decLe
+const k244=later(()=>a=>b=>((a,b)=>decided(a<b))(now(a),now(b))); // Nat.decLt
+const k245=later(()=>x635=>x636=>x637=>x638=>x639=>field(x639,0)); // GetElem.getElem
+const k246=later(()=>x640=>({c:0,f:[x641=>x642=>x643=>now(now(now(now(k269)(x640))(x641))(x642))(x643)]})); // Array.instGetElemNatLtSize
+const k247=later(()=>null); // Array.lex._proof_2
+const k248=later(()=>null); // Array.lex._proof_4
+const k249=later(()=>x644=>x645=>x646=>x647=>field(x647,0)); // HAdd.hAdd
+const k250=later(()=>x648=>x649=>({c:0,f:[x650=>x651=>now(now(now(now(k270)(x648))(x649))(x650))(x651)]})); // instHAdd
+const k251=later(()=>({c:0,f:[k271]})); // instAddNat
+const k252=later(()=>null); // Array.lex.go._proof_1
+const k253=later(()=>x652=>x653=>x654=>({c:0,f:[later(()=>now(now(k48)(later(()=>now(now(now(k14)(later(()=>now(k272)(later(()=>now(now(now(now(now(now(k229)(k173))(k173))(k173))(later(()=>now(now(now(k230)(k173))(k173))(later(()=>now(now(k231)(k173))(k232))))))(later(()=>now(now(now(k172)(k173))(2n))(later(()=>now(k174)(2n))))))(x652))))))(later(()=>now(now(k233)(x652))(x653))))(later(()=>now(now(k233)(x652))(x654))))))(later(()=>now(now(now(k273)(later(()=>now(now(now(now(now(now(k229)(k173))(k173))(k173))(later(()=>now(now(now(k230)(k173))(k173))(later(()=>now(now(k231)(k173))(k232))))))(later(()=>now(now(now(k172)(k173))(2n))(later(()=>now(k174)(2n))))))(x652))))(later(()=>now(now(k233)(x652))(x653))))(later(()=>now(now(k233)(x652))(x654)))))),later(()=>now(now(now(k274)(x652))(x653))(x654))]})); // BitVec.decEq
+const k254=later(()=>x655=>x656=>x657=>field(x657,0)); // Pow.pow
+const k255=later(()=>x658=>x659=>field(x659,0)); // NatPow.pow
+const k256=later(()=>a=>b=>((a,b)=>a**b)(now(a),now(b))); // Nat.pow
+const k257=later(()=>x660=>x661=>x662=>x663=>now(now(now(now(k237)(k173))(x664=>now(k258)))(x665=>now(now(now(now(now(now(k238)(k173))(k173))(k173))(later(()=>now(now(k239)(k173))(k240))))(later(()=>now(now(k241)(x660))(x662))))(x665)))(x666=>x667=>now(now(now(now(now(k86)(k258))(later(()=>now(now(now(now(k159)(k173))(k242))(later(()=>now(now(k241)(x660))(x662))))(x666))))(later(()=>now(now(k243)(later(()=>now(now(k241)(x660))(x662))))(x666))))(x668=>now(now(now(now(now(k86)(k258))(later(()=>now(now(now(now(k159)(k173))(k242))(later(()=>now(now(k241)(x660))(x663))))(x666))))(later(()=>now(now(k243)(later(()=>now(now(k241)(x660))(x663))))(x666))))(x669=>now(k260)))(x670=>now(k259))))(x671=>now(now(now(now(now(k86)(k258))(later(()=>now(now(now(now(k159)(k173))(k242))(later(()=>now(now(k241)(x660))(x663))))(x666))))(later(()=>now(now(k243)(later(()=>now(now(k241)(x660))(x663))))(x666))))(x672=>now(k261)))(x673=>now(now(now(now(now(k275)(x674=>now(k258)))(later(()=>now(now(x661)(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x660))))(k173))(x660))(x675=>x676=>now(now(now(now(k160)(k173))(k223))(x676))(later(()=>now(now(k241)(x660))(x675)))))(later(()=>now(k246)(x660))))(x662))(x666))(later(()=>now(now(now(now(now(k276)(x660))(x662))(x663))(x666))(x671))))))(later(()=>now(now(now(now(now(now(now(now(k245)(later(()=>now(k183)(x660))))(k173))(x660))(x677=>x678=>now(now(now(now(k160)(k173))(k223))(x678))(later(()=>now(now(k241)(x660))(x677)))))(later(()=>now(k246)(x660))))(x663))(x666))(later(()=>now(now(now(now(now(k277)(x660))(x662))(x663))(x666))(x673))))))))(x679=>now(k259)))(x680=>now(now(x667)(later(()=>now(now(now(now(now(now(k249)(k173))(k173))(k173))(later(()=>now(now(k250)(k173))(k251))))(x666))(later(()=>now(now(now(k172)(k173))(1n))(later(()=>now(k174)(1n))))))))(later(()=>now(now(now(now(now(k278)(x660))(x662))(x663))(x666))(x671)))))(x681=>now(k261)))))); // Array.compareLex.go
+const k258=later(()=>null); // Ordering
+const k259=later(()=>({c:0,f:[]})); // Ordering.lt
+const k260=later(()=>({c:1,f:[]})); // Ordering.eq
+const k261=later(()=>({c:2,f:[]})); // Ordering.gt
+const k262=later(()=>null); // Nat.le
+const k263=later(()=>x682=>x683=>x684=>x685=>x686=>now(now(now(now(k279)(x687=>null))(x688=>x689=>now(now(k280)(later(()=>now(x683)(x688))))(later(()=>now(now(now(now(k281)(x682))(x684))(x688))(x689)))))(x690=>x691=>x692=>x693=>now(now(x685)(x692))(x694=>x695=>now(now(x691)(x694))(later(()=>now(now(now(now(now(now(now(k282)(x682))(x684))(x690))(x692))(x693))(x694))(x695))))))(x686)); // WellFounded.Nat.fix.go
+const k264=later(()=>x696=>now(now(now(now(now(k13)(k173))(later(()=>now(now(now(k14)(k17))(later(()=>now(now(k283)(x696))(x696))))(k1))))(later(()=>now(now(k20)(later(()=>now(now(k283)(x696))(x696))))(k1))))(x696))(x696)); // WellFounded.Nat.eager
+const k265=later(()=>null); // WellFounded.Nat.fix._proof_2
+const k266=later(()=>x697=>x698=>field(x698,0)); // Sub.sub
+const k267=later(()=>a=>b=>((a,b)=>a<b?0n:a-b)(now(a),now(b))); // Nat.sub
+const k268=later(()=>_=>l=>BigInt(items(l).length)); // List.length
+const k269=later(()=>x699=>x700=>x701=>x702=>now(now(now(k284)(x699))(later(()=>now(now(k200)(x699))(x700))))(later(()=>({c:0,f:[x701,x702]})))); // Array.getInternal
+const k270=later(()=>x703=>x704=>field(x704,0)); // Add.add
+const k271=later(()=>a=>b=>((a,b)=>a+b)(now(a),now(b))); // Nat.add
+const k272=later(()=>null); // Fin
+const k273=later(()=>x705=>x706=>x707=>({c:0,f:[later(()=>now(now(k48)(later(()=>now(now(now(k14)(k173))(later(()=>now(now(k228)(x705))(x706))))(later(()=>now(now(k228)(x705))(x707))))))(later(()=>now(now(k285)(later(()=>now(now(k228)(x705))(x706))))(later(()=>now(now(k228)(x705))(x707)))))),later(()=>now(now(now(k286)(x705))(x706))(x707))]})); // instDecidableEqFin
+const k274=later(()=>null); // BitVec.decEq._proof_1
+const k275=later(()=>x708=>x709=>x710=>x711=>x712=>now(now(now(now(now(k287)(x713=>now(x708)(x713)))(x709))(later(()=>now(x710)(k126))))(later(()=>now(x711)(k126))))(later(()=>now(x712)(k126)))); // Array.compareLex.match_1
+const k276=later(()=>null); // Array.compareLex._proof_4
+const k277=later(()=>null); // Array.compareLex._proof_6
+const k278=later(()=>null); // Array.compareLex.go._proof_1
+const k279=later(()=>x714=>x715=>x716=>x717=>{const m=open(now(x717));switch(m.c){case 0:return now([x714,x715,x716].reduce((f,x)=>now(f)(x),r718));case 1:return now([x714,x715,x716,m.f[0]].reduce((f,x)=>now(f)(x),r722));}return none();}); // Nat.rec
+const k280=later(()=>x727=>x728=>now(now(k288)(x729=>now(x727)))(x728)); // False.elim
+const k281=later(()=>null); // WellFounded.Nat.fix.go._proof_1
+const k282=later(()=>null); // WellFounded.Nat.fix._proof_1
+const k283=later(()=>a=>b=>((a,b)=>bool(a===b))(now(a),now(b))); // Nat.beq
+const k284=later(()=>x730=>x731=>x732=>now(now(now(now(now(k289)(x730))(x733=>null))(x731))(later(()=>now(k290)(x730))))(x732)); // List.get
+const k285=later(()=>now(k291)); // instDecidableEqNat
+const k286=later(()=>null); // instDecidableEqFin._proof_1
+const k287=later(()=>x734=>x735=>x736=>x737=>x738=>now(now(now(now(now(k292)(x734))(x736))(x737))(x738))(x735)); // Ordering.casesOn
+const k288=later(()=>x739=>x740=>none()); // False.rec
+const k289=later(()=>x741=>x742=>x743=>x744=>field(later(()=>now(now(now(now(k293)(x741))(x742))(x743))(x744)),0)); // List.brecOn
+const k290=later(()=>x745=>x746=>x747=>x748=>now(now(now(now(now(now(now(k294)(x745))(x749=>x750=>null))(x746))(x748))(x751=>x752=>x753=>x754=>now(x751)))(x755=>x756=>x757=>x758=>x759=>field(x759,0)(later(()=>({c:0,f:[x757,later(()=>now(now(now(k295)(later(()=>now(k217)(x757))))(later(()=>now(now(k268)(x745))(x756))))(x758))]})))))(x747)); // List.get._f
+const k291=later(()=>a=>b=>((a,b)=>decided(a===b))(now(a),now(b))); // Nat.decEq
+const k292=later(()=>x760=>x761=>x762=>x763=>x764=>{const m=open(now(x764));switch(m.c){case 0:return now([x760,x761,x762,x763].reduce((f,x)=>now(f)(x),r765));case 1:return now([x760,x761,x762,x763].reduce((f,x)=>now(f)(x),r770));case 2:return now([x760,x761,x762,x763].reduce((f,x)=>now(f)(x),r775));}return none();}); // Ordering.rec
+const k293=later(()=>x780=>x781=>x782=>x783=>now(now(now(now(now(k296)(x780))(x784=>now(now(k297)(later(()=>now(x781)(x784))))(later(()=>now(now(now(k298)(x780))(x781))(x784)))))(later(()=>({c:0,f:[later(()=>now(now(x783)(later(()=>({c:0,f:[]}))))(k168)),k168]}))))(x785=>x786=>x787=>({c:0,f:[later(()=>now(now(x783)(later(()=>({c:1,f:[x785,x786]}))))(x787)),x787]})))(x782)); // List.brecOn.go
+const k294=later(()=>x788=>x789=>x790=>x791=>x792=>x793=>now(now(now(now(now(now(k299)(x788))(x794=>null))(x790))(x795=>now(now(k280)(later(()=>now(now(x789)(later(()=>({c:0,f:[]}))))(x795))))(later(()=>now(now(now(now(k300)(later(()=>now(now(k268)(x788))(later(()=>({c:0,f:[]}))))))(x796=>now(k301)))(x795))(x797=>x798=>now(now(now(now(now(now(now(now(k302)(later(()=>now(k217)(x797))))(x799=>x800=>null))(later(()=>now(now(k268)(x788))(later(()=>({c:0,f:[]}))))))(x798))(x801=>now(now(k280)(null))(later(()=>now(now(now(now(now(k303)(k173))(k304))(0n))(later(()=>now(k217)(x797))))(x801)))))(x802=>x803=>x804=>now(now(k280)(null))(later(()=>now(now(now(now(now(k303)(k173))(k304))(0n))(later(()=>now(k217)(x802))))(x804)))))(later(()=>({c:0,f:[]}))))(later(()=>({c:0,f:[]}))))))))(x805=>x806=>x807=>now(now(now(now(k300)(later(()=>now(now(k268)(x788))(later(()=>({c:1,f:[x805,x806]}))))))(x808=>now(now(x789)(later(()=>({c:1,f:[x805,x806]}))))(x808)))(x807))(x809=>x810=>now(now(now(now(now(k305)(x811=>null))(x809))(x812=>now(now(now(x792)(x805))(x806))(x812)))(x813=>x814=>now(now(now(now(x793)(x805))(x806))(x813))(x814)))(x810))))(x791)); // List.get.match_1
+const k295=later(()=>null); // Nat.le_of_succ_le_succ
+const k296=later(()=>x815=>x816=>x817=>x818=>x819=>{const m=open(now(x819));switch(m.c){case 0:return now([x815,x816,x817,x818].reduce((f,x)=>now(f)(x),r820));case 1:return now([x815,x816,x817,x818,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r825));}return none();}); // List.rec
+const k297=later(()=>null); // PProd
+const k298=later(()=>x832=>x833=>x834=>now(now(now(now(now(k296)(x832))(x835=>null))(k306))(x836=>x837=>x838=>now(now(k297)(later(()=>now(x833)(x837))))(x838)))(x834)); // List.below
+const k299=later(()=>x839=>x840=>x841=>x842=>x843=>now(now(now(now(now(k296)(x839))(x840))(x842))(x844=>x845=>x846=>now(now(x843)(x844))(x845)))(x841)); // List.casesOn
+const k300=later(()=>x847=>x848=>x849=>x850=>now(now(now(now(k307)(x847))(x848))(x851=>x852=>now(now(x850)(x851))(x852)))(x849)); // Fin.casesOn
+const k301=later(()=>null); // False
+const k302=later(()=>x853=>x854=>x855=>x856=>x857=>x858=>now(now(now(now(now(now(k308)(x853))(x854))(x857))(x859=>x860=>x861=>now(now(x858)(x859))(x860)))(x855))(x856)); // Nat.le.casesOn
+const k303=later(()=>null); // noConfusion_of_Nat
+const k304=later(()=>x862=>now(now(now(now(k305)(x863=>now(k173)))(x862))(0n))(x864=>1n)); // Nat.ctorIdx
+const k305=later(()=>x865=>x866=>x867=>x868=>now(now(now(now(k279)(x865))(x867))(x869=>x870=>now(x868)(x869)))(x866)); // Nat.casesOn
+const k306=later(()=>null); // PUnit
+const k307=later(()=>x871=>x872=>x873=>x874=>{const m=open(now(x874));switch(m.c){case 0:return now([x871,x872,x873,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r875));}return none();}); // Fin.rec
+const k308=later(()=>x881=>x882=>x883=>x884=>x885=>x886=>none()); // Nat.le.rec
 const roots = {"Board.rules":k0};
 
 const [, , start, apply] = read('Ui.Rules', roots["Board.rules"]);

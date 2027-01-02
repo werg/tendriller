@@ -1,6 +1,5 @@
 // @ts-nocheck Made of the app (ui page Money). Its log runs it.
 
-
 class Later { constructor(f) { this.f = f; this.v = undefined; } }
 const now = x => {
   if (!(x instanceof Later)) return x;
@@ -100,158 +99,162 @@ const intoOf = (form, x) => {
 const named = name => (Object.hasOwn(plainForms, name) ? plainForms[name] : wrong());
 const out = (form, x) => outOf(named(form), x);
 const into = (form, x) => intoOf(named(form), x);
-const forms = {"Ui.Rules":[["mk",3]],"Ui.World":[["mk",3]],"Ui.Tx":[["mk",4]],"Except":[["error",1],["ok",1]]}, kinds = {"People.State":{"fields":[["people",{"list":{"kind":"People.Person"}}],["mine","text"]]},"People.Person":{"fields":[["who","text"],["key","text"],["name","text"]]},"People.Command":{"fields":[["key","text"],["name","text"]]}}, plainForms = {"state":{"kind":"People.State"},"command":{"kind":"People.Command"}};
+const forms = {"Ui.Rules":[["mk",3]],"Ui.World":[["mk",6]],"Ui.Tx":[["mk",4]],"Except":[["error",1],["ok",1]]}, kinds = {"People.State":{"fields":[["people",{"list":{"kind":"People.Person"}}],["mine","text"]]},"People.Person":{"fields":[["who","text"],["key","text"],["name","text"]]},"People.Command":{"fields":[["key","text"],["name","text"]]}}, plainForms = {"state":{"kind":"People.State"},"command":{"kind":"People.Command"}};
 const bool = b => now(b ? k1 : k2), decided = b => ({ c: 0, f: [bool(b), null] });
-const r79=later(()=>x80=>x81=>x82=>now(x81));
-const r83=later(()=>x84=>x85=>x86=>now(x86));
-const r247=later(()=>x248=>x249=>x250=>x251=>now(x250));
-const r252=later(()=>x253=>x254=>x255=>x256=>x257=>x258=>now(now(now(x256)(x257))(x258))(later(()=>now(now(now(now(now(k133)(x253))(x254))(x255))(x256))(x258))));
-const k0=later(()=>({c:0,f:[later(()=>({c:0,f:[k3,k4,k5]})),later(()=>({c:0,f:[later(()=>({c:0,f:[]})),""]})),x0=>x1=>x2=>now(now(now(now(now(k6)(later(()=>now(now(k7)(k8))(k3))))(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k11)(later(()=>now(k12)(x0))))(later(()=>now(k13)(x1))))(x2))))(k1))))(later(()=>now(now(k14)(later(()=>now(now(now(k11)(later(()=>now(k12)(x0))))(later(()=>now(k13)(x1))))(x2))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(now(now(k15)(later(()=>now(k16)(k17))))(later(()=>now(k16)(k17))))(later(()=>now(k16)(k17))))(later(()=>now(now(k18)(later(()=>now(k16)(k17))))(later(()=>now(k19)(k17))))))(later(()=>now(now(now(k20)(k17))(x3=>now(now(k21)(later(()=>now(now(now(k22)(k8))(later(()=>now(k23)(x3))))(later(()=>now(k13)(x1))))))(later(()=>now(now(k24)(later(()=>now(now(now(k9)(k8))(later(()=>now(k23)(x3))))(later(()=>now(k13)(x1))))))(later(()=>now(now(k25)(later(()=>now(k23)(x3))))(later(()=>now(k13)(x1)))))))))(later(()=>now(k12)(x0))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k13)(x1)),later(()=>now(k26)(x2)),later(()=>now(k27)(x2))]})),later(()=>({c:0,f:[]}))]})))),later(()=>now(k28)(x0))]}))]}))))(later(()=>({c:0,f:["This can’t stand here"]})))]})); // People.rules
+const r86=later(()=>x87=>x88=>x89=>now(x88));
+const r90=later(()=>x91=>x92=>x93=>now(x93));
+const r257=later(()=>x258=>x259=>x260=>x261=>now(x260));
+const r262=later(()=>x263=>x264=>x265=>x266=>x267=>x268=>now(now(now(x266)(x267))(x268))(later(()=>now(now(now(now(now(k137)(x263))(x264))(x265))(x266))(x268))));
+const k0=later(()=>({c:0,f:[later(()=>({c:0,f:[k3,k4,k5,x0=>x1=>x2=>({c:1,f:[later(()=>now(now(now(k6)(x0))(x1))(x2))]}),later(()=>({c:1,f:["en",later(()=>({c:0,f:[]}))]})),x3=>x4=>now(k7)(x3)]})),later(()=>({c:0,f:[later(()=>({c:0,f:[]})),""]})),x5=>x6=>x7=>now(now(now(now(now(k8)(later(()=>now(now(k9)(k10))(k3))))(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k13)(later(()=>now(k14)(x5))))(later(()=>now(k15)(x6))))(x7))))(k1))))(later(()=>now(now(k16)(later(()=>now(now(now(k13)(later(()=>now(k14)(x5))))(later(()=>now(k15)(x6))))(x7))))(k1))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(now(now(now(now(now(k17)(later(()=>now(k18)(k19))))(later(()=>now(k18)(k19))))(later(()=>now(k18)(k19))))(later(()=>now(now(k20)(later(()=>now(k18)(k19))))(later(()=>now(k21)(k19))))))(later(()=>now(now(now(k22)(k19))(x8=>now(now(k23)(later(()=>now(now(now(k24)(k10))(later(()=>now(k25)(x8))))(later(()=>now(k15)(x6))))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k10))(later(()=>now(k25)(x8))))(later(()=>now(k15)(x6))))))(later(()=>now(now(k27)(later(()=>now(k25)(x8))))(later(()=>now(k15)(x6)))))))))(later(()=>now(k14)(x5))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[later(()=>now(k15)(x6)),later(()=>now(k28)(x7)),later(()=>now(k29)(x7))]})),later(()=>({c:0,f:[]}))]})))),later(()=>now(k30)(x5))]}))]}))))(later(()=>({c:0,f:["This can’t stand here"]})))]})); // People.rules
 const k1=later(()=>({c:1,f:[]})); // Bool.true
 const k2=later(()=>({c:0,f:[]})); // Bool.false
 const k3=later(()=>null); // People.State
 const k4=later(()=>null); // People.Command
-const k5=later(()=>x4=>x5=>x6=>now(now(now(now(now(k6)(later(()=>now(k29)(k30))))(later(()=>now(now(k31)(later(()=>now(now(now(k9)(k8))(later(()=>now(k26)(x6))))(later(()=>now(k28)(x4))))))(later(()=>now(now(k31)(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k11)(later(()=>now(k12)(x4))))(x5))(x6))))(k1))))(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k32)(x4))(x5))(x6))))(k2))))))))(later(()=>now(now(now(now(k33)(later(()=>now(now(now(k9)(k8))(later(()=>now(k26)(x6))))(later(()=>now(k28)(x4))))))(later(()=>now(now(k31)(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k11)(later(()=>now(k12)(x4))))(x5))(x6))))(k1))))(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k32)(x4))(x5))(x6))))(k2))))))(later(()=>now(now(k25)(later(()=>now(k26)(x6))))(later(()=>now(k28)(x4))))))(later(()=>now(now(now(now(k33)(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k11)(later(()=>now(k12)(x4))))(x5))(x6))))(k1))))(later(()=>now(now(now(k9)(k10))(later(()=>now(now(now(k32)(x4))(x5))(x6))))(k2))))(later(()=>now(now(k14)(later(()=>now(now(now(k11)(later(()=>now(k12)(x4))))(x5))(x6))))(k1))))(later(()=>now(now(k14)(later(()=>now(now(now(k32)(x4))(x5))(x6))))(k2))))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k34,"Let people here pay you",later(()=>({c:1,f:[later(()=>({c:0,f:["They see you as",later(()=>now(k27)(x6))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["Your passkey’s number",later(()=>now(k26)(x6))]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:1,f:["Let them"]})),"en"]}))]}))))(later(()=>({c:0,f:[]})))); // People.means
-const k6=later(()=>x7=>x8=>x9=>x10=>x11=>now(now(now(now(now(k35)(x7))(x8))(x9))(x12=>now(x10)))(x13=>now(x11))); // ite
-const k7=later(()=>null); // Except
-const k8=later(()=>null); // String
-const k9=later(()=>null); // Eq
-const k10=later(()=>null); // Bool
-const k11=later(()=>x14=>x15=>x16=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(k37)(later(()=>now(k26)(x16))))))(later(()=>now(k38)(later(()=>now(k27)(x16))))))))(later(()=>now(now(now(k39)(x14))(x15))(later(()=>now(k26)(x16)))))); // People.Command.ok
-const k12=later(()=>x17=>field(x17,0)); // People.State.people
-const k13=later(()=>x18=>field(x18,1)); // Ui.Tx.who
-const k14=later(()=>now(k40)); // instDecidableEqBool
-const k15=later(()=>x19=>x20=>x21=>x22=>field(x22,0)); // HAppend.hAppend
-const k16=later(()=>null); // List
-const k17=later(()=>null); // People.Person
-const k18=later(()=>x23=>x24=>({c:0,f:[x25=>x26=>now(now(now(now(k41)(x23))(x24))(x25))(x26)]})); // instHAppendOfAppend
-const k19=later(()=>x27=>({c:0,f:[later(()=>now(k42)(x27))]})); // List.instAppend
-const k20=later(()=>_=>p=>l=>now(list(items(l).filter(x=>now(now(p)(x)).c===1)))); // List.filter
-const k21=later(()=>x28=>x29=>field(x29,0)); // Decidable.decide
-const k22=later(()=>x30=>x31=>x32=>now(k43)(later(()=>now(now(now(k9)(x30))(x31))(x32)))); // Ne
-const k23=later(()=>x33=>field(x33,0)); // People.Person.who
-const k24=later(()=>x34=>x35=>({c:0,f:[later(()=>now(k44)(later(()=>now(now(k21)(x34))(x35)))),later(()=>now(now(k45)(x34))(x35))]})); // instDecidableNot
-const k25=later(()=>now(k46)); // instDecidableEqString
-const k26=later(()=>x36=>field(x36,0)); // People.Command.key
-const k27=later(()=>x37=>field(x37,1)); // People.Command.name
-const k28=later(()=>x38=>field(x38,1)); // People.State.mine
-const k29=later(()=>null); // Option
-const k30=later(()=>null); // Ui.Sentence
-const k31=later(()=>null); // And
-const k32=later(()=>x39=>x40=>x41=>now(now(now(k47)(k17))(later(()=>now(k12)(x39))))(x42=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(k9)(k8))(later(()=>now(k23)(x42))))(x40))))(later(()=>now(now(k25)(later(()=>now(k23)(x42))))(x40))))))(later(()=>now(now(k21)(later(()=>now(now(now(k9)(k8))(later(()=>now(k48)(x42))))(later(()=>now(k26)(x41))))))(later(()=>now(now(k25)(later(()=>now(k48)(x42))))(later(()=>now(k26)(x41))))))))))(later(()=>now(now(k21)(later(()=>now(now(now(k9)(k8))(later(()=>now(k49)(x42))))(later(()=>now(k27)(x41))))))(later(()=>now(now(k25)(later(()=>now(k49)(x42))))(later(()=>now(k27)(x41))))))))); // People.State.known
-const k33=later(()=>x43=>x44=>x45=>x46=>({c:0,f:[later(()=>now(now(k36)(later(()=>now(now(k21)(x43))(x45))))(later(()=>now(now(k21)(x44))(x46)))),later(()=>now(now(now(now(k50)(x43))(x44))(x45))(x46))]})); // instDecidableAnd
-const k34=later(()=>({c:3,f:[]})); // Ui.PlaceKind.sheet
-const k35=later(()=>x47=>x48=>x49=>x50=>x51=>now(now(now(now(now(k51)(x52=>null))(later(()=>now(now(k21)(x48))(x49))))(x51))(x50))(later(()=>now(now(k52)(x48))(x49)))); // dite
-const k36=later(()=>x53=>x54=>now(now(now(now(k53)(x55=>now(k10)))(k2))(x54))(x53)); // Bool.and
-const k37=later(()=>x56=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(k9)(k54))(later(()=>now(now(k55)(k56))(later(()=>now(now(k57)(k56))(later(()=>now(k58)(later(()=>now(k59)(x56))))))))))(later(()=>now(now(now(k60)(k54))(64n))(later(()=>now(k61)(64n))))))))(later(()=>now(now(k62)(later(()=>now(now(k55)(k56))(later(()=>now(now(k57)(k56))(later(()=>now(k58)(later(()=>now(k59)(x56))))))))))(later(()=>now(now(now(k60)(k54))(64n))(later(()=>now(k61)(64n))))))))))(later(()=>now(now(now(k63)(k56))(later(()=>now(now(k57)(k56))(later(()=>now(k58)(later(()=>now(k59)(x56))))))))(k64)))); // People.isKey
-const k38=later(()=>x57=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(k22)(k8))(x57))(""))))(later(()=>now(now(k24)(later(()=>now(now(now(k9)(k8))(x57))(""))))(later(()=>now(now(k25)(x57))(""))))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(k55)(k56))(later(()=>now(now(k57)(k56))(later(()=>now(k58)(later(()=>now(k59)(x57))))))))))(later(()=>now(now(now(k60)(k54))(60n))(later(()=>now(k61)(60n))))))))(later(()=>now(now(k67)(later(()=>now(now(k55)(k56))(later(()=>now(now(k57)(k56))(later(()=>now(k58)(later(()=>now(k59)(x57))))))))))(later(()=>now(now(now(k60)(k54))(60n))(later(()=>now(k61)(60n))))))))))))(later(()=>now(k68)(x57)))); // People.isName
-const k39=later(()=>x58=>x59=>x60=>now(now(now(k63)(k17))(x58))(x61=>now(now(k69)(later(()=>now(now(k21)(later(()=>now(now(now(k9)(k8))(later(()=>now(k23)(x61))))(x59))))(later(()=>now(now(k25)(later(()=>now(k23)(x61))))(x59))))))(later(()=>now(now(k21)(later(()=>now(now(now(k22)(k8))(later(()=>now(k48)(x61))))(x60))))(later(()=>now(now(k24)(later(()=>now(now(now(k9)(k8))(later(()=>now(k48)(x61))))(x60))))(later(()=>now(now(k25)(later(()=>now(k48)(x61))))(x60))))))))); // People.isFree
-const k40=later(()=>x62=>x63=>({c:0,f:[later(()=>now(now(k70)(x62))(x63)),later(()=>now(now(k71)(x62))(x63))]})); // Bool.decEq
-const k41=later(()=>x64=>x65=>field(x65,0)); // Append.append
-const k42=later(()=>_=>a=>b=>now(items(a).reduceRight((r,x)=>({c:1,f:[x,r]}),b))); // List.append
-const k43=later(()=>x66=>null); // Not
-const k44=later(()=>x67=>now(now(now(now(k53)(x68=>now(k10)))(k1))(k2))(x67)); // Bool.not
-const k45=later(()=>null); // instDecidableNot._proof_1
-const k46=later(()=>a=>b=>decided(now(a)===now(b))); // String.decEq
-const k47=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return bool(true);return bool(false);}); // List.any
-const k48=later(()=>x69=>field(x69,1)); // People.Person.key
-const k49=later(()=>x70=>field(x70,2)); // People.Person.name
-const k50=later(()=>null); // instDecidableAnd._proof_1
-const k51=later(()=>x71=>x72=>x73=>x74=>now(now(now(now(k53)(x71))(x73))(x74))(x72)); // Bool.casesOn
-const k52=later(()=>null); // Decidable.reflects_decide
-const k53=later(()=>x75=>x76=>x77=>x78=>{const m=open(now(x78));switch(m.c){case 0:return now([x75,x76,x77].reduce((f,x)=>now(f)(x),r79));case 1:return now([x75,x76,x77].reduce((f,x)=>now(f)(x),r83));}return none();}); // Bool.rec
-const k54=later(()=>null); // Nat
-const k55=later(()=>_=>l=>BigInt(items(l).length)); // List.length
-const k56=later(()=>null); // UInt8
-const k57=later(()=>x87=>x88=>field(x88,0)); // Array.toList
-const k58=later(()=>x89=>field(x89,0)); // ByteArray.data
-const k59=later(()=>x90=>field(x90,0)); // String.toByteArray
-const k60=later(()=>x91=>x92=>x93=>field(x93,0)); // OfNat.ofNat
-const k61=later(()=>x94=>({c:0,f:[x94]})); // instOfNatNat
-const k62=later(()=>now(k72)); // instDecidableEqNat
-const k63=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===0)return bool(false);return bool(true);}); // List.all
-const k64=later(()=>x95=>now(now(k69)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(48n))(later(()=>now(k61)(48n))))))(later(()=>now(k73)(x95))))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(48n))(later(()=>now(k61)(48n))))))(later(()=>now(k73)(x95))))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(k73)(x95))))(later(()=>now(now(now(k60)(k54))(57n))(later(()=>now(k61)(57n))))))))(later(()=>now(now(k67)(later(()=>now(k73)(x95))))(later(()=>now(now(now(k60)(k54))(57n))(later(()=>now(k61)(57n))))))))))))(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(97n))(later(()=>now(k61)(97n))))))(later(()=>now(k73)(x95))))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(97n))(later(()=>now(k61)(97n))))))(later(()=>now(k73)(x95))))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(k73)(x95))))(later(()=>now(now(now(k60)(k54))(102n))(later(()=>now(k61)(102n))))))))(later(()=>now(now(k67)(later(()=>now(k73)(x95))))(later(()=>now(now(now(k60)(k54))(102n))(later(()=>now(k61)(102n)))))))))))); // People.hexDigit
-const k65=later(()=>x96=>x97=>field(x97,0)); // LE.le
-const k66=later(()=>({c:0,f:[k74]})); // instLENat
-const k67=later(()=>a=>b=>((a,b)=>decided(a<=b))(now(a),now(b))); // Nat.decLe
-const k68=later(()=>x98=>now(now(k75)(k2))(x98)); // Ui.safeText
-const k69=later(()=>x99=>x100=>now(now(now(now(k53)(x101=>now(k10)))(x100))(k1))(x99)); // Bool.or
-const k70=later(()=>x102=>x103=>now(now(now(now(k76)(x104=>now(k10)))(x103))(x105=>now(k44)(x102)))(x106=>now(x102))); // Bool.beq
-const k71=later(()=>null); // Bool.decEq._proof_1
-const k72=later(()=>a=>b=>((a,b)=>decided(a===b))(now(a),now(b))); // Nat.decEq
-const k73=later(()=>x107=>now(now(k77)(later(()=>now(now(now(k60)(k54))(8n))(later(()=>now(k61)(8n))))))(later(()=>now(k78)(x107)))); // UInt8.toNat
-const k74=later(()=>null); // Nat.le
-const k75=later(()=>x108=>x109=>now(now(now(k63)(later(()=>now(now(k79)(k80))(k80))))(later(()=>now(now(now(now(k81)(k80))(k80))(later(()=>now(k82)(x109))))(later(()=>({c:1,f:[later(()=>now(k83)(32n)),later(()=>now(k82)(x109))]}))))))(later(()=>now(k84)(x108)))); // Ui.safe
-const k76=later(()=>x110=>x111=>x112=>x113=>now(now(now(now(k51)(x114=>now(x110)(x114)))(x111))(later(()=>now(x112)(k85))))(later(()=>now(x113)(k85)))); // Bool.Internal.and.match_1
-const k77=later(()=>x115=>x116=>now(now(k86)(later(()=>now(now(now(now(now(now(k87)(k54))(k54))(k54))(later(()=>now(now(now(k88)(k54))(k54))(later(()=>now(now(k89)(k54))(k90))))))(later(()=>now(now(now(k60)(k54))(2n))(later(()=>now(k61)(2n))))))(x115))))(later(()=>now(now(k91)(x115))(x116)))); // BitVec.toNat
-const k78=later(()=>x117=>field(x117,0)); // UInt8.toBitVec
+const k5=later(()=>x9=>x10=>x11=>now(now(now(now(now(k8)(later(()=>now(k31)(k32))))(later(()=>now(now(k33)(later(()=>now(now(now(k11)(k10))(later(()=>now(k28)(x11))))(later(()=>now(k30)(x9))))))(later(()=>now(now(k33)(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k13)(later(()=>now(k14)(x9))))(later(()=>now(k34)(x10))))(x11))))(k1))))(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k35)(x9))(later(()=>now(k34)(x10))))(x11))))(k2))))))))(later(()=>now(now(now(now(k36)(later(()=>now(now(now(k11)(k10))(later(()=>now(k28)(x11))))(later(()=>now(k30)(x9))))))(later(()=>now(now(k33)(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k13)(later(()=>now(k14)(x9))))(later(()=>now(k34)(x10))))(x11))))(k1))))(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k35)(x9))(later(()=>now(k34)(x10))))(x11))))(k2))))))(later(()=>now(now(k27)(later(()=>now(k28)(x11))))(later(()=>now(k30)(x9))))))(later(()=>now(now(now(now(k36)(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k13)(later(()=>now(k14)(x9))))(later(()=>now(k34)(x10))))(x11))))(k1))))(later(()=>now(now(now(k11)(k12))(later(()=>now(now(now(k35)(x9))(later(()=>now(k34)(x10))))(x11))))(k2))))(later(()=>now(now(k16)(later(()=>now(now(now(k13)(later(()=>now(k14)(x9))))(later(()=>now(k34)(x10))))(x11))))(k1))))(later(()=>now(now(k16)(later(()=>now(now(now(k35)(x9))(later(()=>now(k34)(x10))))(x11))))(k2))))))))(later(()=>({c:1,f:[later(()=>({c:0,f:[k37,"Let people here pay you",later(()=>({c:1,f:[later(()=>({c:0,f:["They see you as",later(()=>now(k29)(x11))]})),later(()=>({c:1,f:[later(()=>({c:0,f:["Your passkey’s number",later(()=>now(k28)(x11))]})),later(()=>({c:0,f:[]}))]}))]})),later(()=>({c:1,f:["Let them"]}))]}))]}))))(later(()=>({c:0,f:[]})))); // People.means
+const k6=later(()=>x12=>x13=>x14=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k24)(k10))(later(()=>now(k28)(x14))))(later(()=>now(k30)(x12))))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k10))(later(()=>now(k28)(x14))))(later(()=>now(k30)(x12))))))(later(()=>now(now(k27)(later(()=>now(k28)(x14))))(later(()=>now(k30)(x12))))))))("Only the passkey in use here can be given"))(later(()=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k11)(k12))(later(()=>now(k38)(later(()=>now(k39)(later(()=>now(k28)(x14))))))))(k1))))(later(()=>now(now(k16)(later(()=>now(k38)(later(()=>now(k39)(later(()=>now(k28)(x14))))))))(k1))))("This device has no passkey for this page yet"))(later(()=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k11)(k10))(later(()=>now(k29)(x14))))(""))))(later(()=>now(now(k27)(later(()=>now(k29)(x14))))(""))))("Say what you are called"))(later(()=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k11)(k12))(later(()=>now(k38)(later(()=>now(k40)(later(()=>now(k29)(x14))))))))(k1))))(later(()=>now(now(k16)(later(()=>now(k38)(later(()=>now(k40)(later(()=>now(k29)(x14))))))))(k1))))(k41))(later(()=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k11)(k12))(later(()=>now(k38)(later(()=>now(k42)(later(()=>now(k29)(x14))))))))(k1))))(later(()=>now(now(k16)(later(()=>now(k38)(later(()=>now(k42)(later(()=>now(k29)(x14))))))))(k1))))("That name is too long"))(later(()=>now(now(now(now(now(k8)(k10))(later(()=>now(now(now(k11)(k12))(later(()=>now(k38)(later(()=>now(now(now(k43)(later(()=>now(k14)(x12))))(later(()=>now(k34)(x13))))(later(()=>now(k28)(x14))))))))(k1))))(later(()=>now(now(k16)(later(()=>now(k38)(later(()=>now(now(now(k43)(later(()=>now(k14)(x12))))(later(()=>now(k34)(x13))))(later(()=>now(k28)(x14))))))))(k1))))("Somebody else here is paid at this passkey already"))("People here see you so already")))))))))))); // People.why
+const k7=later(()=>x15=>field(x15,1)); // Ui.Reader.lang
+const k8=later(()=>x16=>x17=>x18=>x19=>x20=>now(now(now(now(now(k44)(x16))(x17))(x18))(x21=>now(x19)))(x22=>now(x20))); // ite
+const k9=later(()=>null); // Except
+const k10=later(()=>null); // String
+const k11=later(()=>null); // Eq
+const k12=later(()=>null); // Bool
+const k13=later(()=>x23=>x24=>x25=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(k39)(later(()=>now(k28)(x25))))))(later(()=>now(k42)(later(()=>now(k29)(x25))))))))(later(()=>now(now(now(k43)(x23))(x24))(later(()=>now(k28)(x25)))))); // People.Command.ok
+const k14=later(()=>x26=>field(x26,0)); // People.State.people
+const k15=later(()=>x27=>field(x27,1)); // Ui.Tx.who
+const k16=later(()=>now(k46)); // instDecidableEqBool
+const k17=later(()=>x28=>x29=>x30=>x31=>field(x31,0)); // HAppend.hAppend
+const k18=later(()=>null); // List
+const k19=later(()=>null); // People.Person
+const k20=later(()=>x32=>x33=>({c:0,f:[x34=>x35=>now(now(now(now(k47)(x32))(x33))(x34))(x35)]})); // instHAppendOfAppend
+const k21=later(()=>x36=>({c:0,f:[later(()=>now(k48)(x36))]})); // List.instAppend
+const k22=later(()=>_=>p=>l=>now(list(items(l).filter(x=>now(now(p)(x)).c===1)))); // List.filter
+const k23=later(()=>x37=>x38=>field(x38,0)); // Decidable.decide
+const k24=later(()=>x39=>x40=>x41=>now(k49)(later(()=>now(now(now(k11)(x39))(x40))(x41)))); // Ne
+const k25=later(()=>x42=>field(x42,0)); // People.Person.who
+const k26=later(()=>x43=>x44=>({c:0,f:[later(()=>now(k38)(later(()=>now(now(k23)(x43))(x44)))),later(()=>now(now(k50)(x43))(x44))]})); // instDecidableNot
+const k27=later(()=>now(k51)); // instDecidableEqString
+const k28=later(()=>x45=>field(x45,0)); // People.Command.key
+const k29=later(()=>x46=>field(x46,1)); // People.Command.name
+const k30=later(()=>x47=>field(x47,1)); // People.State.mine
+const k31=later(()=>null); // Option
+const k32=later(()=>null); // Ui.Sentence
+const k33=later(()=>null); // And
+const k34=later(()=>x48=>field(x48,0)); // Ui.Reader.who
+const k35=later(()=>x49=>x50=>x51=>now(now(now(k52)(k19))(later(()=>now(k14)(x49))))(x52=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(k11)(k10))(later(()=>now(k25)(x52))))(x50))))(later(()=>now(now(k27)(later(()=>now(k25)(x52))))(x50))))))(later(()=>now(now(k23)(later(()=>now(now(now(k11)(k10))(later(()=>now(k53)(x52))))(later(()=>now(k28)(x51))))))(later(()=>now(now(k27)(later(()=>now(k53)(x52))))(later(()=>now(k28)(x51))))))))))(later(()=>now(now(k23)(later(()=>now(now(now(k11)(k10))(later(()=>now(k54)(x52))))(later(()=>now(k29)(x51))))))(later(()=>now(now(k27)(later(()=>now(k54)(x52))))(later(()=>now(k29)(x51))))))))); // People.State.known
+const k36=later(()=>x53=>x54=>x55=>x56=>({c:0,f:[later(()=>now(now(k45)(later(()=>now(now(k23)(x53))(x55))))(later(()=>now(now(k23)(x54))(x56)))),later(()=>now(now(now(now(k55)(x53))(x54))(x55))(x56))]})); // instDecidableAnd
+const k37=later(()=>({c:3,f:[]})); // Ui.PlaceKind.sheet
+const k38=later(()=>x57=>now(now(now(now(k56)(x58=>now(k12)))(k1))(k2))(x57)); // Bool.not
+const k39=later(()=>x59=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(k11)(k57))(later(()=>now(now(k58)(k59))(later(()=>now(now(k60)(k59))(later(()=>now(k61)(later(()=>now(k62)(x59))))))))))(later(()=>now(now(now(k63)(k57))(64n))(later(()=>now(k64)(64n))))))))(later(()=>now(now(k65)(later(()=>now(now(k58)(k59))(later(()=>now(now(k60)(k59))(later(()=>now(k61)(later(()=>now(k62)(x59))))))))))(later(()=>now(now(now(k63)(k57))(64n))(later(()=>now(k64)(64n))))))))))(later(()=>now(now(now(k66)(k59))(later(()=>now(now(k60)(k59))(later(()=>now(k61)(later(()=>now(k62)(x59))))))))(k67)))); // People.isKey
+const k40=later(()=>x60=>now(now(k68)(k2))(x60)); // Ui.safeText
+const k41=later(()=>"There are signs in a name here that nobody can see"); // UiKit.UNREADABLE
+const k42=later(()=>x61=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(k24)(k10))(x61))(""))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k10))(x61))(""))))(later(()=>now(now(k27)(x61))(""))))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(k58)(k59))(later(()=>now(now(k60)(k59))(later(()=>now(k61)(later(()=>now(k62)(x61))))))))))(later(()=>now(now(now(k63)(k57))(60n))(later(()=>now(k64)(60n))))))))(later(()=>now(now(k71)(later(()=>now(now(k58)(k59))(later(()=>now(now(k60)(k59))(later(()=>now(k61)(later(()=>now(k62)(x61))))))))))(later(()=>now(now(now(k63)(k57))(60n))(later(()=>now(k64)(60n))))))))))))(later(()=>now(k40)(x61)))); // People.isName
+const k43=later(()=>x62=>x63=>x64=>now(now(now(k66)(k19))(x62))(x65=>now(now(k72)(later(()=>now(now(k23)(later(()=>now(now(now(k11)(k10))(later(()=>now(k25)(x65))))(x63))))(later(()=>now(now(k27)(later(()=>now(k25)(x65))))(x63))))))(later(()=>now(now(k23)(later(()=>now(now(now(k24)(k10))(later(()=>now(k53)(x65))))(x64))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k10))(later(()=>now(k53)(x65))))(x64))))(later(()=>now(now(k27)(later(()=>now(k53)(x65))))(x64))))))))); // People.isFree
+const k44=later(()=>x66=>x67=>x68=>x69=>x70=>now(now(now(now(now(k73)(x71=>null))(later(()=>now(now(k23)(x67))(x68))))(x70))(x69))(later(()=>now(now(k74)(x67))(x68)))); // dite
+const k45=later(()=>x72=>x73=>now(now(now(now(k56)(x74=>now(k12)))(k2))(x73))(x72)); // Bool.and
+const k46=later(()=>x75=>x76=>({c:0,f:[later(()=>now(now(k75)(x75))(x76)),later(()=>now(now(k76)(x75))(x76))]})); // Bool.decEq
+const k47=later(()=>x77=>x78=>field(x78,0)); // Append.append
+const k48=later(()=>_=>a=>b=>now(items(a).reduceRight((r,x)=>({c:1,f:[x,r]}),b))); // List.append
+const k49=later(()=>x79=>null); // Not
+const k50=later(()=>null); // instDecidableNot._proof_1
+const k51=later(()=>a=>b=>decided(now(a)===now(b))); // String.decEq
+const k52=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===1)return bool(true);return bool(false);}); // List.any
+const k53=later(()=>x80=>field(x80,1)); // People.Person.key
+const k54=later(()=>x81=>field(x81,2)); // People.Person.name
+const k55=later(()=>null); // instDecidableAnd._proof_1
+const k56=later(()=>x82=>x83=>x84=>x85=>{const m=open(now(x85));switch(m.c){case 0:return now([x82,x83,x84].reduce((f,x)=>now(f)(x),r86));case 1:return now([x82,x83,x84].reduce((f,x)=>now(f)(x),r90));}return none();}); // Bool.rec
+const k57=later(()=>null); // Nat
+const k58=later(()=>_=>l=>BigInt(items(l).length)); // List.length
+const k59=later(()=>null); // UInt8
+const k60=later(()=>x94=>x95=>field(x95,0)); // Array.toList
+const k61=later(()=>x96=>field(x96,0)); // ByteArray.data
+const k62=later(()=>x97=>field(x97,0)); // String.toByteArray
+const k63=later(()=>x98=>x99=>x100=>field(x100,0)); // OfNat.ofNat
+const k64=later(()=>x101=>({c:0,f:[x101]})); // instOfNatNat
+const k65=later(()=>now(k77)); // instDecidableEqNat
+const k66=later(()=>_=>l=>p=>{for(l=now(l);l.c===1;l=now(l.f[1]))if(now(now(p)(l.f[0])).c===0)return bool(false);return bool(true);}); // List.all
+const k67=later(()=>x102=>now(now(k72)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(48n))(later(()=>now(k64)(48n))))))(later(()=>now(k78)(x102))))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(48n))(later(()=>now(k64)(48n))))))(later(()=>now(k78)(x102))))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(k78)(x102))))(later(()=>now(now(now(k63)(k57))(57n))(later(()=>now(k64)(57n))))))))(later(()=>now(now(k71)(later(()=>now(k78)(x102))))(later(()=>now(now(now(k63)(k57))(57n))(later(()=>now(k64)(57n))))))))))))(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(97n))(later(()=>now(k64)(97n))))))(later(()=>now(k78)(x102))))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(97n))(later(()=>now(k64)(97n))))))(later(()=>now(k78)(x102))))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(k78)(x102))))(later(()=>now(now(now(k63)(k57))(102n))(later(()=>now(k64)(102n))))))))(later(()=>now(now(k71)(later(()=>now(k78)(x102))))(later(()=>now(now(now(k63)(k57))(102n))(later(()=>now(k64)(102n)))))))))))); // People.hexDigit
+const k68=later(()=>x103=>x104=>now(now(now(k66)(later(()=>now(now(k79)(k80))(k80))))(later(()=>now(now(now(now(k81)(k80))(k80))(later(()=>now(k82)(x104))))(later(()=>({c:1,f:[later(()=>now(k83)(32n)),later(()=>now(k82)(x104))]}))))))(later(()=>now(k84)(x103)))); // Ui.safe
+const k69=later(()=>x105=>x106=>field(x106,0)); // LE.le
+const k70=later(()=>({c:0,f:[k85]})); // instLENat
+const k71=later(()=>a=>b=>((a,b)=>decided(a<=b))(now(a),now(b))); // Nat.decLe
+const k72=later(()=>x107=>x108=>now(now(now(now(k56)(x109=>now(k12)))(x108))(k1))(x107)); // Bool.or
+const k73=later(()=>x110=>x111=>x112=>x113=>now(now(now(now(k56)(x110))(x112))(x113))(x111)); // Bool.casesOn
+const k74=later(()=>null); // Decidable.reflects_decide
+const k75=later(()=>x114=>x115=>now(now(now(now(k86)(x116=>now(k12)))(x115))(x117=>now(k38)(x114)))(x118=>now(x114))); // Bool.beq
+const k76=later(()=>null); // Bool.decEq._proof_1
+const k77=later(()=>a=>b=>((a,b)=>decided(a===b))(now(a),now(b))); // Nat.decEq
+const k78=later(()=>x119=>now(now(k87)(later(()=>now(now(now(k63)(k57))(8n))(later(()=>now(k64)(8n))))))(later(()=>now(k88)(x119)))); // UInt8.toNat
 const k79=later(()=>null); // Prod
 const k80=later(()=>null); // Char
-const k81=later(()=>x118=>x119=>now(now(now(now(k92)(x118))(x119))(later(()=>now(now(k79)(x118))(x119))))(later(()=>now(now(k93)(x118))(x119)))); // List.zip
+const k81=later(()=>x120=>x121=>now(now(now(now(k89)(x120))(x121))(later(()=>now(now(k79)(x120))(x121))))(later(()=>now(now(k90)(x120))(x121)))); // List.zip
 const k82=later(()=>s=>now(listOf(now(s)))); // String.toList
-const k83=later(()=>x120=>now(now(now(now(now(k35)(k80))(later(()=>now(k94)(x120))))(later(()=>now(now(now(now(k95)(later(()=>now(now(now(now(k96)(k54))(k97))(x120))(later(()=>now(now(now(k60)(k54))(55296n))(later(()=>now(k61)(55296n))))))))(later(()=>now(now(k31)(later(()=>now(now(now(now(k96)(k54))(k97))(later(()=>now(now(now(k60)(k54))(57343n))(later(()=>now(k61)(57343n))))))(x120))))(later(()=>now(now(now(now(k96)(k54))(k97))(x120))(later(()=>now(now(now(k60)(k54))(1114112n))(later(()=>now(k61)(1114112n))))))))))(later(()=>now(now(k98)(x120))(later(()=>now(now(now(k60)(k54))(55296n))(later(()=>now(k61)(55296n))))))))(later(()=>now(now(now(now(k33)(later(()=>now(now(now(now(k96)(k54))(k97))(later(()=>now(now(now(k60)(k54))(57343n))(later(()=>now(k61)(57343n))))))(x120))))(later(()=>now(now(now(now(k96)(k54))(k97))(x120))(later(()=>now(now(now(k60)(k54))(1114112n))(later(()=>now(k61)(1114112n))))))))(later(()=>now(now(k98)(later(()=>now(now(now(k60)(k54))(57343n))(later(()=>now(k61)(57343n))))))(x120))))(later(()=>now(now(k98)(x120))(later(()=>now(now(now(k60)(k54))(1114112n))(later(()=>now(k61)(1114112n))))))))))))(x121=>now(now(k99)(x120))(x121)))(x122=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(now(k100)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))(later(()=>now(now(now(k60)(k54))(0n))(later(()=>now(k61)(0n))))))(k101))]})),k102]}))); // Char.ofNat
-const k84=later(()=>x123=>x124=>now(now(k69)(later(()=>now(now(k69)(later(()=>now(k103)(later(()=>now(now(now(k104)(k80))(k80))(x124))))))(later(()=>now(now(k36)(x123))(later(()=>now(now(now(now(k105)(k80))(later(()=>now(now(k106)(k80))(k107))))(later(()=>now(now(now(k104)(k80))(k80))(x124))))(later(()=>now(k83)(10n))))))))))(later(()=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(k108)(later(()=>now(now(now(k104)(k80))(k80))(x124))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(1536n))(later(()=>now(k61)(1536n))))))(later(()=>now(k109)(later(()=>now(now(now(k110)(k80))(k80))(x124))))))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(1536n))(later(()=>now(k61)(1536n))))))(later(()=>now(k109)(later(()=>now(now(now(k110)(k80))(k80))(x124))))))))))))(later(()=>now(k44)(later(()=>now(k108)(later(()=>now(now(now(k110)(k80))(k80))(x124)))))))))); // Ui.safeAfter
-const k85=later(()=>now(k111)); // Unit.unit
-const k86=later(()=>x125=>x126=>field(x126,0)); // Fin.val
-const k87=later(()=>x127=>x128=>x129=>x130=>field(x130,0)); // HPow.hPow
-const k88=later(()=>x131=>x132=>x133=>({c:0,f:[x134=>x135=>now(now(now(now(now(k112)(x131))(x132))(x133))(x134))(x135)]})); // instHPow
-const k89=later(()=>x136=>x137=>({c:0,f:[x138=>x139=>now(now(now(now(k113)(x136))(x137))(x138))(x139)]})); // instPowNat
-const k90=later(()=>({c:0,f:[k114]})); // instNatPowNat
-const k91=later(()=>x140=>x141=>field(x141,0)); // BitVec.toFin
-const k92=later(()=>x142=>x143=>x144=>x145=>x146=>x147=>now(now(now(now(now(k115)(x142))(x148=>null))(x146))(later(()=>now(now(now(now(k116)(x142))(x143))(x144))(x145))))(x147)); // List.zipWith
-const k93=later(()=>x149=>x150=>x151=>x152=>({c:0,f:[x151,x152]})); // Prod.mk
-const k94=later(()=>x153=>now(now(k117)(later(()=>now(now(now(now(k96)(k54))(k97))(x153))(later(()=>now(now(now(k60)(k54))(55296n))(later(()=>now(k61)(55296n))))))))(later(()=>now(now(k31)(later(()=>now(now(now(now(k96)(k54))(k97))(later(()=>now(now(now(k60)(k54))(57343n))(later(()=>now(k61)(57343n))))))(x153))))(later(()=>now(now(now(now(k96)(k54))(k97))(x153))(later(()=>now(now(now(k60)(k54))(1114112n))(later(()=>now(k61)(1114112n)))))))))); // Nat.isValidChar
-const k95=later(()=>x154=>x155=>x156=>x157=>({c:0,f:[later(()=>now(now(k69)(later(()=>now(now(k21)(x154))(x156))))(later(()=>now(now(k21)(x155))(x157)))),later(()=>now(now(now(now(k118)(x154))(x155))(x156))(x157))]})); // instDecidableOr
-const k96=later(()=>x158=>x159=>field(x159,0)); // LT.lt
-const k97=later(()=>({c:0,f:[k119]})); // instLTNat
-const k98=later(()=>a=>b=>((a,b)=>decided(a<b))(now(a),now(b))); // Nat.decLt
-const k99=later(()=>x160=>x161=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(now(k100)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))(x160))(later(()=>now(now(k120)(x160))(x161))))]})),x161]})); // Char.ofNatAux
-const k100=later(()=>x162=>x163=>x164=>({c:0,f:[later(()=>({c:0,f:[x163,x164]}))]})); // BitVec.ofNatLT
-const k101=later(()=>null); // Char.ofNat._proof_1
-const k102=later(()=>null); // Char.ofNat._proof_2
-const k103=later(()=>x165=>(x166=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k121)(k54))(k66))(x166))(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))(x166))))))(later(()=>now(now(k21)(later(()=>now(now(now(k22)(k54))(x166))(later(()=>now(now(now(k60)(k54))(127n))(later(()=>now(k61)(127n))))))))(later(()=>now(now(k24)(later(()=>now(now(now(k9)(k54))(x166))(later(()=>now(now(now(k60)(k54))(127n))(later(()=>now(k61)(127n))))))))(later(()=>now(now(k62)(x166))(later(()=>now(now(now(k60)(k54))(127n))(later(()=>now(k61)(127n))))))))))))))(later(()=>now(k44)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(128n))(later(()=>now(k61)(128n))))))(x166))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(128n))(later(()=>now(k61)(128n))))))(x166))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(x166))(later(()=>now(now(now(k60)(k54))(159n))(later(()=>now(k61)(159n))))))))(later(()=>now(now(k67)(x166))(later(()=>now(now(now(k60)(k54))(159n))(later(()=>now(k61)(159n))))))))))))))))(later(()=>now(k44)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(8203n))(later(()=>now(k61)(8203n))))))(x166))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(8203n))(later(()=>now(k61)(8203n))))))(x166))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(x166))(later(()=>now(now(now(k60)(k54))(8207n))(later(()=>now(k61)(8207n))))))))(later(()=>now(now(k67)(x166))(later(()=>now(now(now(k60)(k54))(8207n))(later(()=>now(k61)(8207n))))))))))))))))(later(()=>now(k44)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(8234n))(later(()=>now(k61)(8234n))))))(x166))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(8234n))(later(()=>now(k61)(8234n))))))(x166))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(x166))(later(()=>now(now(now(k60)(k54))(8238n))(later(()=>now(k61)(8238n))))))))(later(()=>now(now(k67)(x166))(later(()=>now(now(now(k60)(k54))(8238n))(later(()=>now(k61)(8238n))))))))))))))))(later(()=>now(k44)(later(()=>now(now(k36)(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(later(()=>now(now(now(k60)(k54))(8294n))(later(()=>now(k61)(8294n))))))(x166))))(later(()=>now(now(k67)(later(()=>now(now(now(k60)(k54))(8294n))(later(()=>now(k61)(8294n))))))(x166))))))(later(()=>now(now(k21)(later(()=>now(now(now(now(k65)(k54))(k66))(x166))(later(()=>now(now(now(k60)(k54))(8297n))(later(()=>now(k61)(8297n))))))))(later(()=>now(now(k67)(x166))(later(()=>now(now(now(k60)(k54))(8297n))(later(()=>now(k61)(8297n))))))))))))))))(later(()=>now(now(k21)(later(()=>now(now(now(k22)(k54))(x166))(later(()=>now(now(now(k60)(k54))(65279n))(later(()=>now(k61)(65279n))))))))(later(()=>now(now(k24)(later(()=>now(now(now(k9)(k54))(x166))(later(()=>now(now(now(k60)(k54))(65279n))(later(()=>now(k61)(65279n))))))))(later(()=>now(now(k62)(x166))(later(()=>now(now(now(k60)(k54))(65279n))(later(()=>now(k61)(65279n))))))))))))(later(()=>now(k109)(x165)))); // Ui.safeChar
-const k104=later(()=>x167=>x168=>x169=>field(x169,0)); // Prod.fst
-const k105=later(()=>x170=>x171=>field(x171,0)); // BEq.beq
-const k106=later(()=>x172=>x173=>({c:0,f:[x174=>x175=>now(now(k21)(later(()=>now(now(now(k9)(x172))(x174))(x175))))(later(()=>now(now(x173)(x174))(x175)))]})); // instBEqOfDecidableEq
-const k107=later(()=>x176=>x177=>({c:0,f:[later(()=>now(now(k21)(later(()=>now(now(now(k9)(k122))(later(()=>now(k123)(x176))))(later(()=>now(k123)(x177))))))(later(()=>now(now(k124)(later(()=>now(k123)(x176))))(later(()=>now(k123)(x177)))))),later(()=>now(now(k125)(x176))(x177))]})); // instDecidableEqChar
-const k108=later(()=>x178=>now(now(k69)(later(()=>now(now(now(now(k105)(k54))(later(()=>now(now(k106)(k54))(k62))))(later(()=>now(k109)(x178))))(later(()=>now(now(now(k60)(k54))(8204n))(later(()=>now(k61)(8204n))))))))(later(()=>now(now(now(now(k105)(k54))(later(()=>now(now(k106)(k54))(k62))))(later(()=>now(k109)(x178))))(later(()=>now(now(now(k60)(k54))(8205n))(later(()=>now(k61)(8205n)))))))); // Ui.joiner
-const k109=later(()=>x179=>now(k126)(later(()=>now(k123)(x179)))); // Char.toNat
-const k110=later(()=>x180=>x181=>x182=>field(x182,1)); // Prod.snd
-const k111=later(()=>({c:0,f:[]})); // PUnit.unit
-const k112=later(()=>x183=>x184=>x185=>field(x185,0)); // Pow.pow
-const k113=later(()=>x186=>x187=>field(x187,0)); // NatPow.pow
-const k114=later(()=>a=>b=>((a,b)=>a**b)(now(a),now(b))); // Nat.pow
-const k115=later(()=>x188=>x189=>x190=>x191=>field(later(()=>now(now(now(now(k127)(x188))(x189))(x190))(x191)),0)); // List.brecOn
-const k116=later(()=>x192=>x193=>x194=>x195=>x196=>x197=>x198=>now(now(now(now(now(now(now(now(k128)(x192))(x193))(x199=>x200=>null))(x196))(x198))(x201=>x202=>x203=>x204=>x205=>({c:1,f:[later(()=>now(now(x195)(x201))(x203)),later(()=>field(x205,0)(x204))]})))(x206=>x207=>x208=>({c:0,f:[]})))(x197)); // List.zipWith._f
+const k83=later(()=>x122=>now(now(now(now(now(k44)(k80))(later(()=>now(k91)(x122))))(later(()=>now(now(now(now(k92)(later(()=>now(now(now(now(k93)(k57))(k94))(x122))(later(()=>now(now(now(k63)(k57))(55296n))(later(()=>now(k64)(55296n))))))))(later(()=>now(now(k33)(later(()=>now(now(now(now(k93)(k57))(k94))(later(()=>now(now(now(k63)(k57))(57343n))(later(()=>now(k64)(57343n))))))(x122))))(later(()=>now(now(now(now(k93)(k57))(k94))(x122))(later(()=>now(now(now(k63)(k57))(1114112n))(later(()=>now(k64)(1114112n))))))))))(later(()=>now(now(k95)(x122))(later(()=>now(now(now(k63)(k57))(55296n))(later(()=>now(k64)(55296n))))))))(later(()=>now(now(now(now(k36)(later(()=>now(now(now(now(k93)(k57))(k94))(later(()=>now(now(now(k63)(k57))(57343n))(later(()=>now(k64)(57343n))))))(x122))))(later(()=>now(now(now(now(k93)(k57))(k94))(x122))(later(()=>now(now(now(k63)(k57))(1114112n))(later(()=>now(k64)(1114112n))))))))(later(()=>now(now(k95)(later(()=>now(now(now(k63)(k57))(57343n))(later(()=>now(k64)(57343n))))))(x122))))(later(()=>now(now(k95)(x122))(later(()=>now(now(now(k63)(k57))(1114112n))(later(()=>now(k64)(1114112n))))))))))))(x123=>now(now(k96)(x122))(x123)))(x124=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(now(k97)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))(later(()=>now(now(now(k63)(k57))(0n))(later(()=>now(k64)(0n))))))(k98))]})),k99]}))); // Char.ofNat
+const k84=later(()=>x125=>x126=>now(now(k72)(later(()=>now(now(k72)(later(()=>now(k100)(later(()=>now(now(now(k101)(k80))(k80))(x126))))))(later(()=>now(now(k45)(x125))(later(()=>now(now(now(now(k102)(k80))(later(()=>now(now(k103)(k80))(k104))))(later(()=>now(now(now(k101)(k80))(k80))(x126))))(later(()=>now(k83)(10n))))))))))(later(()=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(k105)(later(()=>now(now(now(k101)(k80))(k80))(x126))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(1536n))(later(()=>now(k64)(1536n))))))(later(()=>now(k106)(later(()=>now(now(now(k107)(k80))(k80))(x126))))))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(1536n))(later(()=>now(k64)(1536n))))))(later(()=>now(k106)(later(()=>now(now(now(k107)(k80))(k80))(x126))))))))))))(later(()=>now(k38)(later(()=>now(k105)(later(()=>now(now(now(k107)(k80))(k80))(x126)))))))))); // Ui.safeAfter
+const k85=later(()=>null); // Nat.le
+const k86=later(()=>x127=>x128=>x129=>x130=>now(now(now(now(k73)(x131=>now(x127)(x131)))(x128))(later(()=>now(x129)(k108))))(later(()=>now(x130)(k108)))); // Bool.Internal.and.match_1
+const k87=later(()=>x132=>x133=>now(now(k109)(later(()=>now(now(now(now(now(now(k110)(k57))(k57))(k57))(later(()=>now(now(now(k111)(k57))(k57))(later(()=>now(now(k112)(k57))(k113))))))(later(()=>now(now(now(k63)(k57))(2n))(later(()=>now(k64)(2n))))))(x132))))(later(()=>now(now(k114)(x132))(x133)))); // BitVec.toNat
+const k88=later(()=>x134=>field(x134,0)); // UInt8.toBitVec
+const k89=later(()=>x135=>x136=>x137=>x138=>x139=>x140=>now(now(now(now(now(k115)(x135))(x141=>null))(x139))(later(()=>now(now(now(now(k116)(x135))(x136))(x137))(x138))))(x140)); // List.zipWith
+const k90=later(()=>x142=>x143=>x144=>x145=>({c:0,f:[x144,x145]})); // Prod.mk
+const k91=later(()=>x146=>now(now(k117)(later(()=>now(now(now(now(k93)(k57))(k94))(x146))(later(()=>now(now(now(k63)(k57))(55296n))(later(()=>now(k64)(55296n))))))))(later(()=>now(now(k33)(later(()=>now(now(now(now(k93)(k57))(k94))(later(()=>now(now(now(k63)(k57))(57343n))(later(()=>now(k64)(57343n))))))(x146))))(later(()=>now(now(now(now(k93)(k57))(k94))(x146))(later(()=>now(now(now(k63)(k57))(1114112n))(later(()=>now(k64)(1114112n)))))))))); // Nat.isValidChar
+const k92=later(()=>x147=>x148=>x149=>x150=>({c:0,f:[later(()=>now(now(k72)(later(()=>now(now(k23)(x147))(x149))))(later(()=>now(now(k23)(x148))(x150)))),later(()=>now(now(now(now(k118)(x147))(x148))(x149))(x150))]})); // instDecidableOr
+const k93=later(()=>x151=>x152=>field(x152,0)); // LT.lt
+const k94=later(()=>({c:0,f:[k119]})); // instLTNat
+const k95=later(()=>a=>b=>((a,b)=>decided(a<b))(now(a),now(b))); // Nat.decLt
+const k96=later(()=>x153=>x154=>({c:0,f:[later(()=>({c:0,f:[later(()=>now(now(now(k97)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))(x153))(later(()=>now(now(k120)(x153))(x154))))]})),x154]})); // Char.ofNatAux
+const k97=later(()=>x155=>x156=>x157=>({c:0,f:[later(()=>({c:0,f:[x156,x157]}))]})); // BitVec.ofNatLT
+const k98=later(()=>null); // Char.ofNat._proof_1
+const k99=later(()=>null); // Char.ofNat._proof_2
+const k100=later(()=>x158=>(x159=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k121)(k57))(k70))(x159))(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))(x159))))))(later(()=>now(now(k23)(later(()=>now(now(now(k24)(k57))(x159))(later(()=>now(now(now(k63)(k57))(127n))(later(()=>now(k64)(127n))))))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k57))(x159))(later(()=>now(now(now(k63)(k57))(127n))(later(()=>now(k64)(127n))))))))(later(()=>now(now(k65)(x159))(later(()=>now(now(now(k63)(k57))(127n))(later(()=>now(k64)(127n))))))))))))))(later(()=>now(k38)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(128n))(later(()=>now(k64)(128n))))))(x159))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(128n))(later(()=>now(k64)(128n))))))(x159))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(x159))(later(()=>now(now(now(k63)(k57))(159n))(later(()=>now(k64)(159n))))))))(later(()=>now(now(k71)(x159))(later(()=>now(now(now(k63)(k57))(159n))(later(()=>now(k64)(159n))))))))))))))))(later(()=>now(k38)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(8203n))(later(()=>now(k64)(8203n))))))(x159))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(8203n))(later(()=>now(k64)(8203n))))))(x159))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(x159))(later(()=>now(now(now(k63)(k57))(8207n))(later(()=>now(k64)(8207n))))))))(later(()=>now(now(k71)(x159))(later(()=>now(now(now(k63)(k57))(8207n))(later(()=>now(k64)(8207n))))))))))))))))(later(()=>now(k38)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(8234n))(later(()=>now(k64)(8234n))))))(x159))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(8234n))(later(()=>now(k64)(8234n))))))(x159))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(x159))(later(()=>now(now(now(k63)(k57))(8238n))(later(()=>now(k64)(8238n))))))))(later(()=>now(now(k71)(x159))(later(()=>now(now(now(k63)(k57))(8238n))(later(()=>now(k64)(8238n))))))))))))))))(later(()=>now(k38)(later(()=>now(now(k45)(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(later(()=>now(now(now(k63)(k57))(8294n))(later(()=>now(k64)(8294n))))))(x159))))(later(()=>now(now(k71)(later(()=>now(now(now(k63)(k57))(8294n))(later(()=>now(k64)(8294n))))))(x159))))))(later(()=>now(now(k23)(later(()=>now(now(now(now(k69)(k57))(k70))(x159))(later(()=>now(now(now(k63)(k57))(8297n))(later(()=>now(k64)(8297n))))))))(later(()=>now(now(k71)(x159))(later(()=>now(now(now(k63)(k57))(8297n))(later(()=>now(k64)(8297n))))))))))))))))(later(()=>now(now(k23)(later(()=>now(now(now(k24)(k57))(x159))(later(()=>now(now(now(k63)(k57))(65279n))(later(()=>now(k64)(65279n))))))))(later(()=>now(now(k26)(later(()=>now(now(now(k11)(k57))(x159))(later(()=>now(now(now(k63)(k57))(65279n))(later(()=>now(k64)(65279n))))))))(later(()=>now(now(k65)(x159))(later(()=>now(now(now(k63)(k57))(65279n))(later(()=>now(k64)(65279n))))))))))))(later(()=>now(k106)(x158)))); // Ui.safeChar
+const k101=later(()=>x160=>x161=>x162=>field(x162,0)); // Prod.fst
+const k102=later(()=>x163=>x164=>field(x164,0)); // BEq.beq
+const k103=later(()=>x165=>x166=>({c:0,f:[x167=>x168=>now(now(k23)(later(()=>now(now(now(k11)(x165))(x167))(x168))))(later(()=>now(now(x166)(x167))(x168)))]})); // instBEqOfDecidableEq
+const k104=later(()=>x169=>x170=>({c:0,f:[later(()=>now(now(k23)(later(()=>now(now(now(k11)(k122))(later(()=>now(k123)(x169))))(later(()=>now(k123)(x170))))))(later(()=>now(now(k124)(later(()=>now(k123)(x169))))(later(()=>now(k123)(x170)))))),later(()=>now(now(k125)(x169))(x170))]})); // instDecidableEqChar
+const k105=later(()=>x171=>now(now(k72)(later(()=>now(now(now(now(k102)(k57))(later(()=>now(now(k103)(k57))(k65))))(later(()=>now(k106)(x171))))(later(()=>now(now(now(k63)(k57))(8204n))(later(()=>now(k64)(8204n))))))))(later(()=>now(now(now(now(k102)(k57))(later(()=>now(now(k103)(k57))(k65))))(later(()=>now(k106)(x171))))(later(()=>now(now(now(k63)(k57))(8205n))(later(()=>now(k64)(8205n)))))))); // Ui.joiner
+const k106=later(()=>x172=>now(k126)(later(()=>now(k123)(x172)))); // Char.toNat
+const k107=later(()=>x173=>x174=>x175=>field(x175,1)); // Prod.snd
+const k108=later(()=>now(k127)); // Unit.unit
+const k109=later(()=>x176=>x177=>field(x177,0)); // Fin.val
+const k110=later(()=>x178=>x179=>x180=>x181=>field(x181,0)); // HPow.hPow
+const k111=later(()=>x182=>x183=>x184=>({c:0,f:[x185=>x186=>now(now(now(now(now(k128)(x182))(x183))(x184))(x185))(x186)]})); // instHPow
+const k112=later(()=>x187=>x188=>({c:0,f:[x189=>x190=>now(now(now(now(k129)(x187))(x188))(x189))(x190)]})); // instPowNat
+const k113=later(()=>({c:0,f:[k130]})); // instNatPowNat
+const k114=later(()=>x191=>x192=>field(x192,0)); // BitVec.toFin
+const k115=later(()=>x193=>x194=>x195=>x196=>field(later(()=>now(now(now(now(k131)(x193))(x194))(x195))(x196)),0)); // List.brecOn
+const k116=later(()=>x197=>x198=>x199=>x200=>x201=>x202=>x203=>now(now(now(now(now(now(now(now(k132)(x197))(x198))(x204=>x205=>null))(x201))(x203))(x206=>x207=>x208=>x209=>x210=>({c:1,f:[later(()=>now(now(x200)(x206))(x208)),later(()=>field(x210,0)(x209))]})))(x211=>x212=>x213=>({c:0,f:[]})))(x202)); // List.zipWith._f
 const k117=later(()=>null); // Or
 const k118=later(()=>null); // instDecidableOr._proof_1
-const k119=later(()=>x209=>x210=>now(now(k74)(later(()=>now(k129)(x209))))(x210)); // Nat.lt
-const k120=later(()=>x211=>now(k130)(x211)); // Char.ofNatAux._private_1
-const k121=later(()=>x212=>x213=>x214=>x215=>now(now(now(now(k65)(x212))(x213))(x215))(x214)); // GE.ge
+const k119=later(()=>x214=>x215=>now(now(k85)(later(()=>now(k133)(x214))))(x215)); // Nat.lt
+const k120=later(()=>x216=>now(k134)(x216)); // Char.ofNatAux._private_1
+const k121=later(()=>x217=>x218=>x219=>x220=>now(now(now(now(k69)(x217))(x218))(x220))(x219)); // GE.ge
 const k122=later(()=>null); // UInt32
-const k123=later(()=>x216=>field(x216,0)); // Char.val
-const k124=later(()=>now(k131)); // instDecidableEqUInt32
+const k123=later(()=>x221=>field(x221,0)); // Char.val
+const k124=later(()=>now(k135)); // instDecidableEqUInt32
 const k125=later(()=>null); // instDecidableEqChar._proof_1
-const k126=later(()=>x217=>now(now(k77)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))(later(()=>now(k132)(x217)))); // UInt32.toNat
-const k127=later(()=>x218=>x219=>x220=>x221=>now(now(now(now(now(k133)(x218))(x222=>now(now(k134)(later(()=>now(x219)(x222))))(later(()=>now(now(now(k135)(x218))(x219))(x222)))))(later(()=>({c:0,f:[later(()=>now(now(x221)(later(()=>({c:0,f:[]}))))(k111)),k111]}))))(x223=>x224=>x225=>({c:0,f:[later(()=>now(now(x221)(later(()=>({c:1,f:[x223,x224]}))))(x225)),x225]})))(x220)); // List.brecOn.go
-const k128=later(()=>x226=>x227=>x228=>x229=>x230=>x231=>x232=>now(now(now(now(now(k136)(x226))(x233=>now(now(x228)(x233))(x230)))(x229))(later(()=>now(now(x232)(later(()=>({c:0,f:[]}))))(x230))))(x234=>x235=>now(now(now(now(now(k136)(x227))(x236=>now(now(x228)(later(()=>({c:1,f:[x234,x235]}))))(x236)))(x230))(later(()=>now(now(x232)(later(()=>({c:1,f:[x234,x235]}))))(later(()=>({c:0,f:[]}))))))(x237=>x238=>now(now(now(now(x231)(x234))(x235))(x237))(x238)))); // List.zipWith.match_1
-const k129=later(()=>n=>now(n)+1n); // Nat.succ
-const k130=later(()=>null); // _private.Init.Prelude.0.isValidChar_UInt32
-const k131=later(()=>x239=>x240=>({c:0,f:[later(()=>now(now(k21)(later(()=>now(now(now(k9)(later(()=>now(k137)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))))(later(()=>now(k132)(x239))))(later(()=>now(k132)(x240))))))(later(()=>now(now(now(k138)(later(()=>now(now(now(k60)(k54))(32n))(later(()=>now(k61)(32n))))))(later(()=>now(k132)(x239))))(later(()=>now(k132)(x240)))))),later(()=>now(now(k139)(x239))(x240))]})); // UInt32.decEq
-const k132=later(()=>x241=>field(x241,0)); // UInt32.toBitVec
-const k133=later(()=>x242=>x243=>x244=>x245=>x246=>{const m=open(now(x246));switch(m.c){case 0:return now([x242,x243,x244,x245].reduce((f,x)=>now(f)(x),r247));case 1:return now([x242,x243,x244,x245,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r252));}return none();}); // List.rec
-const k134=later(()=>null); // PProd
-const k135=later(()=>x259=>x260=>x261=>now(now(now(now(now(k133)(x259))(x262=>null))(k140))(x263=>x264=>x265=>now(now(k134)(later(()=>now(x260)(x264))))(x265)))(x261)); // List.below
-const k136=later(()=>x266=>x267=>x268=>x269=>x270=>now(now(now(now(now(k133)(x266))(x267))(x269))(x271=>x272=>x273=>now(now(x270)(x271))(x272)))(x268)); // List.casesOn
-const k137=later(()=>null); // BitVec
-const k138=later(()=>x274=>now(k141)(x274)); // instDecidableEqBitVec
-const k139=later(()=>null); // UInt32.decEq._proof_1
-const k140=later(()=>null); // PUnit
-const k141=later(()=>x275=>x276=>x277=>({c:0,f:[later(()=>now(now(k21)(later(()=>now(now(now(k9)(later(()=>now(k142)(later(()=>now(now(now(now(now(now(k87)(k54))(k54))(k54))(later(()=>now(now(now(k88)(k54))(k54))(later(()=>now(now(k89)(k54))(k90))))))(later(()=>now(now(now(k60)(k54))(2n))(later(()=>now(k61)(2n))))))(x275))))))(later(()=>now(now(k91)(x275))(x276))))(later(()=>now(now(k91)(x275))(x277))))))(later(()=>now(now(now(k143)(later(()=>now(now(now(now(now(now(k87)(k54))(k54))(k54))(later(()=>now(now(now(k88)(k54))(k54))(later(()=>now(now(k89)(k54))(k90))))))(later(()=>now(now(now(k60)(k54))(2n))(later(()=>now(k61)(2n))))))(x275))))(later(()=>now(now(k91)(x275))(x276))))(later(()=>now(now(k91)(x275))(x277)))))),later(()=>now(now(now(k144)(x275))(x276))(x277))]})); // BitVec.decEq
-const k142=later(()=>null); // Fin
-const k143=later(()=>x278=>x279=>x280=>({c:0,f:[later(()=>now(now(k21)(later(()=>now(now(now(k9)(k54))(later(()=>now(now(k86)(x278))(x279))))(later(()=>now(now(k86)(x278))(x280))))))(later(()=>now(now(k62)(later(()=>now(now(k86)(x278))(x279))))(later(()=>now(now(k86)(x278))(x280)))))),later(()=>now(now(now(k145)(x278))(x279))(x280))]})); // instDecidableEqFin
-const k144=later(()=>null); // BitVec.decEq._proof_1
-const k145=later(()=>null); // instDecidableEqFin._proof_1
+const k126=later(()=>x222=>now(now(k87)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))(later(()=>now(k136)(x222)))); // UInt32.toNat
+const k127=later(()=>({c:0,f:[]})); // PUnit.unit
+const k128=later(()=>x223=>x224=>x225=>field(x225,0)); // Pow.pow
+const k129=later(()=>x226=>x227=>field(x227,0)); // NatPow.pow
+const k130=later(()=>a=>b=>((a,b)=>a**b)(now(a),now(b))); // Nat.pow
+const k131=later(()=>x228=>x229=>x230=>x231=>now(now(now(now(now(k137)(x228))(x232=>now(now(k138)(later(()=>now(x229)(x232))))(later(()=>now(now(now(k139)(x228))(x229))(x232)))))(later(()=>({c:0,f:[later(()=>now(now(x231)(later(()=>({c:0,f:[]}))))(k127)),k127]}))))(x233=>x234=>x235=>({c:0,f:[later(()=>now(now(x231)(later(()=>({c:1,f:[x233,x234]}))))(x235)),x235]})))(x230)); // List.brecOn.go
+const k132=later(()=>x236=>x237=>x238=>x239=>x240=>x241=>x242=>now(now(now(now(now(k140)(x236))(x243=>now(now(x238)(x243))(x240)))(x239))(later(()=>now(now(x242)(later(()=>({c:0,f:[]}))))(x240))))(x244=>x245=>now(now(now(now(now(k140)(x237))(x246=>now(now(x238)(later(()=>({c:1,f:[x244,x245]}))))(x246)))(x240))(later(()=>now(now(x242)(later(()=>({c:1,f:[x244,x245]}))))(later(()=>({c:0,f:[]}))))))(x247=>x248=>now(now(now(now(x241)(x244))(x245))(x247))(x248)))); // List.zipWith.match_1
+const k133=later(()=>n=>now(n)+1n); // Nat.succ
+const k134=later(()=>null); // _private.Init.Prelude.0.isValidChar_UInt32
+const k135=later(()=>x249=>x250=>({c:0,f:[later(()=>now(now(k23)(later(()=>now(now(now(k11)(later(()=>now(k141)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))))(later(()=>now(k136)(x249))))(later(()=>now(k136)(x250))))))(later(()=>now(now(now(k142)(later(()=>now(now(now(k63)(k57))(32n))(later(()=>now(k64)(32n))))))(later(()=>now(k136)(x249))))(later(()=>now(k136)(x250)))))),later(()=>now(now(k143)(x249))(x250))]})); // UInt32.decEq
+const k136=later(()=>x251=>field(x251,0)); // UInt32.toBitVec
+const k137=later(()=>x252=>x253=>x254=>x255=>x256=>{const m=open(now(x256));switch(m.c){case 0:return now([x252,x253,x254,x255].reduce((f,x)=>now(f)(x),r257));case 1:return now([x252,x253,x254,x255,m.f[0],m.f[1]].reduce((f,x)=>now(f)(x),r262));}return none();}); // List.rec
+const k138=later(()=>null); // PProd
+const k139=later(()=>x269=>x270=>x271=>now(now(now(now(now(k137)(x269))(x272=>null))(k144))(x273=>x274=>x275=>now(now(k138)(later(()=>now(x270)(x274))))(x275)))(x271)); // List.below
+const k140=later(()=>x276=>x277=>x278=>x279=>x280=>now(now(now(now(now(k137)(x276))(x277))(x279))(x281=>x282=>x283=>now(now(x280)(x281))(x282)))(x278)); // List.casesOn
+const k141=later(()=>null); // BitVec
+const k142=later(()=>x284=>now(k145)(x284)); // instDecidableEqBitVec
+const k143=later(()=>null); // UInt32.decEq._proof_1
+const k144=later(()=>null); // PUnit
+const k145=later(()=>x285=>x286=>x287=>({c:0,f:[later(()=>now(now(k23)(later(()=>now(now(now(k11)(later(()=>now(k146)(later(()=>now(now(now(now(now(now(k110)(k57))(k57))(k57))(later(()=>now(now(now(k111)(k57))(k57))(later(()=>now(now(k112)(k57))(k113))))))(later(()=>now(now(now(k63)(k57))(2n))(later(()=>now(k64)(2n))))))(x285))))))(later(()=>now(now(k114)(x285))(x286))))(later(()=>now(now(k114)(x285))(x287))))))(later(()=>now(now(now(k147)(later(()=>now(now(now(now(now(now(k110)(k57))(k57))(k57))(later(()=>now(now(now(k111)(k57))(k57))(later(()=>now(now(k112)(k57))(k113))))))(later(()=>now(now(now(k63)(k57))(2n))(later(()=>now(k64)(2n))))))(x285))))(later(()=>now(now(k114)(x285))(x286))))(later(()=>now(now(k114)(x285))(x287)))))),later(()=>now(now(now(k148)(x285))(x286))(x287))]})); // BitVec.decEq
+const k146=later(()=>null); // Fin
+const k147=later(()=>x288=>x289=>x290=>({c:0,f:[later(()=>now(now(k23)(later(()=>now(now(now(k11)(k57))(later(()=>now(now(k109)(x288))(x289))))(later(()=>now(now(k109)(x288))(x290))))))(later(()=>now(now(k65)(later(()=>now(now(k109)(x288))(x289))))(later(()=>now(now(k109)(x288))(x290)))))),later(()=>now(now(now(k149)(x288))(x289))(x290))]})); // instDecidableEqFin
+const k148=later(()=>null); // BitVec.decEq._proof_1
+const k149=later(()=>null); // instDecidableEqFin._proof_1
 const roots = {"People.rules":k0};
 
 const [, , start, apply] = read('Ui.Rules', roots["People.rules"]);
