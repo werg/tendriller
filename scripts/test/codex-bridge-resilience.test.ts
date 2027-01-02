@@ -66,7 +66,7 @@ interface SavedCheckpointData {
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952);
-const author = '22'.repeat(1952);
+const author = '22'.repeat(32);
 const baseOptions = { threadId, cwd: '/workspace/project', requestTopics: ['chat'], remote: 'unix://' };
 const ack = (id: string) => ({ stdout: `Queued message ${id} for thread ${threadId}.\n`, stderr: '' });
 const rpcError = (message: string) => Object.assign(Error('Rejected'), { code: 'CODEX_RPC_REJECTED', rpcCode: -32600, rpcMessage: message });
