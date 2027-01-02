@@ -26,7 +26,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
   const service = new LogService({ identity: svcId, origins: () => true, store: new MemoryBytesStore() });
   const genesis = await createLog(service, {
     creator: owner,
-    finality: { signers: { keys: [svcId.id] }, quorum: 1, intervalMs: 0 },
+    finality: { signers: { keys: [svcId.id] }, quorum: 1, intervalMs: 0, quietMs: 0 },
     grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
   });
   const asset = new TextEncoder().encode('<p>Home</p>');
@@ -71,6 +71,11 @@ test('template inspection uses the pinned release log before accepting a new Hom
   await op.materialized();
   await publisher.sync();
   await service.vote(genesis.logId);
+  // Only what is final is read: vote until nothing is owed
+  for (let due = await service.nextVoteAt(genesis.logId); due !== null; due = await service.nextVoteAt(genesis.logId)) {
+    await new Promise(done => setTimeout(done, Math.max(1, due! - Date.now())));
+    await service.vote(genesis.logId);
+  }
   await publisher.close();
   const handle = createLogServiceHandler({ call: async (method: string, args: unknown[]) => Reflect.apply(Reflect.get(service, method) as (...callArgs: unknown[]) => unknown, service, args) }, { prefix: '/log' });
   const url = 'https://service.example/_tendril/home-bundle/manifest.json';

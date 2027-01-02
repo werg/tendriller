@@ -29,6 +29,7 @@ import type { DomainRecord, LogApplicationSession } from '@chronolog/peer-sessio
 import { bytesToHex, concatBytes, encodeCanonicalCbor, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { PUBLISH } from './assistant-publishing.ts';
+import { sha256Hex as digestHex } from './codec.ts';
 import { gathersWrites, storeContentBatch, type ContentRef } from './content-batch.ts';
 import {
   RELEASES,
@@ -231,11 +232,7 @@ export const releasesTopic = (domain: string): string =>
   domain === '/' ? RELEASES : `${domain}/${RELEASES}`;
 
 export async function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string> {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', view as Uint8Array<ArrayBuffer>));
-  let hex = '';
-  for (const b of digest) hex += b.toString(16).padStart(2, '0');
-  return hex;
+  return digestHex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 }
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {

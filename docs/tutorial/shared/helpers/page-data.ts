@@ -3,18 +3,12 @@
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
+import { traceSpan } from '@tendriller/core/contract';
 import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { initialReleaseBindings } from '@tendriller/core/private-publication';
 import { openNativePage } from '../native-page.ts';
 import type { PageContext } from '../local.ts';
 import type { provisionDeclarativeSandbox } from './wasm-os-setup.ts';
-
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
-// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const tracer = (globalThis as unknown as Record<symbol, { span<R>(name: string, run: () => R): R } | undefined>)[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES: Readonly<Record<string, 'owner' | 'writer' | 'reader'>> = {

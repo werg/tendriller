@@ -257,11 +257,11 @@ A page's source can hold only its own changes and build on public pages it lists
   after the upstream is deleted or made private. Only public pages can be added.
 
 ```sh
-tendril source upstreams <slug> [--check]                      # the list; --check asks for newer versions
-tendril source upstreams <slug> add https://widgets.example/ --as widgets
-tendril source upstreams <slug> update [name] [--check]        # [--accept-rules] [--allow-rewind] [--commit SHA] [--from ADDRESS]
-tendril source upstreams <slug> files [path]                   # what lies under the page's own files
-tendril source upstreams <slug> remove widgets
+tendril source upstream list <slug> [name] [--check]           # the list; --check asks for newer versions
+tendril source upstream files <slug> [path]                    # what lies under the page's own files
+tendril source upstream add <slug> https://widgets.example/ --as widgets
+tendril source upstream update <slug> [name] [--check]         # [--accept-rules] [--allow-rewind] [--commit SHA] [--from ADDRESS]
+tendril source upstream remove <slug> widgets
 ```
 
 An update moves the pin. Files the page did not change follow; files it changed merge three ways, with
@@ -281,7 +281,7 @@ it on its own: call it from a schedule or an agent. An update changes source; pu
 
 Limits: 16 upstreams in one page and 32 with theirs, 4 deep; 8,192 files and 64 MiB for each version.
 
-Hosted MCP has the same as `tendril source upstream list`, `files`, `add`, `update` and `remove`. In a page,
+Hosted MCP has the same commands, without the slug. In a page,
 call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.files`, `upstreams.add`,
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
@@ -418,7 +418,7 @@ surface:
 | `tendril source log` | Commit history from `ref`, newest first, paginated |
 | `tendril source diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
 | `tendril page releases` | A branch's published release and the commit at `ref`; reports `drift: null` (`true` with source and no release) |
-| `tendril source commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
+| `tendril source commit` | Apply a `{ [path]: content \| null }` patch (`{ "base64": "…" }` in place of a content is a binary file) with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `tendril source branch delete` | Delete a branch, tag, or resolved conflict ref |
 | `tendril source branch default` | Read or change the repository's default branch |
 | `tendril source branch access` | Set a published branch's read policy, including `read.groups` |

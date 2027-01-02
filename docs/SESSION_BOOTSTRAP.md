@@ -131,9 +131,10 @@ const attachment = await openBrowserOwner({
   workerUrl, profileId, applicationId, context: { viewId },
   configuration,
 });
-const session = attachment.session;
-window.tendril.application.install(createApplicationBackend(session));
+installPageSession(attachment.session);
 ```
+
+`installPageSession` (`@tendriller/kit/helpers/page-view`) hands the session's application, signals and links to the runtime shell.
 
 The runtime matches `backend.applicationId` to `selection.id`. It requires durable submission, coherent views/changes, independent operation inspection, exact retry and subscriptions—not ordering/recovery capabilities. Detach cleanly on `pagehide`; never erase pending operations. Preserve finite local RPC deadlines.
 

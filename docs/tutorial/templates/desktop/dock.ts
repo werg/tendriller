@@ -2,7 +2,7 @@ import type { AttentionSeverity } from '@tendriller/kit/helpers/attention';
 import { openWelcome, minimizeWelcome } from './desktop-shell.ts';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.ts';
 import { keyLabel } from './desktop-keys.ts';
-import type { DesktopContext, DesktopOs } from './page.ts';
+import type { DesktopContext } from './page.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
 /** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
@@ -27,7 +27,7 @@ export function closeDesktopDock(): void {
 }
 
 export function mountDesktopDock({
-  getOs,
+  files,
   launchProcApp,
   launchDemoWorkspace,
   openLocalWorkspaceApp,
@@ -52,7 +52,8 @@ export function mountDesktopDock({
   toggleLayout,
   toggleFollow,
 }: {
-  getOs(): DesktopOs | undefined;
+  /** The drive that opening a file shows, and which one it is (`place`). Null until there is one. */
+  files(): { readonly place: string; list(): Promise<readonly { readonly kind?: string | undefined; readonly path: string; readonly size?: number }[]> } | null;
   launchProcApp(name: string, options: Parameters<DesktopContext['startProcApp']>[1]): unknown;
   launchDemoWorkspace(): unknown;
   openLocalWorkspaceApp(id: string, title: string, kind: string): unknown;
@@ -179,7 +180,7 @@ export function mountDesktopDock({
   let paletteItems: PaletteItem[] = [];
   let paletteIdx = 0;
   let paletteSeq = 0;
-  let cachedFileItems: { at: number; items: PaletteItem[] } | null = null;
+  let cachedFileItems: { place: string; at: number; items: PaletteItem[] } | null = null;
 
   /** Score a palette item against query `q`: higher is better, -1 means no match. */
   function scorePaletteItem(item: PaletteItem, q: string): number {
@@ -353,23 +354,23 @@ export function mountDesktopDock({
     }
     renderPalette();
     paletteInput.focus();
-    const os = getOs();
-    if (!os) return;
-    if (cachedFileItems && Date.now() - cachedFileItems.at < 8_000) {
+    const drive = files();
+    if (!drive) return;
+    if (cachedFileItems?.place === drive.place && Date.now() - cachedFileItems.at < 8_000) {
       if (cachedFileItems.items.length > 0) {
         paletteItems = [...paletteItems, ...cachedFileItems.items];
         renderPalette(true);
       }
       return;
     }
-    void os.tree('/shared').walk(3).then(files => {
+    void drive.list().then(entries => {
       const fileItems: PaletteItem[] = [];
-      for (const f of files) {
+      for (const f of entries) {
         if (f.kind === 'file') {
-          fileItems.push({ cat: 'File', icon: 'folder', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
+          fileItems.push({ cat: 'File', icon: 'folder', label: f.path, hint: f.size === undefined ? '' : `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
         }
       }
-      cachedFileItems = { at: Date.now(), items: fileItems };
+      cachedFileItems = { place: drive.place, at: Date.now(), items: fileItems };
       if (seq !== paletteSeq || paletteEl.hidden) return;
       if (fileItems.length > 0) {
         paletteItems = [...paletteItems, ...fileItems];

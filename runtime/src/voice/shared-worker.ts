@@ -18,6 +18,8 @@ export interface SpeechStreamHandle {
 export interface SharedSpeechWorker {
   readonly supportsStreaming: boolean;
   readonly backend: "tinyasr" | "whistle";
+  /** Whether the worker runs with a model. It can fail after it was prepared; preparing again restarts it. */
+  readonly loaded: boolean;
   retain(): () => void;
   ensureInit(speech: SpeechResources, options?: { onProgress?: (text: string) => void; signal?: AbortSignal }): Promise<void>;
   ensureInitTinyAsr(resources: ResolvedTinyAsrResources, options?: { onProgress?: (text: string) => void; signal?: AbortSignal }): Promise<void>;
@@ -73,6 +75,8 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     this.backend = backend;
     this.onIdle = onIdle;
   }
+
+  get loaded(): boolean { return this.initialized && this.worker !== null; }
 
   get supportsStreaming(): boolean { return this.streamingSupported; }
 
@@ -163,11 +167,8 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
         if (!entry) return;
         this.pending.delete(id);
         const err = new Error("On-device speech worker timed out.");
-        if (fatalOnTimeout) {
-          this.fail(err);
-        } else {
-          entry.reject(err);
-        }
+        entry.reject(err);
+        if (fatalOnTimeout) this.fail(err);
       }, timeoutMs);
       this.pending.set(id, {
         resolve: value => { clearTimeout(timer); resolve(value); },

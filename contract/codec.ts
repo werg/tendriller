@@ -1,4 +1,4 @@
-// Canonical byte, hex, base64url, and WebCrypto HMAC helpers shared across contract/, server/,
+// Canonical byte, hex, base64url, server-sent event and WebCrypto HMAC helpers shared across contract/, server/,
 // session/, runtime/, tools/, and @tendriller/kit. Zero runtime dependencies.
 
 /**
@@ -97,4 +97,60 @@ export async function hmacSha256(keyBytes: Uint8Array, messageBytes: Uint8Array)
   }
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, Uint8Array.from(messageBytes)));
+}
+
+/** One event of a `text/event-stream`. */
+export interface ServerSentEvent {
+  /** `message` where the stream names none. */
+  readonly event: string;
+  readonly data: string;
+}
+
+/**
+ * Cut the bytes of a `text/event-stream` into events, for a reader that gets them chunk by chunk: each call answers the
+ * events its chunk completed. An event ends at an empty line, so one that a broken stream left open is never answered.
+ */
+export function serverSentEventParser(): (chunk: Uint8Array) => ServerSentEvent[] {
+  const decoder = new TextDecoder();
+  let rest = '', event = '', data: string[] = [];
+  return chunk => {
+    rest += decoder.decode(chunk, { stream: true });
+    const lines = rest.split('\n'), events: ServerSentEvent[] = [];
+    rest = lines.pop() ?? '';
+    for (const raw of lines) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      if (line === '') {
+        if (data.length) events.push({ event: event || 'message', data: data.join('\n') });
+        event = '';
+        data = [];
+        continue;
+      }
+      const colon = line.indexOf(':');
+      const field = colon < 0 ? line : line.slice(0, colon);
+      const value = colon < 0 ? '' : line.slice(line[colon + 1] === ' ' ? colon + 2 : colon + 1);
+      if (field === 'event') event = value;
+      else if (field === 'data') data.push(value);
+    }
+    return events;
+  };
+}
+
+/** The events of a `text/event-stream` body. Whoever stops reading early cancels the body, and so does `signal`, which ends the events. */
+export async function* serverSentEvents(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<ServerSentEvent, void, undefined> {
+  const reader = body.getReader(), parse = serverSentEventParser();
+  let ended = false;
+  const stop = (): void => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) { ended = true; return; }
+      yield* parse(value);
+    }
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    if (!ended) stop();
+    reader.releaseLock();
+  }
 }

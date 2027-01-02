@@ -14,8 +14,7 @@ import { connectLogService, deviceSubjectOf } from '@chronolog/peer-session/log-
 import type { LogServiceApi } from '@chronolog/peer-session/log-service';
 import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
 import type { Caught, LogApplicationSession } from './log-primitives.ts';
-import type { HomeRosterAccount } from './log-home.ts';
-import type { HomeListFailure } from './log-home-types.d.mts';
+import type { HomeListFailure, HomeRosterAccount } from './log-home.ts';
 
 export type { LogServiceApi, HomeListFailure };
 

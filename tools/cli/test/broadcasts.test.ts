@@ -349,7 +349,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
       body: 'Release notes',
       audiences: ['mcp'],
     },
-  }), 'viewRoot');
+  }), 'cutTimeMs');
   fetcher = async (input: string | URL | Request, init?: RequestInit) => {
     requests++;
     if (offline) throw Error('offline');
@@ -374,7 +374,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
     acknowledged?: boolean;
     releaseChannel: {
       scope: string;
-      cut: { authKind: string; viewRoot: string };
+      cut: { authKind: string; cutTimeMs: number };
       active: { id: string; title: string; body: string; provenance: string; signature?: string }[];
     };
   };
@@ -394,7 +394,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   assert.ok(feed.active[0].signature);
   assert.equal(feed.releaseChannel.scope, 'release-channel');
   assert.equal(feed.releaseChannel.cut.authKind, 'quorum');
-  assert.equal(feed.releaseChannel.cut.viewRoot, cut.viewRoot);
+  assert.equal(feed.releaseChannel.cut.cutTimeMs, cut.cutTimeMs);
   assert.equal(feed.releaseChannel.active[0].body, 'Release notes');
   assert.equal(feed.releaseChannel.active[0].provenance, 'channel-quorum');
   assert.equal(feed.releaseChannel.active[0].signature, undefined);

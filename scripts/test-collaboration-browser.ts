@@ -22,7 +22,7 @@ type CollabWindow = Window & typeof globalThis & {
     query(name: string, args: null): Promise<{ value: { events: unknown[] } }>;
     operations: { get(id: string): Promise<{ materialized(opts?: { timeoutMs?: number }): Promise<{ outcome: string }> }> };
   };
-  attachment: { ownerInstanceId: string; suspend(): void; resume(): void };
+  attachment: { ownerInstanceId: string; wake(): void };
   freezeMarker?: string;
   freezeEvents?: string[];
 }
@@ -225,14 +225,13 @@ try {
     assert.equal(await one.evaluate(async () => (await (window as CollabWindow).session.query('messages', null)).value.events.length), 1);
   });
 
-  await stage('suspend-resume', async () => {
+  await stage('wake', async () => {
     const before = await one.evaluate(() => (window as CollabWindow).attachment.ownerInstanceId);
-    await one.evaluate(() => (window as CollabWindow).attachment.suspend());
-    await one.evaluate(() => (window as CollabWindow).attachment.resume());
+    await one.evaluate(() => (window as CollabWindow).attachment.wake());
     assert.equal(await one.evaluate(async () => {
       const win = window as CollabWindow;
       return !win.session.signal.aborted && (await win.session.query('messages', null)).value.events.length;
-    }), 1, 'the session reads on after resume');
+    }), 1, 'the session reads on after a wake');
     assert.equal(await one.evaluate(() => (window as CollabWindow).attachment.ownerInstanceId), before, 'and the same Worker owner');
   });
 

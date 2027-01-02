@@ -5,6 +5,8 @@ import { addActivity } from "./activity";
 import { HttpError, json } from "./http";
 import { sha256Hex } from "./ids";
 import runtimeRelease from "./runtime-release.json";
+import { WAICT_HEADER } from "../../contract/waict.ts";
+import { waictPolicy } from "./waict";
 import type { Principal } from "./access";
 import { holdingPage, injectRuntime, type BranchRuntimeInfo, type PublicationManifest } from "./inject";
 import { appleTouchIcon, iconRasterRequest, rasterFavicon } from "./icon-raster";
@@ -988,6 +990,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     ...(runtimeBootHints ? { boot: runtimeBootHints } : {}),
     ...(paranoia ? { paranoia } : {}),
     ...(sharedRuntimeBase ? { sharedRuntimeBase } : {}),
+    ...(t.env.APPROVAL_HOST ? { approvalOrigin: `https://${t.env.APPROVAL_HOST.toLowerCase()}` } : {}),
   };
   if (paranoia) {
     // One viewer's own document: never stored by any cache, never memoized, never revalidated.
@@ -997,6 +1000,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (index!.verified) {
     const html = injectRuntime(verifiedDocument(brand.name), config);
     headers.set("Content-Security-Policy", await verifiedPolicy(html, req.headers.get("x-tendril-origin") ?? new URL(req.url).origin, base));
+    headers.set(WAICT_HEADER, waictPolicy(t.env));
     if (paranoia) return new Response(req.method === "HEAD" ? null : html, { headers });
     headers.set("ETag", `W/"${(await sha256Hex(html)).slice(0, 24)}"`);
     if (etagMatches(req.headers.get("If-None-Match"), headers.get("ETag")!)) return new Response(null, { status: 304, headers });

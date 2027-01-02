@@ -53,8 +53,11 @@ function validate(patch: unknown): Partial<VoicePreferences> {
   return result;
 }
 
-/** Choices persist for this page; output permission is always local to this adapter session. */
-export function createPreferences(page: string): VoicePreferencesApi {
+/**
+ * Choices persist for this page; output permission is always local to this adapter session.
+ * With `ownLanguage` the adapter speaks that language, and neither it nor a later change of it is stored.
+ */
+export function createPreferences(page: string, ownLanguage?: string): VoicePreferencesApi {
   const key = `tendril:voice:${page}:preferences`;
   const read = (value: string | null): VoicePreferences => {
     try { return value === null ? { ...defaults } : { ...defaults, ...validate(JSON.parse(value)), audio: false }; }
@@ -62,22 +65,28 @@ export function createPreferences(page: string): VoicePreferencesApi {
   };
   let current = { ...defaults };
   try { current = read(localStorage.getItem(key)); } catch { /* This visit still has local preferences when storage is unavailable. */ }
+  let own = ownLanguage === undefined ? undefined : validate({ language: ownLanguage }).language;
+  const effective = (): VoicePreferences => own === undefined ? { ...current } : { ...current, language: own };
   const listeners = new Set<(preferences: VoicePreferences) => void>();
-  const install = (next: VoicePreferences) => {
-    if (JSON.stringify(current) === JSON.stringify(next)) return;
+  const install = (next: VoicePreferences, nextOwn: typeof own) => {
+    const before = JSON.stringify(effective());
     current = next;
+    own = nextOwn;
+    if (JSON.stringify(effective()) === before) return;
     for (const listener of [...listeners]) {
-      try { listener({ ...current }); } catch (error) { setTimeout(() => { throw error; }); }
+      try { listener(effective()); } catch (error) { setTimeout(() => { throw error; }); }
     }
   };
   return {
-    get: () => ({ ...current }),
+    get: effective,
     dispose() { listeners.clear(); },
     update(patch) {
-      const next = { ...current, ...validate(patch) };
+      const { language, ...rest } = validate(patch);
+      const next = { ...current, ...rest };
+      if (language !== undefined && own === undefined) next.language = language;
       const { audio: _permission, ...choices } = next;
       try { localStorage.setItem(key, JSON.stringify(choices)); } catch { /* Preferences remain effective for this visit. */ }
-      install(next);
+      install(next, own === undefined ? undefined : language ?? own);
     },
     on(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };

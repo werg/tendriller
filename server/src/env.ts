@@ -35,6 +35,16 @@ export interface Env {
   /** Public complete release composition identity (64 lowercase SHA-256 hex). */
   SERVICE_COMPOSITION_ID?: string;
   PAGE_BASE_DOMAIN: string;
+  /**
+   * Hostname of the approval window's own origin, with a passkey identity of its own (webcat-host.ts). Needs a
+   * `custom_domain` route. It can't be changed later: the passkeys of the old host sign nothing on the new one.
+   * Unset: the window is on the service's origin.
+   */
+  APPROVAL_HOST?: string;
+  /** What browsers do about scripts that aren't the platform's: `report` (the default) or `enforce` (contract/waict.ts). */
+  WAICT_MODE?: string;
+  /** Seconds for which browsers hold this host to that. Default 0; above it they want a transparency proof, which there isn't yet. */
+  WAICT_MAX_AGE?: string;
   /** 64 hex: signs the relay gateway's daily keys (relay/gateway.ts, scripts/relay-key.ts). Without it the service has no gateway. */
   RELAY_GATEWAY_KEY?: string;
   /** Optional preview suffix in the page's DNS label, e.g. --p-0123456789ab. */

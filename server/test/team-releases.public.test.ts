@@ -2,16 +2,158 @@ import { advance, audience } from '../../contract/release-plan.ts';
 import { verifyWorkflow } from '../src/release-github';
 
 import { expect, it } from 'vitest';
+import { evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { sha256Hex } from '../src/ids';
-import { inDO, req } from './helpers';
+import { publicNames } from '../src/log-authority';
+import { inDO, req, runAlarm, stub } from './helpers';
 import { teamExists } from '../src/team-releases';
-import { TeamLogs } from '../src/release-log';
-import { connectLogService } from '@chronolog/peer-session/log-service';
+import { TEAM_RELEASE_REDUCER, TeamLogs } from '../src/release-log';
+import {
+  connectLogService,
+  createLog,
+  createLogIdentity,
+  LogApplicationSession,
+  MemoryBytesStore,
+} from '@chronolog/peer-session/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import '../src/quickjs';
 import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.ts';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
+
+/** A team's release object with its three logs, readable by anybody. */
+async function releaseObject(team: string) {
+  const now = Date.now();
+  await env.ACCOUNTS.prepare('INSERT INTO teams (id,slug,name,created_by_account,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+    .bind(team, team, team, null, now, now).run();
+  const id = 'team-releases/' + team;
+  await inDO(id, t => { t.db.set('releases:active', true); });
+  return id;
+}
+
+/** A stream as a reader without any right on the log finds it: `value` is null while nothing is final. */
+async function readFinal(team: string, logId: string, stream: string, clock = Date.now()) {
+  const host = connectLogService('https://tendriller.dev/team/releases/' + team + '/_tendril/log', {
+    fetch: (url, init) => req(String(url), { ...init, anonymous: true }),
+    signals: false,
+  });
+  const app = await LogApplicationSession.open({
+    genesis: await host.genesisOf(logId),
+    identity: createLogIdentity(),
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    now: () => clock,
+  });
+  try {
+    await app.sync();
+    await app.caughtUp();
+    const input = { kind: 'stream', stream: 'channel/' + stream };
+    const final = await app.queryFinal('releases', input);
+    return {
+      final: final.kind === 'final' ? (final.value as { entries: [string, { version: string }][] }).entries : null,
+      shown: ((await app.query('releases', input)) as { entries: [string, { version: string }][] }).entries,
+      forks: app.session.finality('/').forks.length,
+    };
+  } finally {
+    await app.close();
+  }
+}
+
+const release = (version: string) => [{ key: 'shell/test', version, seq: 1, publishedAtMs: 1 }];
+
+it('what the host records is final as soon as it is written, also after a restart', async () => {
+  const team = 'finalrelease', id = await releaseObject(team);
+  const logId = await inDO(id, async t => {
+    const logs = new TeamLogs(t);
+    await logs.provision();
+    await logs.sign('chronolog', 'production', release('1.0.0'));
+    return logs.pins.chronolog!;
+  });
+  expect((await readFinal(team, logId, 'production')).final).toMatchObject([['shell/test', { version: '1.0.0' }]]);
+  for (const version of ['1.0.1', '1.0.2']) {
+    await evictDurableObject(stub(id));
+    await inDO(id, t => new TeamLogs(t).sign('chronolog', 'production', release(version)));
+    const read = await readFinal(team, logId, 'production');
+    expect(read.final).toMatchObject([['shell/test', { version }]]);
+    expect(read.forks).toBe(0);
+  }
+  // The creator's key writes and never votes: another one after it changes nothing for finality
+  await inDO(id, async t => {
+    const logs = new TeamLogs(t);
+    await logs.rotate();
+    expect(logs.pins.chronolog).toBe(logId);
+    await logs.sign('chronolog', 'production', release('1.0.3'));
+  });
+  expect((await readFinal(team, logId, 'production')).final).toMatchObject([['shell/test', { version: '1.0.3' }]]);
+});
+
+it("the object's alarm gives the votes that an interrupted write still owes", async () => {
+  const team = 'alarmrelease', id = await releaseObject(team);
+  const logId = await inDO(id, async t => {
+    const logs = new TeamLogs(t);
+    await logs.provision();
+    logs.settle = async () => {};
+    await logs.sign('chronolog', 'production', release('1.0.0'));
+    await t.ctx.storage.setAlarm(Date.now() + 86400000);
+    return logs.pins.chronolog!;
+  });
+  const before = await readFinal(team, logId, 'production');
+  expect(before.shown).toHaveLength(1);
+  expect(before.final ?? []).toHaveLength(0);
+  await evictDurableObject(stub(id));
+  expect(await runAlarm(id)).toBe(true);
+  expect((await readFinal(team, logId, 'production')).final).toMatchObject([['shell/test', { version: '1.0.0' }]]);
+});
+
+it('a log whose only voter was its creator goes on as it was until a rotation puts a new one in its place', async () => {
+  const team = 'legacyreleas', id = await releaseObject(team);
+  const leaf = new TextEncoder().encode('tree-leaf'), leafHash = computeCasHash(leaf, []);
+  const root = new TextEncoder().encode('tree-root'), rootHash = computeCasHash(root, [leafHash]);
+  const wire = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+  const rows = [{ key: 'template/home', version: '2.0.0', seq: 1, publishedAtMs: 1, treeRoot: 'cas:sha256-' + rootHash }];
+  const old = await inDO(id, async t => {
+    const logs = new TeamLogs(t), creator = logs.identity('tendriller');
+    const genesis = await createLog(logs.host, {
+      creator,
+      finality: { signers: { keys: [creator.id] }, quorum: 1, intervalMs: 0, quietMs: 5000 },
+      grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
+    });
+    const app = await LogApplicationSession.open({
+      genesis, identity: creator, host: logs.host, store: new MemoryBytesStore(), syncIntervalMs: 0, now: () => t.now(),
+    });
+    const module = await app.cas.put(new TextEncoder().encode(TEAM_RELEASE_REDUCER), [], 'public');
+    expect((await app.session.bindTopic({ topic: 'releases', module: `cas:sha256-${module}` })).ok).toBe(true);
+    await app.sync();
+    await app.close();
+    t.db.set('releases:pins', { tendriller: genesis.logId });
+    await logs.provision();
+    await logs.content([
+      [leafHash, wire(encodeCasNode(leaf, []))],
+      [rootHash, wire(encodeCasNode(root, [leafHash]))],
+    ], [rootHash]);
+    await logs.sign('tendriller', 'production', rows);
+    return logs.pins;
+  });
+  const before = await readFinal(team, old.tendriller!, 'production');
+  expect(before.shown).toMatchObject([['template/home', { version: '2.0.0' }]]);
+  expect(before.final ?? []).toHaveLength(0);
+
+  const pins = await inDO(id, async t => {
+    const logs = new TeamLogs(t);
+    await logs.rotate();
+    await logs.refresh(true);
+    return logs.pins;
+  });
+  expect(pins.tendriller).not.toBe(old.tendriller);
+  expect(pins.chronolog).toBe(old.chronolog);
+  expect((await readFinal(team, pins.tendriller!, 'production')).final).toMatchObject([['template/home', { version: '2.0.0' }]]);
+  expect((await readFinal(team, old.tendriller!, 'production')).shown).toHaveLength(1);
+  await inDO(id, async t => {
+    const held = await new TeamLogs(t).host.getContent(pins.tendriller!, publicNames([rootHash, leafHash]));
+    expect(held.nodes).toHaveLength(2);
+  });
+});
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -158,6 +300,17 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
   expect(await restored.json()).toMatchObject({ pins, enabled: false, revision: revision + 3 });
   const recovered = await readStream(pins.chronolog!, 'channel/production');
   expect(recovered.entries.size).toBeGreaterThan(0);
+  // The votes came back with the log, so the restored host goes on voting
+  await inDO(id, async (t) => {
+    const logs = new TeamLogs(t);
+    await logs.sign('chronolog', 'production', [{ key: 'after-restore', version: '1.0.1' }]);
+    const { host, pins: held } = logs;
+    // Nothing is owed now: a key change of the rotation may still come due a week on, which the alarm votes on
+    const next = await host.service.nextVoteAt(held.chronolog!);
+    expect(next === null || next > t.now()).toBe(true);
+  });
+  const after = await readFinal(team.id, pins.chronolog!, 'production', await inDO(id, t => t.now()));
+  expect(after.final).toMatchObject([['after-restore', { version: '1.0.1' }]]);
 });
 
 it('binds the signed workflow to one submission and checks protected main and the actual job result', async () => {

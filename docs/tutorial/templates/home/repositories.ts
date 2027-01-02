@@ -1,5 +1,6 @@
 import { openApproval } from '@chronolog/peer-session/approval';
 import { createSourceRepo } from '@tendriller/core/source';
+import { errorMessage } from '@tendriller/kit/helpers/access-feedback';
 
 type SourceSession = Parameters<typeof createSourceRepo>[0];
 type MergeReview = Parameters<ReturnType<typeof createSourceRepo>['mergeMain']>[0];
@@ -17,16 +18,12 @@ function node<K extends keyof HTMLElementTagNameMap>(
   return Object.assign(document.createElement(tag), { textContent: text, ...props });
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+/** The approval window of this host: on an origin of its own if the host has one, else on the service's. */
+const defaultWindowUrl = (): string => new URL('/passkey/approve', window.__TENDRIL__?.approvalOrigin ?? location.origin).href;
 
-/**
- * Validate the approval window URL (default: `/passkey/approve` on this service origin, or a
- * separate HTTPS approval origin configured by the operator).
- */
+/** Validate the approval window URL (default: this host's). */
 function resolveApprovalUrl(raw: string): string {
-  const value = raw.trim() || new URL('/passkey/approve', location.origin).href;
+  const value = raw.trim() || defaultWindowUrl();
   let url: URL;
   try {
     url = new URL(value);
@@ -70,7 +67,7 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
       try {
         await run();
       } catch (e) {
-        result.textContent = errorMessage(e);
+        result.textContent = errorMessage(e) ?? String(e);
       } finally {
         btn.disabled = false;
         select.disabled = false;
@@ -83,8 +80,6 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
   heading.append(select);
   card.append(node('h2', 'Protected merges & passkey approvals'), heading, actions, result);
   root.replaceChildren(card);
-
-  const defaultWindowUrl = new URL('/passkey/approve', location.origin).href;
 
   async function load(): Promise<void> {
     actions.replaceChildren();
@@ -103,12 +98,12 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
     log.style.overflowWrap = 'anywhere';
     actions.append(log);
 
-    const windowUrlInput = input('Approval window URL', defaultWindowUrl, defaultWindowUrl);
+    const windowUrlInput = input('Approval window URL', defaultWindowUrl(), defaultWindowUrl());
 
     if (!approvalState.guarded) {
       actions.append(node(
         'p',
-        `Require a passkey approval in ${new URL(defaultWindowUrl).pathname} for every merge into ${defaultBranch}, `
+        `Require a passkey approval in ${new URL(defaultWindowUrl()).pathname} for every merge into ${defaultBranch}, `
         + `default-branch change, or program rebind on ${topic}. Other branches remain writable by normal writers.`,
       ));
       const twoKeyRow = node('label', ' ');
@@ -250,11 +245,11 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
     for (const topic of await createSourceRepo(session).repositories()) select.append(node('option', topic));
     select.onchange = () => {
       load().catch((e: unknown) => {
-        result.textContent = errorMessage(e);
+        result.textContent = errorMessage(e) ?? String(e);
       });
     };
     await load();
   } catch (e) {
-    result.textContent = errorMessage(e);
+    result.textContent = errorMessage(e) ?? String(e);
   }
 }

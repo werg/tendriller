@@ -3,19 +3,13 @@ import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox, STANDARD_SANDBOX_TOOLS } from '@tendriller/kit/helpers/wasm-os-setup';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, desktopInitialTopics } from './domain.ts';
+import { traceSpan } from '@tendriller/core/contract';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.ts';
 import { LIVE_FUEL, LIVE_GAMES } from './live-games.ts';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.ts';
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import type { PageContext } from '@tendriller/kit/local';
-
-// A phase of the Desktop's setup, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as
-// it is when no tracer is installed (every normal run), else timed and nested by the tracer.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const tracer = (globalThis as unknown as Partial<Record<symbol, { span(name: string, run: () => T): T }>>)[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:16px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [

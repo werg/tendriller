@@ -13,6 +13,7 @@ import {
   verifyVerifiedDocument,
 } from '@tendriller/core/platform-manifest';
 import type { PlatformManifest } from '@tendriller/core/platform-manifest';
+import { platformOfSnapshot } from '@tendriller/core/platform-release';
 import type { Flags } from './args.ts';
 import { normalizeReleaseChannel } from './binary-upgrade.ts';
 import { readWorkspaceReleaseChannel, workspaceReleaseChannel } from './release-channels.ts';
@@ -98,69 +99,9 @@ export async function loadPlatformManifestFromReleaseChannel(
       `Could not verify ${viewName} from the pinned release log (${error instanceof Error ? error.message : String(error)}).`,
     );
   });
-  if (snapshot.lastError || snapshot.staleChannel) {
-    throw failure('verify_channel_stale', `Could not verify a current cut for ${viewName}.`);
-  }
-  if (snapshot.cut.auth.kind !== 'quorum') {
-    throw failure('verify_quorum_required', 'Platform verification requires a quorum-authenticated release channel.');
-  }
-  const rawEntry = snapshot.entries.get(PLATFORM_RELEASE_KEY);
-  const { parseReleaseChannelEntry, readVerifiedReleaseContent } = await import('@tendriller/core/upstream');
-  const entry = rawEntry ? parseReleaseChannelEntry(rawEntry) : null;
-  if (!entry) {
-    throw failure(
-      'verify_platform_entry_missing',
-      `No signed ${PLATFORM_RELEASE_KEY} entry found on ${viewName}. This release log has not recorded platform file hashes yet.`,
-    );
-  }
-  if (entry.revoked === true) {
-    throw failure('verify_platform_revoked', `The signed platform release (${entry.version ?? 'unknown'}) on ${viewName} has been revoked.`);
-  }
-  if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.sha256) || typeof entry.commitSha !== 'string' || !/^[a-f0-9]{40}$/u.test(entry.commitSha)) {
-    throw failure('verify_platform_entry_invalid', `Malformed ${PLATFORM_RELEASE_KEY} entry on ${viewName}.`);
-  }
-
-  let bytes: Uint8Array | null = null;
-  let manifestSource = 'release-log-cas';
-  if (typeof entry.treeRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(entry.treeRoot)) {
-    try {
-      bytes = await readVerifiedReleaseContent(pin, entry.treeRoot, { fetcher, signal, maxBytes: MAX_MANIFEST_BYTES });
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      bytes = null;
-    }
-  }
-  if (!bytes && Array.isArray(entry.urls)) {
-    for (const url of entry.urls) {
-      if (typeof url !== 'string') continue;
-      let parsedUrl: URL;
-      try { parsedUrl = new URL(url); } catch { continue; }
-      if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsedUrl.hostname))) continue;
-      try {
-        const res = await fetchBytes(fetcher, parsedUrl.href, signal, MAX_MANIFEST_BYTES);
-        if (res.ok && sha256Hex(res.bytes) === entry.sha256) {
-          bytes = res.bytes;
-          manifestSource = parsedUrl.href;
-          break;
-        }
-      } catch (error) {
-        if (signal?.aborted) throw error;
-      }
-    }
-  }
-  if (!bytes) {
-    throw failure('verify_manifest_unavailable', `Could not fetch platform-manifest.json matching signed SHA-256 ${entry.sha256} from the release log or its release URLs.`);
-  }
-  const parsed = parsePlatformManifest(bytes, { expectedSha256: entry.sha256 });
-  if (parsed.manifest.sourceCommit !== entry.commitSha || parsed.manifest.version !== entry.version) {
-    throw failure('verify_manifest_mismatch', 'Signed platform-manifest.json does not match the release log commitSha or version.');
-  }
   return {
-    ...parsed,
+    ...await platformOfSnapshot(pin, snapshot, { fetcher, signal }),
     channel: normalizedChannel,
-    cut: snapshot.cut,
-    entry,
-    manifestSource,
     verifiedFrom: 'release-channel' as const,
   };
 }

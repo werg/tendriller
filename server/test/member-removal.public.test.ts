@@ -151,7 +151,7 @@ it('a removal holds for every sign-in and device, at once and later', { timeout:
   } finally { vi.restoreAllMocks(); }
 });
 
-it('only an owner lets back in whom an owner removed, and only an owner removes an owner', { timeout: 180_000 }, async () => {
+it('an administrator lets back in whom an owner removed, but no owner, and only an owner removes an owner', { timeout: 180_000 }, async () => {
   const p = await page({ 'github-org:acme': 'writer' });
   const owner = admissionExtensions(p.app).methods;
   const boss = await member(72030, ['github-org:acme']);
@@ -165,10 +165,16 @@ it('only an owner lets back in whom an owner removed, and only an owner removes 
   await owner['admission.removeAccount'](ann.accountId);
   expect(p.app.banned()).toContain(`acct:${ann.accountId}`);
   await admin.app.sync();
-  expect((await methods['admission.refresh']()).removed).toMatchObject([{ accountId: ann.accountId, needsOwner: true }]);
-  await expect(methods['admission.letBackIn'](ann.accountId, 'writer')).rejects.toMatchObject({ code: 'LET_BACK_IN_NEEDS_OWNER' });
-  await owner['admission.letBackIn'](ann.accountId, 'writer');
+  expect((await methods['admission.refresh']()).removed).toMatchObject([{ accountId: ann.accountId, needsOwner: false }]);
+  await methods['admission.letBackIn'](ann.accountId, 'writer');
   expect(await newBrowser(p, ann)).toEqual(BOTH);
+  // Lifting a ban gives back what the account holds: an owner's is an owner's to lift
+  const partner = await member(72034, ['github-org:acme']);
+  await p.app.grant({ subject: `acct:${partner.accountId}`, role: 'owner', target: 'page' });
+  await owner['admission.ban'](`account:${partner.accountId}`);
+  await admin.app.sync();
+  expect((await methods['admission.refresh']()).removed).toMatchObject([{ accountId: partner.accountId, needsOwner: true }]);
+  await expect(methods['admission.letBackIn'](partner.accountId, 'writer')).rejects.toMatchObject({ code: 'LET_BACK_IN_NEEDS_OWNER' });
 
   // Whoever may moderate, but is no owner, against somebody whose device alone is an owner
   await p.app.session.submitAuthority([{ relation: 'role', name: 'moderator', label: 'Moderator', caps: ['read', 'write', 'admit', 'moderate'] }]);

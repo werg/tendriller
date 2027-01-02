@@ -2,6 +2,7 @@
 // Dispatches customization prompts to a connected agent (or Hosted MCP), discovers live
 // `proposal-*` branches (with verifiable `buildAttestation` status), and offers 1-click
 // preview (`#~proposal-*` / `~proposal-*/`), promote to `main`, or discard.
+import { errorMessage } from './access-feedback.ts';
 import { branchUrl, sessionBranch } from './branch-view.ts';
 import type { BuildAttestation, OpenedRelease, ReleaseRecord } from './branch-view.ts';
 
@@ -10,9 +11,6 @@ export type { BuildAttestation, OpenedRelease, ReleaseRecord };
 export const CUSTOMIZE_REQUEST_KIND = 'customize_request';
 
 const BRANCH_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
-
-const messageOf = (error: unknown): string | undefined =>
-  (error as { message?: string } | null | undefined)?.message;
 
 /** The page owner's session, as this module uses it. */
 export interface OwnerSession {
@@ -355,7 +353,7 @@ export function mountCustomizePanel(
           onApproved?.(res, item);
           await refresh();
         } catch (err) {
-          statusEl.textContent = `Promote failed: ${messageOf(err) ?? err}`;
+          statusEl.textContent = `Promote failed: ${errorMessage(err) ?? err}`;
         } finally {
           approveBtn.disabled = false;
         }
@@ -370,7 +368,7 @@ export function mountCustomizePanel(
           onDiscarded?.(item);
           await refresh();
         } catch (err) {
-          statusEl.textContent = `Discard failed: ${messageOf(err) ?? err}`;
+          statusEl.textContent = `Discard failed: ${errorMessage(err) ?? err}`;
         } finally {
           discardBtn.disabled = false;
         }
@@ -424,7 +422,7 @@ export function mountCustomizePanel(
       textarea.value = '';
       statusEl.textContent = `Requested on ${branch}. Waiting for agent preview…`;
     } catch (err) {
-      statusEl.textContent = `Could not send request: ${messageOf(err) ?? err}`;
+      statusEl.textContent = `Could not send request: ${errorMessage(err) ?? err}`;
     } finally {
       submitBtn.disabled = false;
     }

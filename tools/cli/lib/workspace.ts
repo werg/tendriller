@@ -1890,6 +1890,19 @@ async function writeAtomically(source: string, target: string): Promise<void> {
   await rename(temporary, target);
 }
 
+/**
+ * The lock file to upgrade from: everything but the packages out of `packages/`, whose archives may have changed
+ * under the same name, and what is installed within them. npm resolves those anew and leaves the rest as locked.
+ */
+function lockWithoutArchives(lock: Lockfile): Lockfile {
+  const entries = Object.entries(lock.packages ?? {});
+  const archives = entries.filter(([, entry]) => /^file:(?:\.\/)?packages\//u.test(String(entry?.resolved ?? ''))).map(([at]) => at);
+  const packages = Object.fromEntries(entries.filter(([at]) => !archives.some(archive => at === archive || at.startsWith(`${archive}/`))));
+  // `dependencies` says the same again for npm 6
+  const { dependencies: _, ...rest } = lock as Lockfile & { dependencies?: unknown };
+  return { ...rest, packages };
+}
+
 const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
 
 async function fetchVerifiedKit(
@@ -2100,6 +2113,11 @@ export async function upgradeWorkspace(root: string, {
       try {
         await cp(pkgPath, join(lockStage, 'package.json'));
         await cp(join(dir, 'packages'), join(lockStage, 'packages'), { recursive: true });
+        // Its registries and their keys; the stage is a folder that only this user can read
+        if (existsSync(join(dir, '.npmrc'))) await cp(join(dir, '.npmrc'), join(lockStage, '.npmrc'));
+        // One that cannot be read is made anew
+        const held = await readFile(join(dir, 'package-lock.json'), 'utf8').then(text => JSON.parse(text) as Lockfile | null).catch(() => null);
+        if (held?.packages && typeof held.packages === 'object') await writeFile(join(lockStage, 'package-lock.json'), JSON.stringify(lockWithoutArchives(held), null, 2) + '\n');
         await runNpm(['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], lockStage, 120_000);
         const generatedLock = await readFile(join(lockStage, 'package-lock.json'), 'utf8');
         const tmpLock = join(dir, `package-lock.${randomBytes(6).toString('hex')}.tmp`);

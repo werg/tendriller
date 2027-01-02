@@ -12,19 +12,11 @@ import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendrill
 import { pageOwnerExtensions, type AdmissionNotice } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
-import type { Tracer } from '@tendriller/core/contract';
+import { traceSpan } from '@tendriller/core/contract';
 import { branchExtensions, publishPageRelease, releaseFileRecord, uploadReleaseAssets, type ReleaseFile } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
 import { logPeerExtensions, nativePeerHandles } from '@tendriller/core/log-peers';
 import type { PageContext } from './local.ts';
-
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
-// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const scope = globalThis as Record<symbol, Tracer | undefined>;
-  const tracer = scope[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 export type { PageContext };
 export type LogPageOptions = Parameters<typeof openLogPage>[0];

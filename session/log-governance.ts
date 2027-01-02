@@ -15,7 +15,6 @@ import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 import { registersOf } from './log-grants.ts';
 import { approves } from './log-approval.ts';
 import { deviceSubjectOf } from '@chronolog/peer-session';
-import { REMOVED_GROUP } from '../contract/removed-group.ts';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion as PeerAuthorityAssertion } from '@chronolog/peer-session';
 
@@ -90,8 +89,8 @@ export function describeAssertion(a: AuthorityAssertion, { name = key => short(k
     case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
     case 'settings': return a.limits?.guests !== undefined ? 'Change how much guests may write' : a.readers !== undefined ? `Change who reads ${a.topic === '/' ? 'the page' : a.topic}` : `Change the settings of ${a.topic === '/' ? 'the page' : a.topic}`;
     case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
-    case 'group_member': if (a.group === REMOVED_GROUP) return a.remove ? `Let ${subject(a.member)} back in` : `Keep ${subject(a.member)} out until an administrator lets them back in`;
-      return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
+    case 'ban': return a.banned ? `Keep ${subject(a.subject)} out until an administrator lets them back in` : `Let ${subject(a.subject)} back in`;
+    case 'group_member': return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;
     case 'admission_mode': return a.mode === 'approval' ? 'Require approval for new devices' : 'Let signed-in devices join without approval';
     case 'approval_scope': return a.scope === 'every' ? 'Hold every account back for approval' : 'Let named accounts join without approval';
     case 'approve_join': return `Let ${name(a.principalHex)} in${a.role ? ` as ${role(a.role)}` : ' with the role its account is given'}`;

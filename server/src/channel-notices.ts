@@ -8,7 +8,7 @@ type Notice = {
 };
 type Cached = {
   source: { logId: string; viewName: string };
-  cut: { cutTimeMs: number; viewRoot: string; authKind: 'quorum' };
+  cut: { cutTimeMs: number; authKind: 'quorum' };
   active: Notice[];
 };
 
@@ -46,7 +46,7 @@ export async function refreshChannelNotices(env: Env, fetcher: typeof fetch = fe
         typeof item.title !== 'string' || !Array.isArray(item.audiences)) continue;
     active.push({ ...item, provenance: 'channel-quorum' });
   }
-  const value: Cached = { source, cut: { authKind: 'quorum', cutTimeMs: cut.cutTimeMs, viewRoot: cut.viewRoot }, active };
+  const value: Cached = { source, cut: { authKind: 'quorum', cutTimeMs: cut.cutTimeMs }, active };
   await env.FILES.put(key, JSON.stringify(value), { onlyIf: old ? { etagMatches: old.etag } : { etagDoesNotMatch: '*' } });
   held.get(env.FILES)?.delete(key);
 }

@@ -49,7 +49,7 @@ dashboard's fork action make clean copies with no data.
 that builds on the app instead of copying its source. The page opens on the app's current release.
 On first open its owner's device writes its source: one `tendril.json` that lists the app as its
 upstream and names the reducers it takes. The owner's agent then adds only what it changes, and takes
-new versions with `tendril source upstreams <slug> update`
+new versions with `tendril source upstream update <slug>`
 ([Building on other pages](SELF_HOSTED_SOURCE.md#building-on-other-pages)).
 
 The app must be public and have a source repository. The same page is made by
@@ -92,7 +92,7 @@ log that the copying device can read:
   file's hash and the release's `treeRoot`. The files go into the seed (`releases`). The copy's
   owner seals them again as the copy's private content, under the copy's key group for the same
   domain, and publishes them as the copy's release of the same branch (`copyPrivateRelease` in
-  `session/private-publication.ts`). The copy's host receives only the new ciphertext, and the
+  `contract/private-publication.ts`). The copy's host receives only the new ciphertext, and the
   parent's keys cannot open it. The copy's release has the same paths, hashes, entry, CSS and
   params, but its own `treeRoot`, because that names the copy's content.
   - A release in a group the copying device does not hold stays behind (listed as `skipped`).

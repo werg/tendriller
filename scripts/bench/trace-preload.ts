@@ -4,8 +4,8 @@
 // - `process`: this process (pid, its step: the CLI's first argument), from its start
 //   (performance.timeOrigin) to its exit.
 // - `span`: a phase the product code marks through the global tracer the code calls
-//   (`globalThis[Symbol.for('tendriller.trace')].span(name, run)`: tools/cli/lib/trace.ts, the
-//   kit's and the SDK's inline helpers; each is a plain call of `run` when no tracer is installed).
+//   (`globalThis[Symbol.for('tendriller.trace')].span(name, run)`: `traceSpan` of
+//   contract/trace.ts, a plain call of `run` when no tracer is installed).
 //   Spans nest by async context (AsyncLocalStorage): `parent` is the span the code ran in.
 // - `fetch`: each request made through globalThis.fetch: route, status, timing, bytes, the span it
 //   ran in and the code that made it (stack frames); a `pullAfter` also records the domain and

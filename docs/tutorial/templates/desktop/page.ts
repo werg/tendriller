@@ -173,7 +173,6 @@ export type SessionStatus = PageSession['status'] & {
 };
 
 export type OpenFailure = { message?: string; code?: unknown; limit?: { kind?: unknown } } | null | undefined;
-export type ProcessViewOptions = Parameters<Runtime['desktopProcessViews']>[0];
 export type NotebookOptions = NonNullable<Parameters<Runtime['notebookKernels']>[0]>;
 export type ApplicationBackend = Parameters<NonNullable<NonNullable<Window['tendril']>['application']['install']>>[0];
 /** A step of what is starting, as its status shows it. */
@@ -3566,7 +3565,14 @@ const boot = async () => {
     }).catch(reportError);
   };
 
-  const dock = mountDesktopDock({ getOs: () => os, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
+  const dock = mountDesktopDock({
+    // The drive Files opens here: the shared one, or the private copy of this place
+    files: () => {
+      if (!os) return null;
+      if (!isPrivateMode()) return { place: 'shared', list: () => os.tree('/shared').walk(3) };
+      return { place: herePlace() ?? 'private', list: async () => localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').tree('/shared').walk() };
+    },
+    launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     openBrowser: openBrowserUrl,
     openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError,
     openConnectAgent,

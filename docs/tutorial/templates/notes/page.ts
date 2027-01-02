@@ -4,13 +4,13 @@ import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import type { createMediaUrlCache } from '@tendriller/kit/helpers/lazy-media';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
-import { createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
+import { createViewStore } from '@chronolog/peer-session/browser';
 import type { createLiveView } from '@chronolog/peer-session/browser';
 import type { LogOperationInspection } from '@chronolog/peer-session';
 import type { RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
-import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { createPageView, installPageSession } from '@tendriller/kit/helpers/page-view';
 import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import type { Snapshot } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
@@ -28,7 +28,7 @@ import { preparePhotoSource } from './evidence.ts';
 import type { PhotoSource } from './evidence.ts';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { bindSessionIdentity } from '@tendriller/kit/helpers/member-names';
-import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
+import { errorMessage, rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
@@ -581,7 +581,6 @@ async function submitIntent(intent: Intent, retry = false) {
     return Boolean(watch?.inspection?.stored);
   } finally { done(); renderOutbox(); }
 }
-const errorMessage = (error: unknown) => (error as { message?: string } | null | undefined)?.message;
 const friendlyError = (error: unknown) => /reply|network|fetch|timeout|unreachable/i.test(errorMessage(error) ?? '') ? 'The connection dropped mid-save.' : (errorMessage(error) ?? 'Something went wrong.');
 form.addEventListener('submit', event => {
   event.preventDefault();
@@ -752,10 +751,7 @@ async function connect() {
       if (needsDevices) void ensureDevices();
     }, () => { submission.admission(null); renderConnection(); });
 
-    // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
-    window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
-    window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
-    window.tendril.transport.install(session);
+    installPageSession(session);
     // `devices-view` (198 KB / 62 KB br), `diagnostics-panel`, and `lazy-media` stay off the
     // cold-open critical path: loaded on demand or after the first render.
     agent = createAgentSuggestions(session);
@@ -807,11 +803,9 @@ function shutdown() {
   telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); appRequests?.close(); hostedMcp?.close(); live?.close(); stopAdmission?.();
   devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {});
 }
-window.addEventListener('pagehide', event => { retainEditor(); if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
+window.addEventListener('pagehide', event => { retainEditor(); if (!event.persisted) shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);
-// Resume re-sends status and one change notice, so the live view re-derives by itself.
-window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
 submission.update({});
 void connect();
 

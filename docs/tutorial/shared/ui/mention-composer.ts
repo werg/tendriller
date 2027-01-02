@@ -46,7 +46,7 @@ const MENTION_STYLE = `
 .tm-pop{position:fixed;z-index:9200;min-width:250px;max-width:min(380px,92vw);max-height:260px;overflow-y:auto;padding:5px;border-radius:12px;background:var(--ds-surface,#121a16);color:var(--ds-ink,#eef3ef);border:1px solid var(--ds-line,rgba(255,255,255,.15));box-shadow:0 16px 40px rgba(0,0,0,.38);font-family:var(--ds-font,system-ui,-apple-system,sans-serif)}
 .tm-pop[hidden]{display:none}
 .tm-row{width:100%;display:flex;align-items:center;gap:8px;padding:7px 9px;border:0;border-radius:8px;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
-.tm-row:hover,.tm-row.is-active{background:var(--ds-accent-soft,rgba(110,211,159,.16))}
+.tm-row.is-active{background:var(--ds-accent-soft,rgba(110,211,159,.16))}
 .tm-kind{font-size:.66rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:2px 6px;border-radius:999px;background:rgba(110,211,159,.14);color:var(--ds-accent,#6ed39f);flex:none}
 .tm-main{flex:1;min-width:0;display:flex;flex-direction:column}
 .tm-tok{font-size:.84rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -93,6 +93,10 @@ export function extractMentionRefs(text: string, candidates: readonly MentionCan
   return out;
 }
 
+/** How many suggestions are shown; the keys move through these. */
+const SHOWN = 12;
+let pickerCount = 0;
+
 /**
  * Attach a floating `@` / `#` mention autocomplete picker to any `<textarea>` or `<input>`.
  */
@@ -101,8 +105,13 @@ export function attachMentionPicker(
   options: MentionPickerOptions,
 ): MentionPickerHandle {
   useStyle('tendril-mention-style', MENTION_STYLE);
-  const pop = el('div.tm-pop', { hidden: true, role: 'listbox', 'aria-label': 'Mention suggestions' });
+  const listId = `tm-list-${++pickerCount}`;
+  // tabindex: a list that scrolls is a stop for Tab in Chromium, though the field moves through it
+  const pop = el('div.tm-pop', { hidden: true, role: 'listbox', id: listId, tabindex: '-1', 'aria-label': 'Mention suggestions' });
   document.body.append(pop);
+  // The field keeps the focus and names the list and its active option. (A textarea may not be a `combobox`, which `aria-expanded` needs.)
+  const fieldAria = { 'aria-autocomplete': 'list', 'aria-haspopup': 'listbox', 'aria-controls': listId };
+  for (const [name, value] of Object.entries(fieldAria)) field.setAttribute(name, value);
 
   let open = false;
   let activeIdx = 0;
@@ -113,6 +122,20 @@ export function attachMentionPicker(
     open = false;
     currentTrigger = null;
     pop.hidden = true;
+    field.removeAttribute('aria-activedescendant');
+  };
+
+  /** Make option `idx` the one that Enter takes, without drawing the list again. */
+  const activate = (idx: number, scroll = true) => {
+    activeIdx = idx;
+    for (const [at, row] of [...pop.querySelectorAll<HTMLElement>('.tm-row')].entries()) {
+      const on = at === idx;
+      row.classList.toggle('is-active', on);
+      row.setAttribute('aria-selected', String(on));
+      if (!on) continue;
+      field.setAttribute('aria-activedescendant', row.id);
+      if (scroll) row.scrollIntoView({ block: 'nearest' });
+    }
   };
 
   const position = () => {
@@ -138,16 +161,14 @@ export function attachMentionPicker(
   };
 
   const render = () => {
-    if (!open || matches.length === 0) { close(); return; }
-    activeIdx = Math.max(0, Math.min(activeIdx, matches.length - 1));
-    pop.replaceChildren(...matches.slice(0, 12).map((item, idx) =>
+    pop.replaceChildren(...matches.map((item, idx) =>
       el('button.tm-row', {
         type: 'button',
         role: 'option',
-        class: `tm-row${idx === activeIdx ? ' is-active' : ''}`,
-        'aria-selected': idx === activeIdx ? 'true' : 'false',
+        id: `${listId}-${idx}`,
+        tabindex: '-1',
         onmousedown: (ev: MouseEvent) => { ev.preventDefault(); insert(item); },
-        onmouseenter: () => { activeIdx = idx; },
+        onmouseenter: () => activate(idx, false),
       },
         el('span.tm-kind', item.kind),
         el('span.tm-main',
@@ -158,6 +179,7 @@ export function attachMentionPicker(
     ));
     pop.hidden = false;
     position();
+    activate(0);
   };
 
   const refresh = () => {
@@ -171,27 +193,27 @@ export function attachMentionPicker(
       if (detected.trigger === '@' && c.kind === 'channel') return false;
       if (!q) return true;
       return `${c.token} ${c.label} ${c.kind} ${c.subtitle ?? ''}`.toLowerCase().includes(q);
-    });
+    }).slice(0, SHOWN);
     if (matches.length === 0) { close(); return; }
     currentTrigger = { start: detected.start, end: detected.end };
     open = true;
-    activeIdx = 0;
     render();
   };
 
   const onKeyDown = (raw: Event) => {
     const ev = raw as KeyboardEvent;
-    if (!open) return;
+    // While text is being composed, Enter and the arrows belong to the input method
+    if (!open || ev.isComposing) return;
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close(); return; }
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); activeIdx = (activeIdx + 1) % Math.min(matches.length, 12); render(); return; }
-    if (ev.key === 'ArrowUp') { ev.preventDefault(); activeIdx = (activeIdx - 1 + Math.min(matches.length, 12)) % Math.min(matches.length, 12); render(); return; }
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); activate((activeIdx + 1) % matches.length); return; }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); activate((activeIdx - 1 + matches.length) % matches.length); return; }
     if (ev.key === 'Tab' || (ev.key === 'Enter' && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey)) {
       const picked = matches[activeIdx];
       if (picked) { ev.preventDefault(); ev.stopImmediatePropagation(); insert(picked); }
     }
   };
 
-  const onBlur = () => { setTimeout(close, 120); };
+  const onBlur = () => { setTimeout(() => { if (document.activeElement !== field) close(); }, 120); };
 
   field.addEventListener('input', refresh);
   field.addEventListener('click', refresh);
@@ -206,6 +228,8 @@ export function attachMentionPicker(
       field.removeEventListener('click', refresh);
       field.removeEventListener('keydown', onKeyDown, true);
       field.removeEventListener('blur', onBlur);
+      close();
+      for (const name of Object.keys(fieldAria)) field.removeAttribute(name);
       pop.remove();
     },
   };

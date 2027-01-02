@@ -46,6 +46,7 @@ export const SUITES: SuiteSpec[] = [
   { name: 'contract', script: 'test:contract', cwd: '.', flags: ['--test-timeout=120000'], files: ['contract/test/*.test.ts'], defaultSeconds: 1 },
   { name: 'collaboration', script: 'test:collaboration', cwd: '.', flags: ['--test-timeout=120000'], files: ['collaboration/test/!(native*).test.ts'], defaultSeconds: 1 },
   { name: 'runtime-unit', script: 'test:runtime-unit', cwd: '.', flags: ['--test-concurrency=1', '--test-timeout=120000'], files: ['runtime/test/*.test.ts'], defaultSeconds: 1 },
+  { name: 'extension', script: 'test:extension', cwd: '.', flags: ['--test-timeout=120000'], files: ['extension/test/*.test.ts'], defaultSeconds: 1 },
   { name: 'server', script: 'test:server', command: ['node_modules/.bin/vitest', 'run', '--config', 'server/vitest.public.config.ts'], shardFlag: (n: string) => `--shard=${n}`, defaultSeconds: 280 },
   { name: 'consumer', script: 'test:consumer', command: ['node', 'scripts/test-consumer.ts'], defaultSeconds: 10 },
   { name: 'tools', script: 'test:tools', cwd: 'tools', flags: ['--test-timeout=180000'], files: ['cli/test/*.test.ts', 'preview/test/*.test.ts', 'test/*.test.ts'], defaultSeconds: 2.5 },

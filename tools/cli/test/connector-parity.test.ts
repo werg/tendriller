@@ -14,7 +14,7 @@ const HOSTED: Record<string, string> = {
   'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page publish': 'page publish', 'template list': 'page templates', 'template show': 'page templates', 'source publish': 'page publish', 'page devices': 'people list',
   'page fork': 'account action', 'page subdomain': 'account action', 'page grant': 'account action', 'page purge-rooms': 'account action',
   'source status': 'source published', 
-  'source push': 'source commit', 'source upstreams': 'source upstream list',
+  'source push': 'source commit',
   'team *': 'account action', 'action *': 'account action', 'home *': 'account action',
   'agent profile': 'account agent', 'connection providers': 'account service list', 'connection connect': 'account service connect',
   'connection list': 'account service list', 'connection revoke': 'account action',

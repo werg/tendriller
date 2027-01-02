@@ -144,7 +144,7 @@ test('the words before and after a command say where its page is', () => {
   assert.deepEqual(pageCommand(['--page', 'notes', 'data', 'query', 'notes', '--pretty', '--limit', '2']), { words: ['data', 'query', 'notes', '--limit', '2'], target: { page: 'notes', pretty: true } });
   assert.deepEqual(pageCommand(['chat', 'send', '--', '-p']), { words: ['chat', 'send', '--', '-p'], target: {} });
   // What this computer does its own way, and what is no command for a page
-  for (const words of [['page', 'publish', 'notes'], ['page', 'publish', '--timeout'], ['page', 'errors'], ['source', 'push', 'notes'], ['source', 'upstreams', 'notes'], ['os', 'env', 'add', 'figlet'], ['session', 'start']]) assert.equal(pageCommand(words), null, words.join(' '));
+  for (const words of [['page', 'publish', 'notes'], ['page', 'publish', '--timeout'], ['page', 'errors'], ['source', 'push', 'notes'], ['source', 'upstream', 'list', 'notes'], ['os', 'env', 'add', 'figlet'], ['session', 'start']]) assert.equal(pageCommand(words), null, words.join(' '));
 });
 
 test('event watches follow the history from a cursor and deliver a write before it is final', async t => {

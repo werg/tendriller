@@ -137,7 +137,7 @@ async function bundles() {
             },
           };
           window.fixture = { calls, raw, changed, setStatus(next) { status = next; for (const fn of [...statusListeners]) fn({ ...status }); }, agentSays(text) { messages.push({ author: agent, operationId: 'agent-' + messages.length, atMs: Date.now(), channel: 'chat', to: [], text, inReplyTo: { author: me, operationId: messages.at(-1).operationId } }); changed(); } };
-          return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
+          return { session: owner, detach: async () => {} };
         }
       `,
         }));

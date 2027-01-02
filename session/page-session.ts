@@ -19,7 +19,7 @@ import { principalIdOf } from '../contract/principal.ts';
 import { ROOT } from './log-primitives.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
 import type { PageShown } from './log-shown.ts';
-import type { PageExtensionMethods, TypedPageExtensions } from './page-extensions-types.d.mts';
+import type { PageExtensionMethods, TypedPageExtensions } from './page-extensions.ts';
 import { pagePresence, type PagePresence } from './presence.ts';
 import { followRefusedWrites, type RefusedWrites } from './refused-writes.ts';
 

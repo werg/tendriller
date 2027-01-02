@@ -325,3 +325,97 @@ test('createBrowserPageForkProvider relays prepare failures to popup and attache
   }
 });
 
+test('createBrowserPageForkProvider stops waiting when the new page says it could not open the copy', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const listeners = new Set<(event: MessageEvent) => unknown>();
+  const postedToPopup: unknown[] = [];
+  const appId = 'c'.repeat(64);
+  const requestId = 'room-error-654321';
+  const parentLogId = 'd'.repeat(64);
+  const popup = {
+    closed: false,
+    location: { href: 'about:blank' },
+    postMessage(msg: unknown) { postedToPopup.push(msg); },
+    close() { popup.closed = true; },
+  };
+  (globalThis as { window?: unknown }).window = {
+    location: { origin: 'https://parent.example', pathname: '/' },
+    addEventListener: (_type: string, fn: (event: MessageEvent) => unknown) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (event: MessageEvent) => unknown) => listeners.delete(fn),
+    open: () => popup,
+  };
+  try {
+    const provider = createBrowserPageForkProvider({
+      session: {
+        extensions: {
+          async call() { throw Error('Nothing is prepared for a page that failed'); },
+        } as never,
+      },
+      configuration: { applicationId: appId, page_url: 'https://parent.example/' },
+      openWindow: () => popup as unknown as Window,
+      fetch: async () => new Response(JSON.stringify({
+        id: 'abcdefghijkl',
+        name: 'Secret Room',
+        page_url: 'https://child.example/s/secretkey/',
+        invite_url: 'https://child.example/s/secretkey/',
+        bare_url: 'https://child.example/',
+        open_url: 'https://child.example/s/secretkey/',
+        visibility: 'closed',
+        transitory: true,
+        participantCap: 10,
+        application: { id: appId },
+        lifetime: 'ephemeral',
+        expires_at: Date.now() + 86_400_000,
+        forkHandoff: {
+          requestId,
+          sourceOrigin: 'https://parent.example',
+          parentLogId,
+          mode: 'closed',
+          label: 'Secret Room',
+          keepParentWriters: false,
+          lifetime: 'ephemeral',
+          starter: 'state',
+        },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+    });
+    const run = provider({
+      requestId,
+      name: 'Secret Room',
+      mode: 'closed',
+      starter: 'state',
+      announce: false,
+      keepParentWriters: false,
+      lifetime: 'ephemeral',
+      transitory: true,
+      visibility: 'closed',
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    for (const fn of listeners) {
+      await fn({
+        source: popup,
+        origin: 'https://child.example',
+        data: {
+          protocol: 'tendriller/page-fork/v2',
+          type: 'error',
+          requestId,
+          applicationId: appId,
+          code: 'PAGE_FORK_IDENTITY_MISMATCH',
+          message: 'The copy does not match this page’s request.',
+        },
+      } as unknown as MessageEvent);
+    }
+    await assert.rejects(
+      () => run,
+      (err: unknown) => {
+        const failure = err as { code?: string; roomUrl?: string };
+        assert.equal(failure.code, 'PAGE_FORK_IDENTITY_MISMATCH');
+        assert.equal(failure.roomUrl, 'https://child.example/s/secretkey/');
+        return true;
+      },
+    );
+    assert.deepEqual(postedToPopup, [], 'its own error is not sent back to it');
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+

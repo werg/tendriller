@@ -18,7 +18,6 @@ export interface VerifiedDeploymentResult {
   viewName: string;
   authoritySeq?: number;
   cutTimeMs: number;
-  viewRoot: string;
   source: string;
   sha256: string;
 }
@@ -59,7 +58,6 @@ export async function verifyDeployment(
     viewName,
     authoritySeq: snapshot.cut.auth.authoritySeq,
     cutTimeMs: snapshot.cut.cutTimeMs,
-    viewRoot: snapshot.cut.viewRoot,
     source: entries[0].commitSha,
     sha256: entries[0].sha256,
   };

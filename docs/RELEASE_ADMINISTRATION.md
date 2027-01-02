@@ -95,7 +95,10 @@ changing publication dates. A host-only upgrade reuses the authorized packages.
   release. Neither action removes distributed files or rolls back a running
   host. Review a replacement build and stage it with the current policy.
 * Rotate signing keys in Team Home. Existing public IDs remain valid through
-  signed rotation certificates. Policy changes require owner acceptance.
+  signed rotation certificates. The one exception is a log that the host cannot
+  make final: rotating replaces it with a new one that holds its current entries,
+  so its public ID changes, and `RELEASE_CHANNELS` and every pin of it must be
+  updated by hand. Policy changes require owner acceptance.
   Update both package workflow verifier commits together when changing the
   shared client. Keep the deployed verifier and the client policy in sync.
 * The team authority stores an encrypted snapshot in the server's FILES

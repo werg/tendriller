@@ -127,7 +127,7 @@ test('the account\'s copy, opened for the pages by itself, does not bring Home\'
   const first = await open();
   const laptop = homeExtensions(first.app, { identity: first.identity, backup: fake(backup) }).methods;
   await laptop['homeRecovery.enable']('d4'.repeat(32), { hosted: true });
-  await laptop['homeFacets.initVault']({ rollLogId: 'ab'.repeat(32), seat: 3, accountId: 'acct:owner', handle: 'ada' });
+  await laptop['homeFacets.initVault']({ rollLogId: 'ab'.repeat(32), rollSignerPublicKeyHex: 'ab'.repeat(1952), seat: 3, accountId: 'acct:owner', handle: 'ada' });
   assert.equal((await laptop['homeFacets.status']()).holdsVault, true);
   await first.app.close();
 

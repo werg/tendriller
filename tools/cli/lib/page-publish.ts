@@ -20,7 +20,7 @@ import { assertPageDomain } from './page-domain.ts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
 import { assertPagePaths, resolveEntryFile, resolveEntryPath, SOURCE_MODULE_EXT_RE } from './page-config.ts';
 import { reportProgress } from './progress.ts';
-import { traceSpan } from './trace.ts';
+import { traceSpan } from '@tendriller/core/contract';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.ts';
 export { declarePassive, pageListening } from './page-listening.ts';
 import type { ListenPage, Listening } from './page-listening.ts';

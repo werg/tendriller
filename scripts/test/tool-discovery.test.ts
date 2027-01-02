@@ -10,7 +10,7 @@ import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/k
 import { discoverLogTools, invokeLogTool } from '../../session/tool-discovery.ts';
 import { execOsCmd } from '../../contract/sandbox-tools.ts';
 import type { SourceQueryAnswers } from '../../contract/source-types.d.mts';
-import type { VfsContent } from '../../session/os-bridge-types.d.mts';
+import type { VfsContent } from '../../session/os-bridge.ts';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
 const { createOs } = await importWasmOsModule('os.mjs');
 

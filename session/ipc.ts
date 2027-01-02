@@ -114,106 +114,49 @@ export async function listenLocalIpc(
 ): Promise<Readonly<LocalIpcListener>> {
   // Only the holder of the exclusive SQLite owner fence may bind (and replace a stale socket).
   if (!fence?.held) throw fail('OWNER_FENCE_REQUIRED', 'Hold the exclusive owner fence (openExclusiveSqliteFence) before listening.');
-  const transportOrder = preferredTransport === 'loopback-tcp'
-    ? ['loopback-tcp'] as const
-    : isWindows()
-      ? ['windows-named-pipe', 'loopback-tcp'] as const
-      : ['unix-socket', 'loopback-tcp'] as const;
+  const local = isWindows() ? 'windows-named-pipe' as const : 'unix-socket' as const;
+  if (preferredTransport === 'loopback-tcp') return listenOn(root, 'loopback-tcp', onConnection);
+  // A file system or sandbox without sockets or pipes still has loopback.
+  return listenOn(root, local, onConnection).catch(() => listenOn(root, 'loopback-tcp', onConnection));
+}
 
-  let lastError: unknown;
-  for (const kind of transportOrder) {
-    let server: Server | undefined;
-    let boundAddress: string | undefined;
-    const cleanup = async (): Promise<void> => {
-      if (server?.listening) {
-        const current = server;
-        await new Promise<void>(done => current.close(() => done()));
-      }
-      if (boundAddress) await unlink(boundAddress).catch(() => {});
-    };
-    if (kind === 'unix-socket') {
-      const address = resolveUnixSocketPath(root);
-      try {
-        const st = await lstat(address).catch(() => null);
-        if (st?.isSocket() && fence.held) await unlink(address).catch(() => {});
-        const created = server = createServer(onConnection);
-        await new Promise<void>((resolvePromise, reject) => {
-          created.once('error', reject);
-          created.listen(address, () => { created.removeListener('error', reject); resolvePromise(); });
-        });
-        boundAddress = address;
-        await chmod(address, 0o600);
-        const descriptor: Readonly<LocalIpcDescriptor> = Object.freeze({ version: 1, transport: 'unix-socket', address, pid: process.pid });
-        await writePrivateJsonAtomic(root, 'endpoint.json', descriptor);
-        return Object.freeze({
-          server: created,
-          descriptor,
-          verifyLoopbackToken: () => true,
-          async close() {
-            await new Promise<void>(done => created.close(() => done()));
-            await unlink(address).catch(() => {});
-            await unlink(join(root, 'endpoint.json')).catch(() => {});
-          },
-        });
-      } catch (error) {
-        await cleanup();
-        lastError = error;
-      }
-    } else if (kind === 'windows-named-pipe') {
-      const address = resolveWindowsPipePath(root);
-      try {
-        const created = server = createServer(onConnection);
-        await new Promise<void>((resolvePromise, reject) => {
-          created.once('error', reject);
-          created.listen(address, () => { created.removeListener('error', reject); resolvePromise(); });
-        });
-        const descriptor: Readonly<LocalIpcDescriptor> = Object.freeze({ version: 1, transport: 'windows-named-pipe', address, pid: process.pid });
-        await writePrivateJsonAtomic(root, 'endpoint.json', descriptor);
-        return Object.freeze({
-          server: created,
-          descriptor,
-          verifyLoopbackToken: () => true,
-          async close() {
-            await new Promise<void>(done => created.close(() => done()));
-            await unlink(join(root, 'endpoint.json')).catch(() => {});
-          },
-        });
-      } catch (error) {
-        await cleanup();
-        lastError = error;
-      }
-    } else if (kind === 'loopback-tcp') {
-      try {
-        const loopbackToken = randomBytes(32).toString('hex');
-        const expectedBuf = Buffer.from(loopbackToken, 'hex');
-        const created = server = createServer(onConnection);
-        await new Promise<void>((resolvePromise, reject) => {
-          created.once('error', reject);
-          created.listen(0, '127.0.0.1', () => { created.removeListener('error', reject); resolvePromise(); });
-        });
-        const info = created.address();
-        const port = typeof info === 'object' && info ? info.port : 0;
-        const descriptor: Readonly<LocalIpcDescriptor> = Object.freeze({ version: 1, transport: 'loopback-tcp', host: '127.0.0.1', port, token: loopbackToken, pid: process.pid });
-        await writePrivateJsonAtomic(root, 'endpoint.json', descriptor);
-        return Object.freeze({
-          server: created,
-          descriptor,
-          verifyLoopbackToken(presented: unknown): boolean {
-            if (typeof presented !== 'string' || !/^[a-f0-9]{64}$/u.test(presented)) return false;
-            return timingSafeEqual(expectedBuf, Buffer.from(presented, 'hex'));
-          },
-          async close() {
-            await new Promise<void>(done => created.close(() => done()));
-            await unlink(join(root, 'endpoint.json')).catch(() => {});
-          },
-        });
-      } catch (error) {
-        await cleanup();
-        lastError = error;
-      }
-    }
+async function listenOn(root: string, transport: LocalIpcDescriptor['transport'], onConnection: (socket: Socket) => void): Promise<Readonly<LocalIpcListener>> {
+  const address = transport === 'unix-socket' ? resolveUnixSocketPath(root) : resolveWindowsPipePath(root);
+  if (transport === 'unix-socket' && (await lstat(address).catch(() => null))?.isSocket()) await unlink(address).catch(() => {});
+  const server = createServer(onConnection);
+  await new Promise<void>((listening, reject) => {
+    server.once('error', reject);
+    const ready = () => { server.removeListener('error', reject); listening(); };
+    if (transport === 'loopback-tcp') server.listen(0, '127.0.0.1', ready);
+    else server.listen(address, ready);
+  });
+  const close = async (): Promise<void> => {
+    await new Promise<void>(done => server.close(() => done()));
+    if (transport === 'unix-socket') await unlink(address).catch(() => {});
+  };
+  try {
+    if (transport === 'unix-socket') await chmod(address, 0o600);
+    const token = randomBytes(32);
+    const bound = server.address();
+    const descriptor: Readonly<LocalIpcDescriptor> = Object.freeze(transport === 'loopback-tcp'
+      ? { version: 1, transport, host: '127.0.0.1', port: typeof bound === 'object' && bound ? bound.port : 0, token: token.toString('hex'), pid: process.pid }
+      : { version: 1, transport, address, pid: process.pid });
+    await writePrivateJsonAtomic(root, 'endpoint.json', descriptor);
+    return Object.freeze({
+      server,
+      descriptor,
+      /** A socket and a pipe are this user's alone; anyone on the machine can reach the loopback port. */
+      verifyLoopbackToken: (presented: unknown): boolean => transport !== 'loopback-tcp'
+        || (typeof presented === 'string' && /^[a-f0-9]{64}$/u.test(presented) && timingSafeEqual(token, Buffer.from(presented, 'hex'))),
+      async close() {
+        await close();
+        await unlink(join(root, 'endpoint.json')).catch(() => {});
+      },
+    });
+  } catch (error) {
+    await close();
+    throw error;
   }
-  throw lastError ?? fail('IPC_LISTEN_FAILED', 'Unable to bind any supported local IPC transport.');
 }
 
 /** Connect to the active local IPC endpoint recorded in `endpoint.json`. */

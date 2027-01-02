@@ -111,10 +111,7 @@ async function connect(): Promise<void> {
 }
 
 window.addEventListener('pagehide', event => {
-  if (event.persisted) void attachment?.suspend().catch(() => {});
-  else { live?.close(); devices?.close(); hostedMcp?.close(); void attachment?.detach().catch(() => {}); }
-});
-window.addEventListener('pageshow', event => {
-  if (event.persisted) void attachment?.resume().then(() => live?.refresh()).catch(() => {});
+  if (event.persisted) return; // Kept in the back/forward cache: the attachment wakes by itself
+  live?.close(); devices?.close(); hostedMcp?.close(); void attachment?.detach().catch(() => {});
 });
 void connect();

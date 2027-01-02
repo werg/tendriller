@@ -1,13 +1,7 @@
 import { describeApplication } from '@chronolog/peer-session';
+import { traceSpan } from '@tendriller/core/contract';
 import { interfaceOf } from '@tendriller/core/log-page';
 import type { PageContext } from '../local.ts';
-
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
-// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const tracer = (globalThis as unknown as { [key: symbol]: { span<R>(name: string, run: () => R): R } | undefined })[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 /**
  * State the page's application definition (its commands and queries) to the host for hosted MCP

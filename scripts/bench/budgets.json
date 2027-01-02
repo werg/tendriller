@@ -618,6 +618,10 @@
     "note": "Every .finalized( call in shipped code (scripts/bench/finality-guard.ts). opt-in: the flow asked for finality; debt: a normal flow waiting for finality, a list that may only shrink.",
     "maxDebt": 0,
     "sites": {
+      "contract/release-channel-read.ts: app.queryFinal": {
+        "kind": "opt-in",
+        "why": "security boundary: an upgrade or a platform check takes only what the release log's signers made final"
+      },
       "tools/cli/lib/terminal-job.ts: write.finalized": {
         "kind": "opt-in",
         "why": "Hands the write's own finalized on to whoever holds the wrapped write; nothing here calls it."

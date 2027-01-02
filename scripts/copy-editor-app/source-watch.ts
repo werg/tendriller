@@ -9,6 +9,7 @@ const IGNORED_SEGMENT_RE = /(?:^|\/)(?:dist|node_modules|\.git)(?:\/|$)/;
 const IGNORED_TEMP_RE = /(?:\.sw[opx]|~|\.tmp|\.bak|\.part|\.DS_Store)$/i;
 const GENERATED_FILES = new Set([
   'server/src/runtime-release.json',
+  'server/src/webcat-site.json',
   'server/src/release-changelog.json',
 ]);
 
@@ -69,7 +70,7 @@ export function shouldWatchCopyEditorFilename(filename: string | Buffer | null |
   if (!filename) return true;
   const normalized = String(filename).replaceAll('\\', '/');
   if (IGNORED_SEGMENT_RE.test(normalized) || IGNORED_TEMP_RE.test(normalized)) return false;
-  if (normalized.endsWith('runtime-release.json') || normalized.endsWith('release-changelog.json')) return false;
+  if (normalized.endsWith('runtime-release.json') || normalized.endsWith('webcat-site.json') || normalized.endsWith('release-changelog.json')) return false;
   return WATCHED_EXT_RE.test(normalized);
 }
 

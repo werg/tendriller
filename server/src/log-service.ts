@@ -68,7 +68,6 @@ import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.ts';
 import { deviceBrowsers, holdOwnerDevices, noteDeviceBrowser } from './device-browsers';
-import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
 import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysForJoin, forgetCentralKey, handleCentralAccess, noteCentralAuthority, prepareCentralKeys, type CentralOffer } from './central-access';
@@ -187,16 +186,16 @@ const opening = new WeakSet<Tendril>();
 
 /** How long the relay host trusts its copy of the log's head before reading it again from R2: less than the grace its files keep once replaced (Chronolog, 10 minutes). */
 const SIGNAL_HEAD_TTL_MS = 8 * 60_000;
-interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal>; removed?: ReadonlySet<string> }
+interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | undefined; appended: WeakMap<Uint8Array, RelayedSignal> }
 const signalHosts = new WeakMap<Tendril, SignalHost>();
 /** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
 const authorityMarks = new WeakMap<Tendril, string>();
 
 /** The accounts a Worker request last named whose membership of an organization ended, with nothing left on the page. */
 const endedAccounts = new WeakMap<Tendril, ReadonlySet<string>>();
-/** Whom the relay serves nothing: accounts named so, and accounts an administrator removed (`SignalHost.removed`). */
-const outOfRelay = (tendril: Tendril, relay: SignalHost, accountId: string | undefined): boolean =>
-  accountId !== undefined && (endedAccounts.get(tendril)?.has(accountId) === true || relay.removed?.has(accountId) === true);
+/** Whom the relay serves nothing though the log still would: accounts named so. It knows by itself whom the log bans. */
+const outOfRelay = (tendril: Tendril, accountId: string | undefined): boolean =>
+  accountId !== undefined && endedAccounts.get(tendril)?.has(accountId) === true;
 
 /** A Worker request or notice named the authority it last committed, and the accounts the relay serves no more (`relayAuthorityMark`). */
 export function noteAuthorityMark(tendril: Tendril, named: string | null): void {
@@ -251,11 +250,7 @@ function heldSignalHost(tendril: Tendril): SignalHost | null {
  * when a Worker request names another authority mark (`noteAuthorityMark`), or when the object
  * itself writes an authority change (`dropSignalHost`). Accepted frames go to the page's ring.
  */
-async function signalHost(tendril: Tendril, logId: string): Promise<SignalHost> {
-  const relay = heldSignalHost(tendril) ?? openSignalHost(tendril);
-  relay.removed ??= removedAccountsOf(await relay.host.service.authorityRegisters(logId));
-  return relay;
-}
+const signalHost = (tendril: Tendril): SignalHost => heldSignalHost(tendril) ?? openSignalHost(tendril);
 function openSignalHost(tendril: Tendril): SignalHost {
   const cache = new Map<string, Uint8Array | null>();
   const host = openLogServiceHost({
@@ -265,7 +260,7 @@ function openSignalHost(tendril: Tendril): SignalHost {
     store: cachedHeadStore(createReadOnlyR2LogStore(tendril.env, tendril.tid), cache),
     now: () => tendril.now(),
     autoVote: false,
-    suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || outOfRelay(tendril, next, accountId),
+    suspendedAccount: (_logId, accountId) => isUngrantedAccount(tendril, accountId) || outOfRelay(tendril, accountId),
   });
   const next: SignalHost = { host, loadedAt: tendril.now(), mark: authorityMarks.get(tendril), appended: new WeakMap() };
   host.service.signalListener = (logId, signal) => {
@@ -444,17 +439,15 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
       if (signal.topic === '$log') await endSignalLease(tendril).catch(() => undefined);
       return;
     }
-    const relay = await signalHost(tendril, logId).catch(() => null);
-    if (relay === null) { views = listeners.map(() => null); break; } // The log is gone
+    const relay = signalHost(tendril);
     const checked = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
     // An account whose membership ended still reads by the log: the host stops telling it anything.
-    // Skip loading authorityRegisters when no account on this page is ended or removed.
-    const checkRevoked = (endedAccounts.get(tendril)?.size ?? 0) > 0 || (relay.removed?.size ?? 0) > 0;
-    const regs = checkRevoked ? await relay.host.service.authorityRegisters(logId) : null;
+    // Skip loading authorityRegisters when no account on this page is ended.
+    const regs = (endedAccounts.get(tendril)?.size ?? 0) > 0 ? await relay.host.service.authorityRegisters(logId).catch(() => null) : null; // Null: the log is gone, and so is every view
     if (signalHosts.get(tendril) === relay) {
       views = regs === null
         ? checked
-        : checked.map((view, i) => outOfRelay(tendril, relay, accountOfDevice(regs, listeners[i]!.key)) ? null : view);
+        : checked.map((view, i) => outOfRelay(tendril, accountOfDevice(regs, listeners[i]!.key)) ? null : view);
     }
   }
   if (views === null) return; // the authority kept changing: listeners catch up from the ring on their next read
@@ -483,7 +476,7 @@ export async function closeEndedSignals(tendril: Tendril): Promise<void> {
   const ended = endedAccounts.get(tendril), logId = pageLogId(tendril);
   const sockets = tendril.ctx.getWebSockets(SIGNAL_TAG);
   if (!ended?.size || logId === null || !sockets.length) return;
-  const regs = await (await signalHost(tendril, logId)).host.service.authorityRegisters(logId);
+  const regs = await signalHost(tendril).host.service.authorityRegisters(logId);
   for (const ws of sockets) {
     const signer = signalSocketState(tendril, ws)?.signerHex;
     if (signer !== undefined && ended.has(accountOfDevice(regs, signer) ?? '')) closeLogSignalSocket(tendril, ws, 4003, 'Organization membership ended');
@@ -612,7 +605,7 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
     // The router named the ended memberships when it opened the socket; an object that slept since asks again
     if (!endedAccounts.has(tendril)) noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
-    const { service } = (await signalHost(tendril, request.logId)).host;
+    const { service } = signalHost(tendril).host;
     const { signerHex } = await service.authorizeSignalWatch(request);
     const signerId = signerHex;
     if (tendril.db.get<readonly string[]>(HELD_LISTENERS_KEY, []).includes(signerHex)) throw Error('PRINCIPAL_SUSPENDED');
@@ -701,7 +694,7 @@ async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string 
 async function relayFrame(tendril: Tendril, args: readonly unknown[]): Promise<{ ring: string; seq: number }> {
   const logId = pageLogId(tendril);
   if (logId === null || args[0] !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
-  const { host, appended } = await signalHost(tendril, logId);
+  const { host, appended } = signalHost(tendril);
   const frame = args[1];
   await host.call('relaySignalFrame', args);
   const item = frame instanceof Uint8Array ? appended.get(frame) : undefined;
@@ -1376,8 +1369,8 @@ function noteMemberAccounts(tendril: Tendril, genesis: DomainLogGenesis, regs: A
   }
   const next = [...accounts].sort();
   if (JSON.stringify(next) !== JSON.stringify(tendril.db.get<string[]>('member_account_ids', []))) tendril.db.set('member_account_ids', next);
-  // Whom an administrator removed (session/log-removal.mjs), who stays out whatever else would let them in
-  const removed = [...removedAccountsOf(regs)].sort();
+  // Whom an administrator removed (session/log-removal.ts), who stays out whatever else would let them in
+  const removed = [...regs.banned].flatMap(subject => (subject.startsWith('acct:') ? [subject.slice('acct:'.length)] : [])).sort();
   if (JSON.stringify(removed) !== JSON.stringify(tendril.db.get<string[]>('removed_account_ids', []))) tendril.db.set('removed_account_ids', removed);
 }
 

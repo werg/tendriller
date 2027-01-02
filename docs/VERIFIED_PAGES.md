@@ -95,8 +95,8 @@ use). `pnpm ui page Money <workspace>/pages/money` makes it, with `"currency": "
 money is called. That name is part of what the money is, so choose it before the page is first published.
 
 - **Beginning.** The page's owner says in the page how much there is to be. It is all theirs at first, and stays that much.
-- **Whose it is.** Money belongs to a passkey and not to a device. A window of Tendriller's own (`/passkey/approve`, on the
-  service's address) shows each transaction, read from its own bytes, and signs it. The page never gets the passkey.
+- **Whose it is.** Money belongs to a passkey and not to a device. A window of Tendriller's own (`/passkey/approve`, on a
+  host of its own if the service has one, else on the service's address) shows each transaction, read from its own bytes, and signs it. The page never gets the passkey.
 - **A daily limit.** With their passkey, people can let the device they are at pay by itself: up to so much a day, for 30 days,
   out of what they put in for that. A payment that fits goes out at once, without the window. The ledger lets no more go in a
   day, whatever the device signs. The page lists each device that can pay so, with what is left today. Any device with the
@@ -129,7 +129,7 @@ Every Tendriller release builds a canonical `platform-manifest.json` (`tendrille
 SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer
 `kit-verified-page.mjs`, the verified Worker `kit-verified-worker.mjs` carrying the Guard, React, Material UI, and
 shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
-`/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
+`/verify/*`, the approval window `/passkey/approve`, optional runtime resources, and the exact hashes of the fixed inline
 scripts injected by the host — along with the `sourceCommit`. That manifest's hash (`platformId`) and its public CAS
 blob are signed into the Chronolog release log under `shell/tendriller-platform/files`, and the host serves the same
 manifest at `/_tendril/platform-manifest.json` and reports `build.platformId` in `/api/readiness`.
@@ -145,13 +145,26 @@ tendril verify --compare-build /path/to/tendriller --channel-log-id <64-hex> --c
 `tendril verify` fetches the signed manifest from the release log's CAS (never trusting the host to name its own log),
 downloads every served platform file from the target origin and checks its SHA-256, and on a verified page also checks
 that the HTML document contains only pure-JSON `window.__TENDRIL__` configuration, pinned inline scripts, and the
-expected strict Content-Security-Policy.
+expected strict Content-Security-Policy. The document of a visit that signs in may also have the one script that takes
+the sign-in code out of the address.
+
+### In the browser
+
+Three things check the code that a browser itself gets, all against the same signed list:
+
+- **The extension** ([Tendriller code check](https://github.com/werg/tendriller/blob/main/extension/README.md)) reads the release log that you pin. In Firefox
+  it holds back every document and script until its bytes match, and blocks what doesn't. In Chrome it can only compare second copies.
+- **WAICT.** Verified pages, and the approval window on the service's address, are served with `Integrity-Policy-WAICT-v1`, which names a list of the hashes of
+  all platform scripts and WebAssembly (`/_tendril/waict/…`). A browser that knows the draft compares what it runs with it. For now it only reports
+  and remembers nothing. The list comes from the host, so this finds files changed on their way, and not a dishonest host.
+- **WEBCAT.** An approval window on a host of its own can be enrolled there, with a manifest that the host's owner signs. WEBCAT's extension then
+  refuses any other code on that host ([how to set it up](DEPLOYMENT_GUIDE.md#the-approval-windows-own-host)).
 
 ## What it doesn't cover
 
 - Checking from the CLI confirms what the host serves to you right now, not that a dishonest host couldn't serve
-  different bytes to a single visitor's browser. Enforcing the same `shell/tendriller-platform/files` record inside the
-  browser requires a browser extension (like Meta's Code Verify) or a browser standard such as WAICT; the signed
-  manifest and `@tendriller/core/platform-manifest` validator are designed to feed those directly.
+  different bytes to a single visitor's browser. Only what checks [in the browser](#in-the-browser) sees those, and for that it has to be
+  installed.
+- WAICT does not cover images, since people upload their own, nor the service worker of a page that shares its origin (`/s/…`).
 - Other people hold their own keys and can write to the log without the page. The rules hold for what they write; what is said
   here about what was pressed doesn't.

@@ -12,6 +12,11 @@ describe('the approval window', () => {
     expect(csp).toMatch(/script-src https?:\/\/[^ ;]+\/_tendril\/sdk\/ 'wasm-unsafe-eval';/u);
     // The page that asks and this window have to reach each other
     expect(response.headers.get('Cross-Origin-Opener-Policy')).toBeNull();
+    // Browsers only report until the host is set to more
+    const waict = response.headers.get('Integrity-Policy-WAICT-v1') ?? '', path = /^manifest="([^"]+)", max-age=0, .*mode=report,/u.exec(waict)?.[1];
+    const manifest = await req(path!, { anonymous: true });
+    expect([manifest.status, manifest.headers.get('Content-Type')]).toEqual([200, 'application/waict-integrity-manifest']);
+    expect(JSON.parse(await manifest.text()).hashes).toHaveProperty(['/_tendril/sdk/kit-approval-window.mjs']);
     const html = await response.text(), [, script] = /<script type="module" src="([^"]+)">/u.exec(html)!;
     expect(html.match(/<script/gu)).toHaveLength(1);
     const code = await req(script!, { anonymous: true });

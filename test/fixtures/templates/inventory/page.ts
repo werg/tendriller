@@ -3,7 +3,7 @@ import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/h
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import { openBrowserOwner, type BrowserPageSession } from '@tendriller/core/browser-owner';
-import { createViewStore, createApplicationBackend, isSigningPublicKeyHex, applicationCommand } from '@chronolog/peer-session/browser';
+import { createViewStore, isSigningPublicKeyHex, applicationCommand } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState, type SubmissionAdmissionState } from '@tendriller/kit/helpers/submission-state';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -13,7 +13,7 @@ import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.ts';
 import type { LogReadView } from '@chronolog/peer-session';
-import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { createPageView, installPageSession } from '@tendriller/kit/helpers/page-view';
 import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -650,9 +650,7 @@ try {
   });
   void session.extensions?.call?.('admission.state', []).then(next => { if (next) { admissionState = next as AdmissionState; submission.admission(admissionState); renderConnection(); } }).catch(() => {});
 
-  window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
-  window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
-  window.tendril.transport.install(session);
+  installPageSession(session);
   telemetry = mountDevTelemetry({ session, runtime: window.tendril });
   unregisterFlush = registerLifecycleFlush(() => telemetry!.sendSnapshot());
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
@@ -674,8 +672,7 @@ try {
 }
 let shutDown = false;
 function shutdown(): void { if (shutDown) return; shutDown = true; stopOperationObservation(); telemetry?.close(); unregisterFlush?.(); live?.close(); stopAdmission?.(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
-window.addEventListener('pagehide', event => { stopOperationObservation(); if (event.persisted) void attachment?.suspend().catch(report); else shutdown(); });
+window.addEventListener('pagehide', event => { stopOperationObservation(); if (!event.persisted) shutdown(); });
 // A removal wipe (or "Sign out and remove") replaces this document: stop every view and listener first.
 window.tendril?.local?.onClose?.(shutdown);
-// Resume re-sends status and one change notice, so the live view re-derives by itself.
-window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().then(() => { observeSelectedOperation(); }).catch(report); });
+window.addEventListener('pageshow', event => { if (event.persisted) observeSelectedOperation(); });

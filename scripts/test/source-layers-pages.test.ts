@@ -43,7 +43,7 @@ test('a page that holds a copy of its template lists it with the first newer ver
   await mine.push({ 'tendril.json': manifest('mine', { ...fields, upstream: { url: app.address, name: 'starter' } }), 'page.mjs': 'ONE\ntwo\nthree\nfour\nfive\n', 'docs/a.md': null });
   const before = await listUpstreams(mine.repo, {}, net.context);
   assert.deepEqual(before.upstreams, []);
-  assert.match(before.template ?? '', /source upstreams <slug> update/u);
+  assert.match(before.template ?? '', /source upstream update <slug>/u);
   // Nothing newer: the page stays as it is
   assert.deepEqual((await updateUpstreams(mine.repo, {}, net.context)).upstreams.map(u => [u.status, u.previous]), [['current', base]]);
   assert.ok(!Array.isArray((await manifestOf(mine)).upstream));
@@ -90,6 +90,13 @@ test('a template: a conflict leaves the page as it was, a base must be known, a 
   await addUpstream(mine.repo, { from: kit.address, as: 'kit' }, net.context);
   assert.deepEqual((await listUpstreams(mine.repo)).upstreams.map(u => [u.name, u.kept]), [['base', true], ['kit', true]]);
   assert.equal((await manifestOf(mine)).upstream?.[0].pin, base);
+
+  // A wrong copy of a pin stops the build, and an update fetches the right one
+  const kitPin = (await kit.repo.getCommit())!.sha, wrong = (await mine.repo.getCommit())!.sha;
+  await mine.repo.importGit({ ref: `refs/notes/upstreams/${kitPin}`, newSha: wrong, force: true, operationId: 'wrong-copy' });
+  await assert.rejects(readBuildFiles(mine.repo), { code: 'upstream_copy_invalid' });
+  await updateUpstreams(mine.repo, { name: 'kit' }, net.context);
+  await readBuildFiles(mine.repo);
 
   // No commit in common: only what tendril.json records says what changed
   await assert.rejects(updateUpstreams(apart.repo, {}, net.context), { code: 'upstream_base_unknown' });

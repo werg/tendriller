@@ -8,7 +8,7 @@
 // is bound into its default domain, and every device folds it from that binding on.
 
 import type { PackedNode, PackedPackage as CanonicalPackedPackage, PageTopicBinding } from '../../../session/log-bindings.ts';
-import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
+import type { TypedPageExtensions } from '../../../session/page-extensions.ts';
 
 export type { PackedNode, PageTopicBinding };
 

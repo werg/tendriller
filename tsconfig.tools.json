@@ -4,7 +4,7 @@
 {
   "extends": "./docs/tutorial/tsconfig.check.json",
   "include": ["tools/**/*.ts", "plugin/**/*.ts", "scripts/**/*.ts", "session/**/*.ts", "contract/**/*.ts",
-    "collaboration/**/*.ts", "runtime/resources.ts", "server/*.ts", "verifier/**/*.ts", ".tendriller/**/*.ts", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
+    "collaboration/**/*.ts", "runtime/resources.ts", "server/*.ts", "verifier/**/*.ts", "extension/build.ts", ".tendriller/**/*.ts", "docs/tutorial/*.d.ts", "scripts/types/node.d.ts"],
   // tendriller-bootstrap.mjs is generated from scripts/bootstrap, which is checked.
   "exclude": ["**/node_modules", "**/dist", "**/test", "server/public", "scripts/tendriller-bootstrap.mjs",
     "scripts/bench", "scripts/review", "scripts/copy-editor-app", "scripts/harness",

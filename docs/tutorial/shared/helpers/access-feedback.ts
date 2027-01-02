@@ -1,5 +1,11 @@
 import type { AdmissionState } from '@tendriller/core/log-admission';
 
+/** The message of a thrown value, when it has one: an Error's, or one that crossed from the Worker as a plain object. */
+export function errorMessage(error: unknown): string | undefined {
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === 'string' ? message : undefined;
+}
+
 /**
  * Human-facing recovery instructions. Raw protocol errors belong in diagnostic details.
  * @param error An Error, a code or a message.

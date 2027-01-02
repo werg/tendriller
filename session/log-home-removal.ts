@@ -36,8 +36,7 @@ import { homeInboxId } from '../contract/keyring.ts';
 import { ownRecoveryCodes } from './log-approval.ts';
 import { removeDevice } from './log-removal.ts';
 import type { LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
-import type { HomePageRoutes, PageAccessSummary } from './log-home.ts';
-import type { ListedPage, OpenReason, RemovalPage, RemovalView, UnclearEntry } from './log-home-types.d.mts';
+import type { HomePageRoutes, ListedPage, OpenReason, PageAccessSummary, RemovalPage, RemovalView, UnclearEntry } from './log-home.ts';
 
 export type { OpenReason, UnclearEntry, RemovalPage, RemovalView, ListedPage };
 

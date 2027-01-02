@@ -13,7 +13,7 @@ import { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicat
 import { computeBlobDagHash, openContentList, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createOs, putWasiToolPackage } from '@chronolog/wasm-os';
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild } from '../../session/sandbox-build.ts';
-import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.ts';
+import { openPrivateRelease, readPrivateReleases } from '../../contract/private-publication.ts';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.ts';
 import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import type { SourceQueryAnswers } from '../../contract/source-types.d.mts';

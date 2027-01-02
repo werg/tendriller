@@ -10,7 +10,7 @@ import type { PageHostRequest, PublicationEntry, PublishedPageRelease, Publishin
 import { createBuildAttestation, defaultRuntimeImportmap, packageEncryptedSandboxBuild } from './sandbox-package.ts';
 import type { BuildAttestation, PackageSandboxBuildOptions } from './sandbox-package.ts';
 import type { SandboxBuildResult, SandboxSession } from './sandbox-tools-types.d.mts';
-import type { SourceQueryAnswers } from './source-types.d.mts';
+import type { SourceQueryAnswers, SourceSession } from './source-types.d.mts';
 import { allPublic } from './topic-readers.ts';
 
 const encoder = new TextEncoder();
@@ -98,31 +98,11 @@ export const querySource = async <K extends keyof SourceQueryAnswers>(
   input: { readonly kind: K; readonly [field: string]: unknown },
 ): Promise<SourceQueryAnswers[K] | null> => (await session.query('source', input)) as SourceQueryAnswers[K] | null;
 
-export async function resolveSourceCommitMeta(
-  session: Pick<SandboxSession, 'query'> | null | undefined,
-  ref: string | null = null,
-): Promise<{ sourceCommit: string | null; sourceTreeHash: string | null }> {
-  try {
-    if (!session) return { sourceCommit: null, sourceTreeHash: null };
-    const summary = await querySource(session, { kind: 'summary' });
-    if (!summary || typeof summary !== 'object') return { sourceCommit: null, sourceTreeHash: null };
-    let sha: string | null = null;
-    if (typeof ref === 'string' && ref.trim()) {
-      const resolved = await querySource(session, { kind: 'resolve', ref: ref.startsWith('refs/') ? ref : `refs/heads/${ref}`, peel: true });
-      sha = typeof resolved?.sha === 'string' ? resolved.sha : null;
-    } else if (typeof summary.head === 'string') {
-      sha = summary.head;
-    }
-    if (!sha) return { sourceCommit: null, sourceTreeHash: null };
-    const commits = await querySource(session, { kind: 'commits', shas: [sha] });
-    const head = commits?.commits?.[0] ?? null;
-    return {
-      sourceCommit: sha,
-      sourceTreeHash: typeof head?.treeHash === 'string' ? head.treeHash : null,
-    };
-  } catch {
-    return { sourceCommit: null, sourceTreeHash: null };
-  }
+/** The commit a branch of the page's source is at (by default HEAD), as a release names it; nulls where this session cannot tell. */
+async function sourceCommitMeta(session: PageBuildSession | null | undefined, branch: string | null): Promise<{ sourceCommit: string | null; sourceTreeHash: string | null }> {
+  const { createSourceRepo } = await import('./source.ts');
+  const commit = await (async () => createSourceRepo(session as unknown as SourceSession).getCommit(branch === null ? undefined : `refs/heads/${branch}`))().catch(() => null);
+  return { sourceCommit: commit?.sha ?? null, sourceTreeHash: commit?.treeHash ?? null };
 }
 
 /**
@@ -153,7 +133,7 @@ export async function publishSandboxBuild({
   if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
   }
-  const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await resolveSourceCommitMeta(session, branch === 'main' ? null : branch);
+  const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await sourceCommitMeta(session, branch === 'main' ? null : branch);
   const builderKeyHex = typeof session?.publicKeyHex === 'string'
     ? session.publicKeyHex
     : (typeof session?.identity?.publicKeyHex === 'string'

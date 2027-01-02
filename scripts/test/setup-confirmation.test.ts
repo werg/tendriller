@@ -230,7 +230,7 @@ async function connectArrivalModule() {
       setup(b) {
         b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.(?:mjs|ts)$)/ }, args => ({ path: args.path, namespace: 'stub' }));
         b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-          contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, waitingApprovalWords = () => ({}), accountGet = () => {}, openHome = () => {};',
+          contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, waitingApprovalWords = () => ({}), accountGet = () => {}, openHome = () => {}, errorMessage = error => error?.message;',
           loader: 'js',
         }));
       },

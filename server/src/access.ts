@@ -190,7 +190,7 @@ export function accountIsPageMember(t: Tendril, accountId: string | null | undef
   return typeof accountId === "string" && accountId.length > 0 && t.db.get<string[]>("member_account_ids", []).includes(accountId);
 }
 
-/** An administrator removed this account from the page (`removed_account_ids`: the log's `grp:removed`, kept with `member_account_ids`): nothing but an open page lets it in. */
+/** An administrator removed this account from the page (`removed_account_ids`: the accounts the log bans, kept with `member_account_ids`): nothing but an open page lets it in. */
 export function accountIsRemoved(t: Tendril, accountId: string): boolean {
   return t.db.get<string[]>("removed_account_ids", []).includes(accountId) && accountId !== t.db.get<string | null>("owner_account", null);
 }

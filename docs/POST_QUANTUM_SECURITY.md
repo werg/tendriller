@@ -70,11 +70,12 @@ labels and application/operation hashes keep their own smaller bounds.
 Project Hub runner IDs use the SHA-256 fingerprint of the complete public key,
 with the reducer checking that fingerprint against the authenticated author.
 
-Tunnel traffic always uses authenticated Chronolog signals. A 2048-byte payload
-chunk, complete ML-KEM-768 envelope, full public key and signature fit the existing
-16 KiB signal-frame limit. Recipients and endpoint keys use bound fingerprints
-inside the encrypted packet to avoid repeating full public keys. There is no
-raw application DataChannel payload bypass.
+Relayed tunnel traffic uses authenticated Chronolog signals. A first slice of up to 2048
+bytes, its complete ML-KEM-768 envelope, full public key and signature fit the existing
+16 KiB signal-frame limit, and brings the AES-256-GCM key of the slices after it. Recipients
+and endpoint keys use bound fingerprints inside the encrypted packet to avoid repeating full
+public keys. Two directly connected devices send the same slices over their authenticated
+WebRTC DataChannel instead.
 
 ## Operator key formats
 

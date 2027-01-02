@@ -7,8 +7,8 @@ interface Handlers {
   onmessage?: (event: { data: unknown }) => void;
 }
 
-const compiled = await build({ entryPoints: [new URL('../src/voice/local-wake.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Local', platform: 'browser', write: false });
-const tick = async (): Promise<void> => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const compiled = await build({ stdin: { contents: "export * from './local-wake.ts'; export { getSharedSpeechWorker } from './shared-worker.ts';", resolveDir: new URL('../src/voice', import.meta.url).pathname, loader: 'ts' }, bundle: true, format: 'iife', globalName: 'Local', platform: 'browser', write: false });
+const tick = async (): Promise<void> => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 
 interface FakeStream {
   getTracks(): Array<{ stop(): void; readyState: string; muted: boolean }>;
@@ -81,10 +81,10 @@ function environment({ microphone, resume, addModule }: EnvOptions = {}) {
   const context: Record<string, unknown> = {
     window: win, document: doc, AudioWorkletNode: FakeWorklet, Worker: FakeWorker, WebAssembly,
     navigator: { mediaDevices: { getUserMedia: () => { requests++; return microphone ? microphone(stream) : Promise.resolve(stream()); } } },
-    DOMException, Event, ArrayBuffer, Float32Array, Uint8Array, URL, Date, ...clock,
+    AbortController, location: { href: 'https://example.test/page/' }, DOMException, Event, ArrayBuffer, Float32Array, Uint8Array, URL, Date, ...clock,
   };
   runInNewContext(compiled.outputFiles[0].text, context);
-  const loaded = context as typeof context & { Local: typeof import('../src/voice/local-wake.ts') };
+  const loaded = context as typeof context & { Local: typeof import('../src/voice/local-wake.ts') & typeof import('../src/voice/shared-worker.ts') };
   const capture = new loaded.Local.LocalWakeCapture({
     onState: (state: string, detail?: string) => states.push({ state, detail }),
     onWake: () => wakes.push(true),
@@ -92,7 +92,7 @@ function environment({ microphone, resume, addModule }: EnvOptions = {}) {
     isOutputSpeaking: () => speaking,
   });
   const settings = {
-    phrase: 'Hey Tendril', lang: 'en-US', workerUrl: '/voice-worker.js', workletUrl: '/voice-pcm-worklet.js',
+    phrase: 'Hey Tendril', lang: 'en-US', sharedWorker: loaded.Local.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', 'a'.repeat(64)), workletUrl: '/voice-pcm-worklet.js',
     speech: {
       model: 'test-model', url: '/model', sha256: 'a'.repeat(64), size: 4,
       engine: { script: '/engine', script_sha256: 'b'.repeat(64), wasm: '/wasm', wasm_sha256: 'c'.repeat(64) },
@@ -115,7 +115,7 @@ test('construction is inert; download/preparation precedes one microphone and on
   env.workers[0].respond('init', { ready: true }); assert.equal(await starting, true);
   assert.equal(env.contexts.length, 1, 'gesture-unlocked context was retained'); assert.equal(env.requests, 1);
   assert.equal(env.capture.microphoneActive, true); assert.equal(env.states.at(-1)?.state, 'listening');
-  env.worklets[0].utterance(); env.worklets[0].utterance();
+  env.worklets[0].utterance(); env.worklets[0].utterance(); await tick(); // the shared worker's queue posts a moment later
   assert.equal(env.workers[0].messages.filter(message => message.action === 'detect').length, 1);
   env.workers[0].respond('detect', { matched: false, command: '' }); await tick();
   assert.deepEqual(env.commands, []); assert.equal(env.states.at(-1)?.state, 'listening');
@@ -124,24 +124,24 @@ test('construction is inert; download/preparation precedes one microphone and on
 
 test('phrase-only opens an eight-second command window; same-utterance commands and duplicate frames deliver once', async () => {
   const env = environment(); await env.start();
-  env.worklets[0].utterance(); env.workers[0].respond('detect', { matched: true, command: '' }); await tick();
+  env.worklets[0].utterance(); await tick(); env.workers[0].respond('detect', { matched: true, command: '' }); await tick();
   assert.equal(env.wakes.length, 1); assert.equal(env.states.at(-1)?.state, 'command');
   const sequence = env.worklets[0].port.messages.at(-1)?.sequence;
-  env.worklets[0].utterance(); env.workers[0].respond('transcribe', { text: 'turn on the lights' }); await tick();
+  env.worklets[0].utterance(); await tick(); env.workers[0].respond('transcribe', { text: 'turn on the lights' }); await tick();
   assert.deepEqual(env.commands, ['turn on the lights']);
-  env.worklets[0].utterance(sequence); assert.equal(env.workers[0].messages.filter(message => message.action === 'transcribe').length, 1);
-  env.expire(1000); env.worklets[0].utterance(); env.workers[0].respond('detect', { matched: true, command: 'close the window' }); await tick();
+  env.worklets[0].utterance(sequence); await tick(); assert.equal(env.workers[0].messages.filter(message => message.action === 'transcribe').length, 1);
+  env.expire(1000); env.worklets[0].utterance(); await tick(); env.workers[0].respond('detect', { matched: true, command: 'close the window' }); await tick();
   assert.deepEqual(env.commands, ['turn on the lights', 'close the window']);
   env.capture.stop(); await tick(); assert.equal(env.timers.size, 0);
 });
 
 test('expired command windows discard partial speech and late transcripts cannot survive stop', async () => {
   const env = environment(); await env.start();
-  env.worklets[0].utterance(); env.workers[0].respond('detect', { matched: true, command: '' }); await tick();
+  env.worklets[0].utterance(); await tick(); env.workers[0].respond('detect', { matched: true, command: '' }); await tick();
   const oldSequence = env.worklets[0].port.messages.at(-1)?.sequence;
-  env.expire(8000); env.worklets[0].utterance(oldSequence);
+  env.expire(8000); env.worklets[0].utterance(oldSequence); await tick();
   assert.equal(env.workers[0].messages.some(message => message.action === 'transcribe'), false);
-  env.worklets[0].utterance(); env.capture.stop(); env.workers[0].respond('detect', { matched: true, command: 'must not escape' }); await tick();
+  env.worklets[0].utterance(); await tick(); env.capture.stop(); env.workers[0].respond('detect', { matched: true, command: 'must not escape' }); await tick();
   assert.deepEqual(env.commands, []); assert.equal(env.timers.size, 0);
 });
 

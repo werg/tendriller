@@ -29,6 +29,7 @@ import { connectionEmail, connectionSelf, grantCheck, limitsOf, pageHost, requir
 import { connectionDevice, deleteCloudAgentDevice, HOSTED_EXHAUSTED_RETRY_MS, HOSTED_RUN_KEY, NO_LOG, readDevice, saveDevice, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
 import { allPublic } from '../../contract/topic-readers.ts';
 import { createSourceRepo } from '../../contract/source.ts';
+import { patchedFile, type PatchedFile } from '../../contract/source-tools.ts';
 import { isSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, string, type McpPrincipal } from './mcp-shared';
@@ -116,8 +117,11 @@ export const hostedPage = (t: Tendril, app: LogApplicationSession, self: PageHos
 
 /** The `tendril.json` of a commit's `patch`, if it has one that reads. */
 function committedManifest(patch: unknown): Record<string, unknown> | null {
-  const text = isPlainObject(patch) ? patch['tendril.json'] : null;
-  try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
+  try {
+    const file = isPlainObject(patch) ? patchedFile(patch['tendril.json'] as PatchedFile) : null;
+    const read: unknown = JSON.parse(file instanceof Uint8Array ? new TextDecoder().decode(file) : String(file));
+    return isPlainObject(read) ? read : null;
+  } catch { return null; }
 }
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {

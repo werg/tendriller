@@ -1,20 +1,11 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
+import { generateConnectionKey } from '@tendriller/core/connections';
 import pageConnectionsReducerSource from './programs/page-connections.reducer.source.ts';
 
-// Shared team (`custody: "page"`) Tier B connection wrap-key (`K_conn`) storage inside Chronolog.
-// Because every Chronolog event is encrypted under the page's epoch key, only admitted page members
-// can read `K_conn`; when a member is removed (or offboarded from an org) and the epoch key rotates,
-// call `rekeyPageConnections(...)` to rotate `K_conn` on the host and retain the new key in Chronolog.
-
-function randomConnectionKey(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] ?? 0);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
-}
-
-export const pageConnectionTopics = Object.freeze(['connections/page-key']);
+// Shared team (`custody: "page"`) Tier B connection wrap keys (`K_conn`), kept in the page's log. Every fact is
+// encrypted under the page's epoch key, so only admitted members can read them. Removing a member rotates the epoch
+// key and not these: call `rekeyAllPageConnections` (page) or `rekeyPageConnectionsForAgent` (agent) after it.
 
 const setPageConnectionKeyInput = {
   type: 'object',
@@ -41,11 +32,11 @@ export interface ConnectionView {
   query: (topic: string, request: { query: string; arguments: unknown }) => unknown;
 }
 
-/** A stored wrap key, as the reducer keeps it. */
+/** A stored wrap key, as the reducer keeps it: a cleared one is gone. */
 export interface PageConnectionKey {
   connectionId: string;
   provider: string;
-  connectionKey: string | null;
+  connectionKey: string;
   epoch: number;
   updatedBy?: string;
 }
@@ -88,58 +79,47 @@ export const pageConnectionQueries = Object.freeze({
   }),
 });
 
-/** Program bytes and bindings belong to the same module as the declarative interface. */
+/** The reducer and the binding of its topic: a page that takes the commands and queries takes these into its `imports` and `topics`. */
 export const PAGE_CONNECTION_REDUCER_SOURCE: string = pageConnectionsReducerSource;
 export const pageConnectionImports = Object.freeze({ 'tendriller/page-connections': PAGE_CONNECTION_REDUCER_SOURCE });
 export const pageConnectionBindings = Object.freeze({ 'connections/page-key': Object.freeze({ module: 'tendriller/page-connections' }) });
 
-/**
- * Rotate every `page`-custody Tier B `K_conn` key on the host and persist the fresh keys
- * in Chronolog under the new epoch (called automatically after device removal / org offboarding).
- * Returns the connections rotated.
- */
-export async function rekeyAllPageConnections({
+/** Give every stored connection a new key, on the host (`rekey`) and then in the log. Answers the connections rotated. */
+async function rotateKeys(
+  session: ConnectionSession,
+  epoch: number,
+  rekey: (connectionPath: string, body: string) => Promise<Response>,
+): Promise<string[]> {
+  const view = await session.readView();
+  let keys: PageConnectionKey[];
+  try { ({ keys } = await readPageConnectionKeys(view)); }
+  finally { await view.release(); }
+  const rotated: string[] = [];
+  for (const { connectionId, provider, connectionKey } of keys) {
+    const nextKey = generateConnectionKey();
+    const res = await rekey(`connections/${encodeURIComponent(connectionId)}/rekey`, JSON.stringify({ old_key: connectionKey, new_key: nextKey }));
+    if (!res.ok) throw new Error(`Connection rekey failed (${res.status})`);
+    const op = await session.command('setPageConnectionKey', { connectionId, provider, connectionKey: nextKey, epoch });
+    await op.materialized();
+    rotated.push(connectionId);
+  }
+  return rotated;
+}
+
+/** Rotate every `page`-custody Tier B `K_conn` from the page, as its signed-in owner. Answers the connections rotated. */
+export function rekeyAllPageConnections({
   session,
   runtime,
   epoch = 0,
   fetch: fetcher = globalThis.fetch,
 }: RekeyAllPageConnectionsOptions): Promise<string[]> {
-  const base = runtime.identity.base;
-  const view = await session.readView();
-  let keys: PageConnectionKey[];
-  try {
-    ({ keys } = await readPageConnectionKeys(view));
-  } finally {
-    await view.release();
-  }
-  const rotated: string[] = [];
-  for (const entry of keys) {
-    const nextKey = randomConnectionKey();
-    const res = await fetcher(`${base}_tendril/connections/${encodeURIComponent(entry.connectionId)}/rekey`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ old_key: entry.connectionKey, new_key: nextKey }),
-    });
-    if (!res.ok) throw new Error(`Connection rekey failed (${res.status})`);
-    const op = await session.command('setPageConnectionKey', {
-      connectionId: entry.connectionId,
-      provider: entry.provider,
-      connectionKey: nextKey,
-      epoch,
-    });
-    await op.materialized();
-    rotated.push(entry.connectionId);
-  }
-  return rotated;
+  return rotateKeys(session, epoch, (path, body) => fetcher(`${runtime.identity.base}_tendril/${path}`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body,
+  }));
 }
 
-/**
- * Agent-side equivalent of `rekeyAllPageConnections`: rotates every `page`-custody Tier B `K_conn`
- * via `/api/agent/connections/:id/rekey` and persists fresh keys in Chronolog under the new epoch.
- * Returns the connections rotated.
- */
-export async function rekeyPageConnectionsForAgent({
+/** The same with an agent's credential (`/api/agent/connections/:id/rekey`). */
+export function rekeyPageConnectionsForAgent({
   session,
   serviceOrigin,
   agentToken,
@@ -147,33 +127,7 @@ export async function rekeyPageConnectionsForAgent({
   fetch: fetcher = globalThis.fetch,
 }: RekeyPageConnectionsForAgentOptions): Promise<string[]> {
   const base = serviceOrigin.replace(/\/+$/u, '');
-  const view = await session.readView();
-  let keys: PageConnectionKey[];
-  try {
-    ({ keys } = await readPageConnectionKeys(view));
-  } finally {
-    await view.release();
-  }
-  const rotated: string[] = [];
-  for (const entry of keys) {
-    const nextKey = randomConnectionKey();
-    const res = await fetcher(`${base}/api/agent/connections/${encodeURIComponent(entry.connectionId)}/rekey`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${agentToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ old_key: entry.connectionKey, new_key: nextKey }),
-    });
-    if (!res.ok) throw new Error(`Agent connection rekey failed (${res.status})`);
-    const op = await session.command('setPageConnectionKey', {
-      connectionId: entry.connectionId,
-      provider: entry.provider,
-      connectionKey: nextKey,
-      epoch,
-    });
-    await op.materialized();
-    rotated.push(entry.connectionId);
-  }
-  return rotated;
+  return rotateKeys(session, epoch, (path, body) => fetcher(`${base}/api/agent/${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' }, body,
+  }));
 }

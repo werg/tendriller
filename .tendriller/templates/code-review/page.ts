@@ -330,7 +330,6 @@ function shutdown(): void {
   closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close();
   void attachment?.detach().catch(() => {});
 }
-window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
-window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
+window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
 window.tendril?.local?.onClose?.(shutdown);
 void connect();

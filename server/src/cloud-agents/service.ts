@@ -6,6 +6,7 @@
  * and page-scoped invocation (`_tendril/agents/cloud` & `:handle`).
  */
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { serverSentEventParser } from "../../../contract/codec.ts";
 import { accountIsPageMember, currentPrincipal, type PagePrincipal } from "../access";
 import {
   canConsumeCloudAgentTurn,
@@ -964,9 +965,7 @@ function proxyCloudAgentSse(
     hooks.onFinally();
     return upstream;
   }
-  const dec = new TextDecoder();
-  let buf = "";
-  let currentEvent = "message";
+  const parse = serverSentEventParser();
   let settled = false;
 
   const stream = new ReadableStream<Uint8Array>({
@@ -983,26 +982,16 @@ function proxyCloudAgentSse(
           return;
         }
         controller.enqueue(value);
-        buf += dec.decode(value, { stream: true });
-        let nl = buf.indexOf("\n");
-        while (nl >= 0) {
-          const line = buf.slice(0, nl).trimEnd();
-          buf = buf.slice(nl + 1);
-          nl = buf.indexOf("\n");
-          if (!line) { currentEvent = "message"; continue; }
-          if (line.startsWith("event:")) { currentEvent = line.slice(6).trim(); continue; }
-          if (!line.startsWith("data:")) continue;
-          const raw = line.slice(5).trim();
-          if (!raw) continue;
-          if (currentEvent === "done" && !settled) {
-            try {
-              const parsed = JSON.parse(raw) as CloudAgentInvokeResult;
-              settled = true;
-              await hooks.onDone(parsed).catch(() => {});
-            } catch { /* ignore malformed done */ }
-          } else if ((currentEvent === "error" || currentEvent === "interrupted") && !settled) {
+        for (const { event, data } of parse(value)) {
+          if (settled) break;
+          if (event === "done") {
+            let result: CloudAgentInvokeResult;
+            try { result = JSON.parse(data) as CloudAgentInvokeResult; } catch { continue; }
             settled = true;
-            await (currentEvent === "error" ? hooks.onFail() : hooks.onLeft()).catch(() => {});
+            await hooks.onDone(result).catch(() => {});
+          } else if (event === "error" || event === "interrupted") {
+            settled = true;
+            await (event === "error" ? hooks.onFail() : hooks.onLeft()).catch(() => {});
           }
         }
       } catch (err) {

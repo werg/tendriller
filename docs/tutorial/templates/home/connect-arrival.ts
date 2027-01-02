@@ -2,7 +2,8 @@ import { branded } from '@tendriller/kit/helpers/brand';
 import { answerHomeLink, type HomeLinkRequest } from '@tendriller/core/home-link';
 import { adoptDesign, el } from '@tendriller/kit/ui/design';
 import { accountGet } from './account-api.ts';
-import { errorMessageOf, holdHome } from './hold-home.ts';
+import { errorMessage } from '@tendriller/kit/helpers/access-feedback';
+import { holdHome } from './hold-home.ts';
 import { openHome, type HomeSession } from './home-session.ts';
 
 interface AccessTargetItem {
@@ -107,6 +108,6 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
     }
     window.opener?.focus?.();
   } catch (error) {
-    status.textContent = errorMessageOf(error) || branded('This Tendril could not be connected.');
+    status.textContent = errorMessage(error) || branded('This Tendril could not be connected.');
   }
 }

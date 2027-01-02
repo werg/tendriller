@@ -3,7 +3,7 @@
 export const KIT_FILES = Object.freeze({
   '@tendriller/kit/connect-view': 'mountConnectionView',
   '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission visitsPage waitingApprovalWords',
-  '@tendriller/kit/helpers/access-feedback': 'accessFeedback inviteLinkHint onlyWayIn rejectionFeedback',
+  '@tendriller/kit/helpers/access-feedback': 'accessFeedback errorMessage inviteLinkHint onlyWayIn rejectionFeedback',
   '@tendriller/kit/helpers/activity-progress': 'createActivityTracker formatActivityBytes mountActivityHud',
   '@tendriller/kit/helpers/agent-connect': 'createAgentConnectGuide directAgentPrompt',
   '@tendriller/kit/helpers/agent-pipe': 'agentPipe',
@@ -56,7 +56,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/page-api': 'pageApiBase',
   '@tendriller/kit/helpers/page-element': 'pageElement untilLocalOpen',
   '@tendriller/kit/helpers/page-storage': 'guardStorage localDataClosed openPageStorage',
-  '@tendriller/kit/helpers/page-view': 'createPageView',
+  '@tendriller/kit/helpers/page-view': 'createPageView installPageSession',
   '@tendriller/kit/helpers/page-worker': 'servePageWorker',
   '@tendriller/kit/helpers/passkey': 'passkeyButton passkeyScope passkeySupported',
   '@tendriller/kit/helpers/persisted-view': 'currentSnapshotReads syncState zeroRecordState',

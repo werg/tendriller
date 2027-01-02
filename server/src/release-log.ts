@@ -1,5 +1,11 @@
 // Each team has one isolated Durable Object. Its three logs have independent
 // creator and signing identities. The public RPC surface is read-only.
+//
+// The host makes the logs final: each genesis names the host's key as its only voter, and the host
+// votes right after each write (`settle`). Its journal of votes lies in this object's storage beside
+// the logs, and only calls that the object runs alone (`blockConcurrencyWhile`) vote: two open
+// services over one journal would shut each other out. A log made before that names its creator's
+// key, whose journal is gone, so nothing in it is ever final; `rotate` puts a new log in its place.
 import {
   createLog,
   createSqlLogStorage,
@@ -14,11 +20,12 @@ import {
   type LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
 import { publicNames } from './log-authority';
+import { hostAnchorsLog } from './log-anchors';
 import './quickjs';
 import { products, initial, type State, type Candidate } from '../../contract/release-plan.ts';
 import type { Tendril } from './tendril';
 
-const TEAM_RELEASE_REDUCER = `export default {
+export const TEAM_RELEASE_REDUCER = `export default {
   reduce(state, tx, ctx) {
     if (!ctx.can('administrator', tx.author)) return { ok: false, code: 'release:admin_required' };
     const s = state && typeof state === 'object' ? state : { streams: {} };
@@ -58,6 +65,11 @@ export const readMethods: readonly LogServiceMethod[] = [
 import { logServiceOriginRule } from './urls';
 const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const key = (n: string) => 'releases:' + n;
+/** Votes owed within this are waited for; later ones are left to the object's alarm. */
+const SETTLE_WAIT_MS = 1_000;
+const SETTLE_TRIES = 20;
+const treeRootsOf = (rows: readonly Row[]) =>
+  rows.flatMap(({ treeRoot }) => (typeof treeRoot === 'string' && /^cas:sha256-([0-9a-f]{64})$/u.exec(treeRoot)?.[1]) || []);
 const bodyView = (value: Uint8Array) => Uint8Array.from(value).buffer;
 type Pins = Record<string, string>;
 type Row = { key: string; [key: string]: unknown };
@@ -76,10 +88,12 @@ export class TeamLogs {
       },
       transaction: (fn) => t.transaction(fn),
     });
-    this.host = openLogServiceHost({ identity: this.identity('host'), origins: logServiceOriginRule(t.env), store, now: () => t.now() });
+    this.host = openLogServiceHost({ identity: this.identity('host'), origins: logServiceOriginRule(t.env), store, now: () => t.now(), autoVote: false });
   }
-  identity(label: string): LogPrincipalIdentity {
-    const n = this.t.db.get<number>(key('epoch/' + label), 0);
+  epoch(label: string): number {
+    return this.t.db.get<number>(key('epoch/' + label), 0);
+  }
+  identity(label: string, n = this.epoch(label)): LogPrincipalIdentity {
     return deriveLogPrincipal(this.root, 'team-release/v1/' + label + (n ? '/' + n : ''));
   }
   get pins() {
@@ -94,44 +108,116 @@ export class TeamLogs {
   async provision() {
     for (const product of products) {
       if (this.pins[product]) continue;
-      const creator = this.identity(product);
-      const genesis = await createLog(this.host, {
-        creator,
-        finality: {
-          signers: { keys: [creator.id] },
-          quorum: 1,
-          intervalMs: 0,
-          quietMs: 5000,
-        },
-        grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
-      });
-      const app = await LogApplicationSession.open({
-        genesis,
-        identity: creator,
-        host: this.host,
-        store: new MemoryBytesStore(),
-        syncIntervalMs: 0,
-        now: () => this.t.now(),
-      });
-      try {
-        const modHash = await app.cas.put(new TextEncoder().encode(TEAM_RELEASE_REDUCER), [], 'public');
-        const bound = await app.session.bindTopic({
-          topic: 'releases',
-          module: `cas:sha256-${modHash}`,
-        });
-        if (bound.ok === false) throw Error(`RELEASE_BIND_FAILED:${bound.code}`);
-        await app.sync();
-      } finally {
-        await app.close();
-      }
-      this.t.db.set(key('pins'), { ...this.pins, [product]: genesis.logId });
+      const logId = await this.create(this.identity(product));
+      this.t.db.set(key('pins'), { ...this.pins, [product]: logId });
     }
+  }
+  /** A new log whose only voter is this host. Nobody else writes, so a vote has nothing to wait for (`quietMs`). */
+  private async create(creator: LogPrincipalIdentity): Promise<string> {
+    const genesis = await createLog(this.host, {
+      creator,
+      finality: {
+        signers: { keys: [this.host.service.identity.id] },
+        quorum: 1,
+        intervalMs: 0,
+        quietMs: 0,
+      },
+      grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
+    });
+    const app = await LogApplicationSession.open({
+      genesis,
+      identity: creator,
+      host: this.host,
+      store: new MemoryBytesStore(),
+      syncIntervalMs: 0,
+      now: () => this.t.now(),
+    });
+    try {
+      const modHash = await app.cas.put(new TextEncoder().encode(TEAM_RELEASE_REDUCER), [], 'public');
+      const bound = await app.session.bindTopic({
+        topic: 'releases',
+        module: `cas:sha256-${modHash}`,
+      });
+      if (bound.ok === false) throw Error(`RELEASE_BIND_FAILED:${bound.code}`);
+      await app.sync();
+    } finally {
+      await app.close();
+    }
+    await this.settle(genesis.logId);
+    return genesis.logId;
+  }
+  /**
+   * Vote until nothing is owed: what was written is final then. What is due later is left to the
+   * object's alarm. A log that this host doesn't vote in owes nothing. Only inside `blockConcurrencyWhile`.
+   */
+  async settle(logId: string): Promise<void> {
+    for (let tries = 0; ; tries++) {
+      const votes = await this.host.service.vote(logId);
+      // A backup without the last votes would cost the restored host its voice
+      if (votes.length > 0) this.t.db.set('backup-needed', true);
+      const next = await this.host.service.nextVoteAt(logId);
+      if (next === null) return;
+      const wait = next - this.t.now();
+      if (wait > SETTLE_WAIT_MS || tries >= SETTLE_TRIES) {
+        const at = Math.max(next - this.t.skew, Date.now() + SETTLE_WAIT_MS);
+        const held = await this.t.ctx.storage.getAlarm();
+        if (held === null || held > at) await this.t.ctx.storage.setAlarm(at);
+        return;
+      }
+      await new Promise((done) => setTimeout(done, Math.max(1, wait)));
+    }
+  }
+  /** Give what an interrupted write still owes. */
+  async settleAll(): Promise<void> {
+    for (const product of products) {
+      const logId = this.pins[product];
+      if (logId) await this.settle(logId);
+    }
+  }
+  /**
+   * Another log in place of one that this host can't make final, under the next key. `refresh(true)`
+   * signs the held views in it. The earlier log stays readable under its own ID and gets nothing new.
+   */
+  private async replace(product: string, from: string): Promise<void> {
+    const epoch = this.epoch(product) + 1;
+    const creator = this.identity(product, epoch);
+    const logId = await this.create(creator);
+    const rows = ['staging', 'production'].flatMap(
+      (stream) => this.t.db.get<View | null>(key(product + '/' + stream), null)?.entries ?? []
+    );
+    const roots = [...new Set(treeRootsOf(rows))];
+    if (roots.length) await this.store(logId, creator, await this.nodesOf(from, roots), roots);
+    this.t.transaction(() => {
+      this.t.db.set(key('epoch/' + product), epoch);
+      this.t.db.set(key('pins'), { ...this.pins, [product]: logId });
+    });
+  }
+  /** Every node of these trees, from a log that has them. */
+  private async nodesOf(logId: string, roots: readonly string[]): Promise<TransferredCasNode[]> {
+    const nodes: TransferredCasNode[] = [];
+    const known = new Set(roots);
+    const queue = [...known];
+    while (queue.length) {
+      // An answer may stop at its size: what it left out without calling it absent is asked for again
+      const asked = queue.splice(0, 64);
+      const got = await this.host.service.getContent(logId, publicNames(asked), { links: true });
+      const came = new Set(got.nodes.map((node) => node.hash));
+      if (!came.size || got.absent.length) throw Error('Incomplete release content tree');
+      queue.push(...asked.filter((hash) => !came.has(hash)));
+      for (const { links = [], ...node } of got.nodes) {
+        nodes.push(node);
+        for (const link of links) if (!known.has(link)) { known.add(link); queue.push(link); }
+      }
+    }
+    return nodes;
   }
   async rotate() {
     for (const product of products) {
       const logId = this.pins[product];
-      const n = this.t.db.get<number>(key('epoch/' + product), 0);
-      if (logId) {
+      const n = this.epoch(product);
+      if (logId && !hostAnchorsLog(await this.host.genesisOf(logId), this.host.service.identity.id)) {
+        await this.replace(product, logId);
+      } else if (logId) {
         const oldSigner = this.identity(product);
         this.t.db.set(key('epoch/' + product), n + 1);
         const newSigner = this.identity(product);
@@ -148,20 +234,25 @@ export class TeamLogs {
           await app.sync();
           await app.admitMember({ principalHex: newSigner.publicKeyHex, role: 'owner' });
           await app.sync();
-          await this.host.service.vote(logId);
         } finally {
           await app.close();
         }
+        await this.settle(logId);
       } else {
         this.t.db.set(key('epoch/' + product), n + 1);
       }
     }
   }
   async content(nodes: [string, string][], roots: string[]) {
-    const logId = this.pins.tendriller!;
-    const signer = this.identity('tendriller');
+    await this.store(
+      this.pins.tendriller!,
+      this.identity('tendriller'),
+      [...new Map(nodes)].map(([hash, wire]) => ({ hash, encoded: bytes(wire), partition: 'public' })),
+      roots
+    );
+  }
+  private async store(logId: string, signer: LogPrincipalIdentity, nodes: readonly TransferredCasNode[], roots: string[]) {
     const uniqueRoots = [...new Set(roots)];
-    const uniqueNodes = [...new Map(nodes).entries()];
     let batch: TransferredCasNode[] = [],
       count = 0;
     const flush = async (last: boolean) => {
@@ -179,11 +270,10 @@ export class TeamLogs {
       count = 0;
     };
     try {
-      for (const [hash, wire] of uniqueNodes) {
-        const encoded = bytes(wire);
-        if (batch.length && (count + encoded.length > 1024 * 1024 || batch.length >= 128)) await flush(false);
-        batch.push({ hash, encoded, partition: 'public' });
-        count += encoded.length;
+      for (const node of nodes) {
+        if (batch.length && (count + node.encoded.length > 1024 * 1024 || batch.length >= 128)) await flush(false);
+        batch.push(node);
+        count += node.encoded.length;
       }
       await flush(true);
     } catch (error) {
@@ -227,10 +317,10 @@ export class TeamLogs {
       const mat = await op.materialized();
       if (mat.outcome !== 'accepted') throw Error(`RELEASE_STAGE_REFUSED:${mat.rejectionCode ?? mat.outcome}`);
       await app.sync();
-      await this.host.service.vote(logId);
     } finally {
       await app.close();
     }
+    await this.settle(logId);
     this.t.db.set(path, { entries, time: cutTimeMs });
   }
   async publish(product: string, stream: string, value: Candidate, at: number, seq: number) {

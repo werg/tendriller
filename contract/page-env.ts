@@ -4,6 +4,7 @@
 //
 // A change is one fact (`applyEnv`, checked against the revision it was planned on), which only an
 // administrator may write. Any member adds packages of the catalogue with `pkg add` in the terminal.
+import { sha256Hex } from './codec.ts';
 import { findOsTopic, readVfsBinary } from './sandbox-tools.ts';
 import type {
   EnvLock,
@@ -157,8 +158,7 @@ async function ownProgram(
   if (!NAME.test(own.name)) throw nameless();
   const program = await wasiProgram(own.bytes, spec);
   if (!preview) return [own.name, { ref: await putProgram(session, program, topic), source: spec }];
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(program)));
-  return [own.name, { ref: `cas:sha256-${Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')}`, source: spec }];
+  return [own.name, { ref: `cas:sha256-${await sha256Hex(new Uint8Array(program))}`, source: spec }];
 }
 
 /** Store a program with the page. */

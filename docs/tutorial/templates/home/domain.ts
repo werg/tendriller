@@ -310,7 +310,9 @@ const applicationProgram = {
     const seat = input.seat;
     const rotatedAtMs = typeof input.rotatedAtMs === 'number' && Number.isFinite(input.rotatedAtMs) && input.rotatedAtMs >= 0 ? input.rotatedAtMs : now;
     const lastingGeneration = input.lastingGeneration === undefined ? (state?.lastingGeneration ?? 1) : input.lastingGeneration;
-    if (!rollLogId || rollLogId.length > 128 || !accountId || accountId.length > 128) {
+    const rollSignerPublicKeyHex = input.rollSignerPublicKeyHex;
+    if (!rollLogId || rollLogId.length > 128 || !accountId || accountId.length > 128
+      || typeof rollSignerPublicKeyHex !== 'string' || !hexPub.test(rollSignerPublicKeyHex)) {
       return { ok: false, code: 'invalid_vault_identity' };
     }
     if (!Number.isSafeInteger(seat) || seat < 0) return { ok: false, code: 'invalid_vault_seat' };
@@ -343,6 +345,7 @@ const applicationProgram = {
       state: {
         version: 1,
         rollLogId,
+        rollSignerPublicKeyHex,
         seat,
         accountId,
         handle,
@@ -359,6 +362,7 @@ const applicationProgram = {
     return {
       version: state.version,
       rollLogId: state.rollLogId,
+      rollSignerPublicKeyHex: state.rollSignerPublicKeyHex,
       seat: state.seat,
       accountId: state.accountId,
       handle: state.handle ?? null,
@@ -720,6 +724,7 @@ export interface HomeAccessEntry {
 export interface HomeVaultSummary {
   version: number;
   rollLogId: string;
+  rollSignerPublicKeyHex: string;
   seat: number;
   accountId: string;
   handle: string | null;
@@ -855,6 +860,7 @@ export const definition = defineApplication({
         properties: {
           version: { type: 'integer' },
           rollLogId: { type: 'string', maxLength: 128 },
+          rollSignerPublicKeyHex: { type: 'string', maxLength: 3904 },
           seat: { type: 'integer', minimum: 0 },
           accountId: { type: 'string', maxLength: 128 },
           handle: { anyOf: [{ type: 'null' }, { type: 'string', maxLength: 128 }] },
@@ -882,7 +888,7 @@ export const definition = defineApplication({
             },
           },
         },
-        required: ['rollLogId', 'seat', 'accountId', 'holders', 'boxes'],
+        required: ['rollLogId', 'rollSignerPublicKeyHex', 'seat', 'accountId', 'holders', 'boxes'],
       },
     }),
     clearHomeVault: defineCommand({

@@ -5,10 +5,16 @@ import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { mediaRequestSettled } from "../sensors";
 import { SPEECH_LANGUAGES, type ResolvedTinyAsrResources } from "./resources";
 import { decodeAudioToPcm16k, type SharedSpeechWorker, type SpeechStreamHandle, type SpeechStreamPartial } from "./shared-worker";
-import type { SpeechReply } from "./resources";
 import type { SpeechContextBias } from "./types";
 
-export interface SpeechCaptureExtraOptions {
+export interface SpeechCaptureOptions {
+  /** The language to transcribe, asked at each use. */
+  language: () => string;
+  worker: SharedSpeechWorker;
+  /** Direct PCM capture. Absent: MediaRecorder only. */
+  workletUrl?: string;
+  /** The Whistle model, unless `loadTinyAsr` is given. */
+  speech?: RuntimeArtifactFeatures["speech"];
   /** When provided, initializes TinyASR (and loads the active language's pack) instead of Whistle. */
   loadTinyAsr?: (languageTag: string, signal?: AbortSignal) => Promise<ResolvedTinyAsrResources>;
   /** Optional TinyASR context biasing (page title, agent handles, domain terms). */
@@ -91,12 +97,9 @@ export class SpeechCapture {
   microphoneSettled: Promise<void> = Promise.resolve();
   private recorder: MediaRecorder | null = null;
   private stream: MediaStream | null = null;
-  private worker: Worker | null = null;
   private ready: Promise<void> | null = null;
   private prepared = false;
   private loadingGeneration = 0;
-  private nextId = 0;
-  private pending = new Map<number, { resolve: (value: SpeechReply) => void; reject: (error: Error) => void }>();
   private cancelled = false;
   private starting = false;
   private requesting = false;
@@ -131,29 +134,17 @@ export class SpeechCapture {
   private transcribeAbort: AbortController | null = null;
 
   private h: CaptureHandlers;
-  private lang: () => string;
-  private base: string;
-  private speech: RuntimeArtifactFeatures["speech"];
-  private workletUrl?: string;
-  private sharedWorker?: SharedSpeechWorker;
-  private extra?: SpeechCaptureExtraOptions;
+  private readonly options: SpeechCaptureOptions;
   private resolvedTinyLang: string | null = null;
   private loadedTinyLangTag: string | null = null;
 
-  constructor(h: CaptureHandlers, lang: () => string,
-    base: string, speech: RuntimeArtifactFeatures["speech"],
-    workletUrl?: string, sharedWorker?: SharedSpeechWorker,
-    extra?: SpeechCaptureExtraOptions) {
+  constructor(h: CaptureHandlers, options: SpeechCaptureOptions) {
     this.h = h;
-    this.lang = lang;
-    this.base = base;
-    this.speech = speech;
-    this.workletUrl = workletUrl;
-    this.sharedWorker = sharedWorker;
-    this.extra = extra;
+    this.options = options;
+    const { workletUrl, speech, loadTinyAsr } = options;
     const hasAudioWorklet = !!workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
     const hasMediaRecorder = typeof MediaRecorder !== "undefined" && !!window.OfflineAudioContext;
-    const hasModel = !!speech || !!extra?.loadTinyAsr;
+    const hasModel = !!speech || !!loadTinyAsr;
     this.mode = hasModel && !!navigator.mediaDevices?.getUserMedia && (hasAudioWorklet || hasMediaRecorder) && !!window.Worker ? "local" : null;
   }
 
@@ -162,9 +153,9 @@ export class SpeechCapture {
 
   private missingCapabilities(): string[] {
     const missing: string[] = [];
-    if (!this.speech && !this.extra?.loadTinyAsr) missing.push("on-device speech model");
+    if (!this.options.speech && !this.options.loadTinyAsr) missing.push("on-device speech model");
     if (!navigator.mediaDevices?.getUserMedia) missing.push("microphone capture");
-    const hasWorklet = !!this.workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
+    const hasWorklet = !!this.options.workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
     if (!hasWorklet) {
       if (typeof AudioWorkletNode === "undefined") missing.push("AudioWorklet");
       if (typeof MediaRecorder === "undefined") missing.push("MediaRecorder");
@@ -174,94 +165,44 @@ export class SpeechCapture {
     return missing;
   }
 
-  private call(action: string, payload: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<SpeechReply> {
-    if (!this.worker) return Promise.reject(new Error("Speech worker unavailable"));
-    const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.failWorker(new Error("Speech worker timed out")), action === "init" ? 120000 : 30000);
-      this.pending.set(id, {
-        resolve: value => { clearTimeout(timer); resolve(value); },
-        reject: error => { clearTimeout(timer); reject(error); },
-      });
-      try { this.worker!.postMessage({ id, action, ...payload }, transfer); }
-      catch (error) { this.pending.get(id)?.reject(error instanceof Error ? error : new Error(String(error))); this.pending.delete(id); }
-    });
-  }
-
-  private failWorker(error: Error): void {
-    ++this.loadingGeneration;
-    this.worker?.terminate(); this.worker = null; this.ready = null; this.prepared = false;
-    for (const pending of this.pending.values()) pending.reject(error);
-    this.pending.clear();
-  }
-
   private load(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("Speech capture is disposed"));
-    if (this.ready) return this.ready;
+    if (this.ready && (!this.prepared || this.options.worker.loaded)) return this.ready;
+    this.prepared = false;
     const generation = ++this.loadingGeneration;
     const current = () => !this.disposed && generation === this.loadingGeneration;
     const task = (async () => {
-      if (!this.speech && !this.extra?.loadTinyAsr) throw new Error("Speech transcription is unavailable in this environment.");
+      if (!this.options.speech && !this.options.loadTinyAsr) throw new Error("Speech transcription is unavailable in this environment.");
       if (!this.consented) {
         if (!await this.h.onConsent()) throw new Error("Speech setup cancelled. You can type instead.");
         if (!current()) throw new Error(this.disposed ? "Speech capture is disposed" : "Speech setup cancelled");
         this.consented = true;
       }
       if (!current()) throw new Error(this.disposed ? "Speech capture is disposed" : "Speech setup cancelled");
-      if (this.sharedWorker) {
-        if (!this.sharedRelease) this.sharedRelease = this.sharedWorker.retain();
-        const ac = new AbortController();
-        this.initAbort = ac;
-        try {
-          if (this.extra?.loadTinyAsr) {
-            const langTag = this.lang();
-            const tiny = await this.extra.loadTinyAsr(langTag, ac.signal);
-            if (!current()) throw new Error("Speech setup cancelled");
-            this.resolvedTinyLang = tiny.pack.language;
-            await this.sharedWorker.ensureInitTinyAsr(tiny, {
-              onProgress: text => { if (current()) this.h.onInterim(text); },
-              signal: ac.signal,
-            });
-            this.loadedTinyLangTag = langTag;
-          } else {
-            await this.sharedWorker.ensureInit(this.speech!, {
-              onProgress: text => { if (current()) this.h.onInterim(text); },
-              signal: ac.signal,
-            });
-          }
-        } finally {
-          if (this.initAbort === ac) this.initAbort = null;
+      const { worker, speech, loadTinyAsr } = this.options;
+      if (!this.sharedRelease) this.sharedRelease = worker.retain();
+      const ac = new AbortController();
+      this.initAbort = ac;
+      const options = { onProgress: (text: string) => { if (current()) this.h.onInterim(text); }, signal: ac.signal };
+      try {
+        if (loadTinyAsr) {
+          const langTag = this.options.language();
+          const tiny = await loadTinyAsr(langTag, ac.signal);
+          if (!current()) throw new Error("Speech setup cancelled");
+          this.resolvedTinyLang = tiny.pack.language;
+          await worker.ensureInitTinyAsr(tiny, options);
+          this.loadedTinyLangTag = langTag;
+        } else {
+          await worker.ensureInit(speech!, options);
         }
-        if (!current()) throw new Error("Speech setup cancelled");
-        this.prepared = true;
-        return;
+      } finally {
+        if (this.initAbort === ac) this.initAbort = null;
       }
-      const worker = this.worker = new Worker(new URL("voice-worker.js", new URL(this.base, location.href)).href);
-      worker.onmessage = (event: MessageEvent) => {
-        if (this.worker !== worker || !current()) return;
-        const { id, error, progress, ...result } = event.data ?? {};
-        if (progress) { this.h.onInterim(progress); return; }
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        this.pending.delete(id);
-        if (error) pending.reject(new Error(error));
-        else pending.resolve(result);
-      };
-      worker.onerror = (event: ErrorEvent) => {
-        if (this.worker !== worker) return;
-        const detail = event?.message ? ` (${event.message})` : "";
-        this.failWorker(new Error(`Speech worker failed${detail}`));
-        if (this.listening) { this.cancel(); this.h.onError(`Speech worker failed${detail}. The microphone is stopped; try again or type instead.`); }
-      };
-      if (!this.speech) throw new Error("Speech transcription is unavailable in this environment.");
-      this.h.onInterim("Downloading private speech model…");
-      await this.call("init", { engine: this.speech.engine, modelUrl: new URL(this.speech.url, new URL(this.base, location.href)).href,
-        modelSha256: this.speech.sha256, modelSize: this.speech.size });
       if (!current()) throw new Error("Speech setup cancelled");
       this.prepared = true;
     })();
     const pending = task.catch(error => {
-      if (this.ready === pending) { this.worker?.terminate(); this.worker = null; this.ready = null; this.prepared = false; }
+      if (this.ready === pending) { this.ready = null; this.prepared = false; }
       throw error;
     });
     this.ready = pending;
@@ -313,20 +254,20 @@ export class SpeechCapture {
     let permissionTimer: ReturnType<typeof setTimeout> | null = null;
     let stage: CaptureStage = "model";
     try {
-      let language = this.lang().split("-")[0]!.toLowerCase();
-      if (!this.extra?.loadTinyAsr) {
+      let language = this.options.language().split("-")[0]!.toLowerCase();
+      if (!this.options.loadTinyAsr) {
         if (!SPEECH_LANGUAGES.includes(language)) throw new Error("Speech currently supports English, German, French, Spanish, Italian, Dutch and Polish. Choose one in page settings or type instead.");
       }
       await Promise.race([this.load(), cancelled]);
       if (this.cancelled || session !== this.session) return;
-      if (this.extra?.loadTinyAsr && this.sharedWorker) {
-        const currentTag = this.lang();
+      if (this.options.loadTinyAsr) {
+        const currentTag = this.options.language();
         if (this.loadedTinyLangTag !== currentTag) {
           // Ensure the newly selected language's TinyASR pack is loaded (supports runtime language switching).
-          const tiny = await this.extra.loadTinyAsr(currentTag);
+          const tiny = await this.options.loadTinyAsr(currentTag);
           if (this.cancelled || session !== this.session) return;
           this.resolvedTinyLang = tiny.pack.language;
-          await this.sharedWorker.ensureInitTinyAsr(tiny, {
+          await this.options.worker.ensureInitTinyAsr(tiny, {
             onProgress: text => { if (!this.cancelled && session === this.session) this.h.onInterim(text); },
           });
           this.loadedTinyLangTag = currentTag;
@@ -506,12 +447,12 @@ export class SpeechCapture {
   }
 
   private async tryStartPcmCapture(stream: MediaStream, session: number, language: string, seedPcm: Float32Array | null = null): Promise<boolean> {
-    if (!this.workletUrl || typeof AudioContext === "undefined" || typeof AudioWorkletNode === "undefined") return false;
+    if (!this.options.workletUrl || typeof AudioContext === "undefined" || typeof AudioWorkletNode === "undefined") return false;
     let ctx: AudioContext | null = null;
     try {
       ctx = new AudioContext();
       if (!ctx.audioWorklet) { void ctx.close().catch(() => {}); return false; }
-      await ctx.audioWorklet.addModule(this.workletUrl);
+      await ctx.audioWorklet.addModule(this.options.workletUrl);
       if (this.cancelled || session !== this.session || this.disposed) {
         void ctx.close().catch(() => {});
         return true;
@@ -528,9 +469,9 @@ export class SpeechCapture {
       this.streamPushTail = Promise.resolve();
       this.streamHandle = null;
 
-      if (this.sharedWorker?.supportsStreaming) {
+      if (this.options.worker.supportsStreaming) {
         try {
-          const handle = await this.sharedWorker.startStream(language, { context: this.extra?.getContext?.() });
+          const handle = await this.options.worker.startStream(language, { context: this.options.getContext?.() });
           if (!this.cancelled && session === this.session && !this.disposed) {
             this.streamHandle = handle;
           } else {
@@ -730,19 +671,15 @@ export class SpeechCapture {
     const recorder = this.recorder; this.recorder = null;
     try { if (recorder && recorder.state !== "inactive") recorder.stop(); } catch { /* All tracks are stopped below. */ }
     this.releaseStream();
-    if (this.sharedWorker) {
-      if (!this.prepared) {
-        ++this.loadingGeneration;
-        this.ready = null;
-        this.initAbort?.abort();
-        this.initAbort = null;
-      }
-      if (this.processing) {
-        this.transcribeAbort?.abort();
-        this.transcribeAbort = null;
-      }
-    } else if (!this.prepared || this.processing) {
-      this.failWorker(new Error("Speech capture cancelled"));
+    if (!this.prepared) {
+      ++this.loadingGeneration;
+      this.ready = null;
+      this.initAbort?.abort();
+      this.initAbort = null;
+    }
+    if (this.processing) {
+      this.transcribeAbort?.abort();
+      this.transcribeAbort = null;
     }
     this.processing = false;
     this.h.onInterim("");
@@ -752,18 +689,12 @@ export class SpeechCapture {
     if (this.disposed) return;
     this.disposed = true;
     this.cancel();
-    if (this.sharedWorker) {
-      this.initAbort?.abort();
-      this.initAbort = null;
-      this.transcribeAbort?.abort();
-      this.transcribeAbort = null;
-      this.ready = null;
-      this.prepared = false;
-      this.sharedRelease?.();
-      this.sharedRelease = null;
-    } else {
-      this.failWorker(new Error("Speech capture disposed"));
-    }
+    this.initAbort?.abort();
+    this.initAbort = null;
+    this.ready = null;
+    this.prepared = false;
+    this.sharedRelease?.();
+    this.sharedRelease = null;
   }
 
   private async transcribePcm(samples: Float32Array, session: number): Promise<void> {
@@ -776,20 +707,14 @@ export class SpeechCapture {
     this.processing = true; this.processingSession = session;
     this.h.onInterim("Transcribing on this device…");
     try {
-      const language = this.resolvedTinyLang ?? this.lang().split("-")[0]!.toLowerCase();
+      const language = this.resolvedTinyLang ?? this.options.language().split("-")[0]!.toLowerCase();
       let text = "";
-      if (this.sharedWorker) {
-        const ac = new AbortController();
-        this.transcribeAbort = ac;
-        try {
-          text = await this.sharedWorker.transcribe(samples, language, { signal: ac.signal, context: this.extra?.getContext?.() });
-        } finally {
-          if (this.transcribeAbort === ac) this.transcribeAbort = null;
-        }
-      } else {
-        const copy = new Float32Array(samples);
-        const result = await this.call("transcribe", { samples: copy.buffer, language }, [copy.buffer]);
-        text = String(result?.text ?? "").trim();
+      const ac = new AbortController();
+      this.transcribeAbort = ac;
+      try {
+        text = await this.options.worker.transcribe(samples, language, { signal: ac.signal, context: this.options.getContext?.() });
+      } finally {
+        if (this.transcribeAbort === ac) this.transcribeAbort = null;
       }
       if (this.cancelled || session !== this.session) return;
       if (text) this.h.onFinal(text);

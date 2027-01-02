@@ -9,9 +9,10 @@
 //   derivation names as its output.
 
 import type { AuthorityAssertion, BranchPolicy as LogBranchPolicy, LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { bytesToBase64, sha256Hex } from './codec.ts';
 import { canonicalRouteKey } from './principal.ts';
 import { RESOURCE_LIMITS } from './limits.ts';
-import type { Tracer } from './index-types.d.mts';
+import { traceSpan } from './trace.ts';
 import type { PreparedPublication } from './sandbox-tools-types.d.mts';
 
 export interface PublicationFile {
@@ -109,18 +110,8 @@ export const publicationType = (path: string): string => TYPES[path.split('.').a
 
 /** SHA-256 of `bytes` as lowercase hex: a publication file's `hash`. */
 export async function publicationFileHash(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
-  let hex = '';
-  for (const byte of digest) hex += byte.toString(16).padStart(2, '0');
-  return hex;
+  return sha256Hex(bytes);
 }
-
-const base64 = (bytes: Uint8Array): string => {
-  if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-};
 
 /**
  * A release's files from `entries` (`[{ path, bytes, type? }]`): `files` (sorted by path, for the
@@ -136,7 +127,7 @@ export async function preparePublication(entries: readonly PublicationEntry[]): 
   for (const { path, bytes, type } of sorted) {
     const hash = await publicationFileHash(bytes);
     files.push({ path, hash, size: bytes.byteLength, type: type ?? publicationType(path) });
-    if (!assets.has(hash)) assets.set(hash, { hash, bytes: base64(bytes) });
+    if (!assets.has(hash)) assets.set(hash, { hash, bytes: bytesToBase64(bytes) });
     tree[path] = `cas:sha256-${computeBlobDagHash(bytes)}`;
   }
   const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries: tree });
@@ -153,13 +144,6 @@ export async function preparePublication(entries: readonly PublicationEntry[]): 
 export const RELEASE_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** Maximum files per release-file upload request so each DO/R2 round-trip completes well below edge timeouts. */
 export const RELEASE_UPLOAD_MAX_FILES = 20;
-
-// A phase of a publication, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it
-// is when no tracer is installed (every normal run), else timed and nested by the tracer.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const tracer = (globalThis as unknown as Record<symbol, Tracer | undefined>)[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 /**
  * A release's files as the page log keeps them: keyed by path.

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tendriller code check: settings</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<h1>Tendriller code check</h1>
+<form id="form">
+  <h2>Release log</h2>
+  <p>Get the ID from whoever runs the release log, and not from the site that you want to check.</p>
+  <label for="log-id">Log ID</label><input id="log-id" spellcheck="false" autocomplete="off" placeholder="64 hex characters">
+  <label for="log-url">Address</label><input id="log-url" spellcheck="false" autocomplete="off" placeholder="https://…/_tendril/log">
+  <label for="channel">Channel</label><input id="channel" spellcheck="false" autocomplete="off">
+  <h2>Hosts to check</h2>
+  <label for="hosts">One on each line</label><textarea id="hosts" rows="5" spellcheck="false"></textarea>
+  <p><button>Save</button></p>
+  <p id="said" role="status"></p>
+</form>
+</main><script type="module" src="options.js"></script></body></html>

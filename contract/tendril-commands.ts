@@ -69,7 +69,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'source diff', does: 'read', tool: 'source_diff', takes: ['base?', 'head?'], about: 'List what changed between two commits.' },
   { name: 'source refs', does: 'read', tool: 'source_refs', takes: ['prefix?'], about: 'List branches, tags and other refs.' },
   { name: 'source published', does: 'read', tool: 'source_publication', takes: ['branch?'], about: 'Show which commit a branch of the page serves.' },
-  { name: 'source commit', does: 'change', tool: 'source_commit', takes: ['message'], about: 'Commit files: --patch \'{"path": "text", "gone.ts": null}\', or --patch - to read that from a pipe.' },
+  { name: 'source commit', does: 'change', tool: 'source_commit', takes: ['message'], about: 'Commit files: --patch \'{"path": "text", "gone.ts": null}\', or --patch - to read that from a pipe. {"base64": "…"} in place of a text is a binary file.' },
   { name: 'source branch list', does: 'read', tool: 'source_branches', about: 'List the page’s branches and who sees which.' },
   { name: 'source branch default', does: 'manage', tool: 'source_default_branch', takes: ['branch'], about: 'Choose the branch that visitors get.' },
   { name: 'source branch route', does: 'manage', tool: 'source_route', takes: ['target', 'branch'], about: 'Give one person or role a branch.' },

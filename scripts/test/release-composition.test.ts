@@ -53,7 +53,7 @@ function fixture(t: TestContext, {
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3';
   const contract = 3;
-  writeFileSync(join(root, '.gitignore'), 'node_modules/\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
+  writeFileSync(join(root, '.gitignore'), 'node_modules/\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\nserver/src/webcat-site.json\n');
   writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz', '@chronolog/pack': 'file:pack.tgz' } });
   const name = '@chronolog/wasm-os';
   const resolved = 'file:os.tgz';
@@ -419,6 +419,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   }
   mkdirSync(join(f.root, 'server/src'), { recursive: true });
   writeFileSync(join(f.root, 'server/src/runtime-release.json'), runtimeRecord);
+  writeFileSync(join(f.root, 'server/src/webcat-site.json'), '{}');
   const manifest = sealDeployment(f.root);
   assert.equal(manifest.os?.archives[0].version, '0.7.0');
   assert.equal(manifest.os?.images?.default, 'a'.repeat(64));
@@ -482,6 +483,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
   }
   mkdirSync(join(f.root, 'server/src'), { recursive: true });
   writeFileSync(join(f.root, 'server/src/runtime-release.json'), runtimeRecord);
+  writeFileSync(join(f.root, 'server/src/webcat-site.json'), '{}');
   const old = 'f'.repeat(64);
   const oldPath = join(f.root, 'server/public/_tendril/runtime', old);
   mkdirSync(oldPath, { recursive: true });

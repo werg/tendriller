@@ -27,7 +27,7 @@ test('ML-KEM-768 tunnel chunks traverse the page log\'s relayed signals both way
       received.push(body instanceof Uint8Array ? Uint8Array.from(body) : body instanceof ArrayBuffer ? new Uint8Array(body.slice(0)) : new Uint8Array());
       return new Response(new Blob([payload, marker]), { headers: { 'Content-Type': 'application/octet-stream' } });
     } });
-  const client = createTunnelClient(visiting, { peer: served.identity.publicKey, tunnelId: 'pq-wire' });
+  const client = createTunnelClient(visiting, { peer: served.identity.id, tunnelId: 'pq-wire' });
   t.after(async () => { client.close(); await server.close(); });
   const response = await client.fetch({ method: 'POST', path: '/large', body: payload });
   assert.equal(response.status, 200);
@@ -47,7 +47,7 @@ test('a device that is not on the page log gets no tunnel', { timeout: 60_000 },
   const served = pageClient(owner);
   const server = serveLocalTunnel(served, { port: 5173, tunnelId: 'closed', announceIntervalMs: 60_000,
     fetchImpl: async () => { throw Error('an outsider never reaches the local server'); } });
-  const client = createTunnelClient(pageClient(outsider), { peer: served.identity.publicKey, tunnelId: 'closed', timeoutMs: 5_000 });
+  const client = createTunnelClient(pageClient(outsider), { peer: served.identity.id, tunnelId: 'closed', timeoutMs: 5_000 });
   t.after(async () => { client.close(); await server.close(); });
   await assert.rejects(client.fetch({ method: 'GET', path: '/' }));
 });

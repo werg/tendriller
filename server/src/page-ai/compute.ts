@@ -9,6 +9,7 @@
  *   `audio` on OpenAI / OpenAI-compatible / OpenRouter).
  */
 import type { Context, Message, ThinkingLevel, TextContent, ImageContent } from "@earendil-works/pi-ai";
+import { bytesToBase64, fromBase64Url } from "../../../contract/codec.ts";
 import { readUnsealedLlmKey } from "../cloud-agents/keys";
 import { buildCloudAgentModels, parseWorkersAiResponse, workersAiDeltas } from "../cloud-agents/models";
 import type { CloudAgentProviderId } from "../cloud-agents/types";
@@ -66,19 +67,7 @@ export interface PageAiResultEnvelope<T extends Record<string, unknown> = Record
 
 function decodeBase64Bytes(raw: string): Uint8Array {
   const cleaned = raw.includes(",") && raw.startsWith("data:") ? raw.slice(raw.indexOf(",") + 1) : raw;
-  const bin = atob(cleaned.replace(/\s+/g, ""));
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function encodeBase64Bytes(bytes: Uint8Array): string {
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
+  return fromBase64Url(cleaned.replace(/\s+/g, ""));
 }
 
 function parseJsonFromModelText(raw: string): unknown {
@@ -782,7 +771,7 @@ export async function runAudioCompute(
     let detectedLanguage = language;
     if (ctx.provider === "workers-ai") {
       const raw = await runWorkersAi(ctx, {
-        audio: encodeBase64Bytes(bytes),
+        audio: bytesToBase64(bytes),
         ...(language ? { language } : {}),
         ...(typeof body.prompt === "string" && body.prompt.trim() ? { initial_prompt: body.prompt.trim().slice(0, 500) } : {}),
       }, combinedSignal);

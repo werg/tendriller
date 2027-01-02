@@ -65,7 +65,7 @@ const loaderScripts = async (): Promise<Record<string, string>> => ({
   '/approval-words.mjs': await helper('approval-words.ts'),
   '/browser-profile.mjs': await helper('browser-profile.ts'),
   '/page-storage.mjs': await helper('page-storage.ts'),
-  '/release.mjs': await bundle("export * from './session/private-publication.ts';", 'private-release.mjs'),
+  '/release.mjs': await bundle("export * from './contract/private-publication.ts';", 'private-release.mjs'),
 });
 
 /** An HTTP server on a free loopback port, which a browser treats as a secure origin. */

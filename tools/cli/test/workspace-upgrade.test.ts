@@ -148,6 +148,34 @@ test('upgradeWorkspace catches stale same-version lockfiles, cleanly regenerates
   assert.equal(afterHeal.ok, true, `expected healed workspace after upgrade, got: ${JSON.stringify(afterHeal.issues)}`);
 });
 
+test('upgradeWorkspace locks the new archives with the rest of the lock file and the .npmrc as they are', async t => {
+  const work = tempDir(t, 'ws-lock-'), kit = tempDir(t, 'kit-lock-');
+  await buildFakeKit(kit, { sourceCommit: '5'.repeat(40), runtimeId: 'e'.repeat(64), marker: 'new' });
+  const other = { version: '1.2.3', resolved: 'https://registry.example/other/-/other-1.2.3.tgz', integrity: 'sha512-other' };
+  const lock = JSON.stringify({
+    name: 'pages', lockfileVersion: 3, packages: {
+      '': { name: 'pages', dependencies: { other: '^1.0.0' } },
+      'node_modules/other': other,
+      'node_modules/@tendriller/core': { version: '0.3.0-rc.17', resolved: 'file:packages/tendriller-sdk-0.3.0-rc.17.tgz', integrity: 'sha512-old' },
+      'node_modules/@tendriller/core/node_modules/inner': { version: '1.0.0' },
+    },
+  });
+  await writeFile(join(work, 'package-lock.json'), lock);
+  await writeFile(join(work, '.npmrc'), 'registry=https://registry.example/\n');
+  const stopped = Error('stopped');
+  let locked: { packages: Record<string, unknown> } | undefined, npmrc = '';
+  await assert.rejects(upgradeWorkspace(work, { kit, exec: async (_file, args, { cwd }) => {
+    assert.equal(args[0], 'install');
+    locked = JSON.parse(await readFile(join(cwd, 'package-lock.json'), 'utf8'));
+    npmrc = await readFile(join(cwd, '.npmrc'), 'utf8');
+    throw stopped;
+  } }), stopped);
+  assert.deepEqual(Object.keys(locked!.packages), ['', 'node_modules/other']);
+  assert.deepEqual(locked!.packages['node_modules/other'], other);
+  assert.equal(npmrc, 'registry=https://registry.example/\n');
+  assert.equal(await readFile(join(work, 'package-lock.json'), 'utf8'), lock);
+});
+
 test('describeWorkspace compares immutable compositionId even when semver core_release is identical (0.3.0-rc.17)', async t => {
   const work = tempDir(t, 'ws-comp-catchup-');
   const oldCommit = '3'.repeat(40);

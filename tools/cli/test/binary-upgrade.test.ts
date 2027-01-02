@@ -292,6 +292,22 @@ test('the standalone CLI uses a configured release log end to end', async (t) =>
   assert.match(stdout, /"available":\s*true/u);
 });
 
+test('a release that the log\'s signer has not made final is not shown, and a log with nothing final is refused', async () => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.ts');
+  const { readVerifiedReleaseChannel } = await import('@tendriller/core/upstream');
+  const log = await releaseChannelFixture();
+  const key = `shell/tendril-cli/${PLATFORM}`;
+  const fetcher = (url: string | URL | Request, init?: RequestInit) => log.fetch(url, init);
+  const read = () => readVerifiedReleaseChannel(log.source, { keys: [key], fetcher });
+  const versionRead = async () => JSON.parse(new TextDecoder().decode((await read()).entries.get(key))).version;
+  await log.publish({ [key]: { version: '1.0.0' } }, undefined, { final: false });
+  await assert.rejects(read(), { code: 'RELEASE_CHANNEL_NOT_FINAL' });
+  await log.publish({ [key]: { version: '2.0.0' } });
+  assert.equal(await versionRead(), '2.0.0');
+  await log.publish({ [key]: { version: '3.0.0' } }, undefined, { final: false });
+  assert.equal(await versionRead(), '2.0.0');
+});
+
 test('a malformed signed entry fails before any archive request', async (t) => {
   const { releaseChannelFixture } = await import('./fixtures/release-channel.ts');
   const log = await releaseChannelFixture();

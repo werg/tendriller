@@ -6,12 +6,11 @@ import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 // Phone: one view at a time behind a bottom tab bar (#now, #tasks, #activity, #chat; Back
 // returns to the previous view). Desktop: all components with chat beside them.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import type { LiveView, LogApplicationStatus, ReactiveRevision, LogReadView } from '@chronolog/peer-session';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { createPageView, installPageSession } from '@tendriller/kit/helpers/page-view';
 import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -365,10 +364,7 @@ async function connect() {
     const current = currentSnapshotReads(opened);
     reads = current;
     syncStatus = session.status ?? null;
-    // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
-    window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
-    window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
-    window.tendril.transport.install(session);
+    installPageSession(session);
     session.onStatus(status => {
       const syncChanged = syncState(status).kind !== syncState(syncStatus).kind || (status.extensions?.history ?? null) !== (syncStatus?.extensions?.history ?? null);
       syncStatus = status;
@@ -414,7 +410,6 @@ live = pageView.live;
 let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let shutDown = false;
 function shutdown() { if (shutDown) return; shutDown = true; hostedMcp?.close(); palette?.destroy(); closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
-window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
-window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
+window.addEventListener('pagehide', event => { if (!event.persisted) shutdown(); });
 window.tendril?.local?.onClose?.(shutdown);
 void connect();

@@ -13,6 +13,8 @@
 // - it leaves the fold without settling (the service or the log's signers refused it, or it was
 //   withdrawn): `{ domain, factId, final: false, refused: true, parts: [] }`.
 
+import { fromBase64Url, toBase64Url } from './codec.ts';
+
 /** A command as `history()` lists it. */
 export interface HistoryCommandPart {
   readonly kind?: string;
@@ -87,18 +89,6 @@ function outcomeDigest(command: HistoryCommand): string {
 const invalidCursor = (): Error & { code: string } =>
   Object.assign(Error('Pass the cursor a previous events read returned.'), { code: 'HISTORY_CURSOR_INVALID' });
 
-function toBase64Url(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-}
-
-function fromBase64Url(text: string): string {
-  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'));
-  return new TextDecoder().decode(Uint8Array.from(binary, char => char.charCodeAt(0)));
-}
-
 /** `{ final, pending }`: the final history's cursor (null: the start) and the delivered provisional commands. */
 export function decodeHistoryEventsCursor(cursor: string | null | undefined): {
   readonly final: string | null;
@@ -107,7 +97,7 @@ export function decodeHistoryEventsCursor(cursor: string | null | undefined): {
   if (cursor === undefined || cursor === null || cursor === '') return { final: null, pending: new Map() };
   if (typeof cursor !== 'string' || !cursor.startsWith(PREFIX)) throw invalidCursor();
   let value: unknown;
-  try { value = JSON.parse(fromBase64Url(cursor.slice(PREFIX.length))); } catch { throw invalidCursor(); }
+  try { value = JSON.parse(new TextDecoder().decode(fromBase64Url(cursor.slice(PREFIX.length)))); } catch { throw invalidCursor(); }
   if (!value || typeof value !== 'object') throw invalidCursor();
   const obj = value as { f?: unknown; d?: unknown };
   if ((obj.f !== null && typeof obj.f !== 'string') || !Array.isArray(obj.d)) throw invalidCursor();
@@ -125,7 +115,7 @@ export function encodeHistoryEventsCursor({ final, pending }: {
   readonly final: string | null;
   readonly pending: ReadonlyMap<string, DeliveredCommand>;
 }): string {
-  return PREFIX + toBase64Url(JSON.stringify({ f: final, d: [...pending].map(([factId, { digest, domain }]) => [factId, digest, domain]) }));
+  return PREFIX + toBase64Url(new TextEncoder().encode(JSON.stringify({ f: final, d: [...pending].map(([factId, { digest, domain }]) => [factId, digest, domain]) })));
 }
 
 export interface ReadHistoryEventsOptions {

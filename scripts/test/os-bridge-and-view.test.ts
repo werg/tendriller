@@ -8,7 +8,7 @@ import {
   validateChronologView,
 } from '../../contract/view-protocol.ts';
 import { createOsBridge, previewSandbox, withPreviewBaseHref } from '../../session/os-bridge.ts';
-import type { OsSession } from '../../session/os-bridge-types.d.mts';
+import type { OsSession } from '../../session/os-bridge.ts';
 import type { DesktopWindow } from '../../docs/tutorial/templates/desktop/desktop-store.ts';
 import type { InstallOs } from '../../docs/tutorial/shared/helpers/pkg-registry.ts';
 import { fake } from './helpers/fake.ts';

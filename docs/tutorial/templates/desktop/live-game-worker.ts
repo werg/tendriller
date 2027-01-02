@@ -26,8 +26,6 @@ export interface ReplayAnswer {
   /** The ticks `back` can go to. */
   readonly kept: readonly number[];
 }
-/** Content a replay reads, asked of the page. */
-export interface ReplayContent { readonly content: number; readonly hash: string; readonly partition: Partition }
 
 const MOST_KEPT = 40;
 

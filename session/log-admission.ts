@@ -24,7 +24,7 @@ import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite,
 import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, ownRecoveryCodes, thisDevice } from './log-approval.ts';
 import { governanceExtensions, governed } from './log-governance.ts';
 import { approvalRole, homeListsAccount } from './log-home-delegation.ts';
-import { letBackIn, letDeviceBackIn, mayBan, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.ts';
+import { letBackIn, letDeviceBackIn, mayModerate, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.ts';
 import { bannedWith, takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.ts';
 import type { MadeGrant, MadeInvite } from './log-made-by.ts';
 import type { recoveryExtensions } from './log-recovery.ts';
@@ -35,7 +35,7 @@ import { shownExtensions } from './log-shown.ts';
 import { approveWithKeyring, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.ts';
 import { arrivalsOf, seenDevices } from './log-arrivals.ts';
 import type { Arrival, ArrivalWay } from './log-arrivals.ts';
-import type { OpenedLogPage } from './log-page-types.d.mts';
+import type { OpenedLogPage } from './log-page.ts';
 
 export type { LogMember, GuestLimits };
 export type GuestLimitsInput = NonNullable<Parameters<LogApplicationSession['setGuestLimits']>[0]>;
@@ -483,7 +483,7 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
     administrator,
     canAdmit: app.can('admit'),
     /** Whether this device may ban guests and take back what somebody wrote (an owner's may). */
-    canModerate: mayBan(app),
+    canModerate: mayModerate(app),
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role ?? ''] ?? null,
     ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))],
     paranoid,

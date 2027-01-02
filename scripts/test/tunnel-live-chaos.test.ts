@@ -125,8 +125,8 @@ test('Live-LogService Tunnel Chaos: multi-client v2 streaming, real WebSocket st
     tunnelId: 'live-chaos',
     announceIntervalMs: 60_000,
   });
-  const clientA = createTunnelClient(clientASession, { peer: servedSession.identity.publicKey, tunnelId: 'live-chaos', timeoutMs: 25_000 });
-  const clientB = createTunnelClient(clientBSession, { peer: servedSession.identity.publicKey, tunnelId: 'live-chaos', timeoutMs: 25_000 });
+  const clientA = createTunnelClient(clientASession, { peer: servedSession.identity.id, tunnelId: 'live-chaos', timeoutMs: 25_000 });
+  const clientB = createTunnelClient(clientBSession, { peer: servedSession.identity.id, tunnelId: 'live-chaos', timeoutMs: 25_000 });
   t.after(async () => {
     clientA.close();
     clientB.close();
@@ -418,8 +418,8 @@ test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay lar
   const peerASession = pageClient(peerA);
   const peerBSession = pageClient(peerB);
 
-  const linkA = createDirectPeerPair(ownerSession.identity.publicKey, peerASession.identity.publicKey);
-  const linkB = createDirectPeerPair(ownerSession.identity.publicKey, peerBSession.identity.publicKey);
+  const linkA = createDirectPeerPair(ownerSession.identity.id, peerASession.identity.id);
+  const linkB = createDirectPeerPair(ownerSession.identity.id, peerBSession.identity.id);
 
   // Host aggregates both direct peers (mirrors LogPeerConnection registry on a real page).
   const hostPeers: TunnelPeers = {
@@ -438,13 +438,13 @@ test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay lar
     announceIntervalMs: 60_000,
   });
   const clientA = createTunnelClient(peerASession, {
-    peer: ownerSession.identity.publicKey,
+    peer: ownerSession.identity.id,
     tunnelId: 'direct-fast',
     peers: linkA.peersB,
     timeoutMs: 25_000,
   });
   const clientB = createTunnelClient(peerBSession, {
-    peer: ownerSession.identity.publicKey,
+    peer: ownerSession.identity.id,
     tunnelId: 'direct-fast',
     peers: linkB.peersB,
     timeoutMs: 25_000,
@@ -547,7 +547,7 @@ test('Tunnel direct DataChannel: async connecting->open reuses one stream across
 
   // Wrap linkA so client-side streams start in `readyState === 'connecting'` for 35ms (real WebRTC SCTP behavior)
   // and count how many times `streams.open` is invoked.
-  const link = createDirectPeerPair(ownerSession.identity.publicKey, peerASession.identity.publicKey);
+  const link = createDirectPeerPair(ownerSession.identity.id, peerASession.identity.id);
   let openCalls = 0;
   const asyncPeersB: TunnelPeers = {
     peers() {
@@ -622,7 +622,7 @@ test('Tunnel direct DataChannel: async connecting->open reuses one stream across
   for (let i = 0; i < 50 && attached.rtc.peers().length === 0; i++) await new Promise(r => setTimeout(r, 10));
   assert.equal(attached.rtc.peers().length, 1, 'attached.rtc must see connected peer across IPC');
   const client = createTunnelClient(peerASession, {
-    peer: ownerSession.identity.publicKey,
+    peer: ownerSession.identity.id,
     tunnelId: 'ipc-direct',
     peers: asyncPeersB,
     timeoutMs: 25_000,

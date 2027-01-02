@@ -34,8 +34,8 @@ import { principalOfSubject } from '@chronolog/peer-session';
 import { connectPageOwner } from '../../session/native.ts';
 import type { PageSession } from '../../session/page-session.ts';
 import { readReleases } from '../../contract/page-reads.ts';
-import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.ts';
-import type { PublishedPrivateRelease } from '../../session/private-publication.ts';
+import { privateReleaseExtensions, privateReleaseHistory } from '../../contract/private-publication.ts';
+import type { PublishedPrivateRelease } from '../../contract/private-publication.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
 import { fake } from './helpers/fake.ts';
 

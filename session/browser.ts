@@ -5,7 +5,6 @@ import {
   bindApplicationSession,
   persistentStorageState,
   requestPersistentStorage,
-  SessionError,
   TAB_OWNER_PROTOCOL as CHRONOLOG_TAB_OWNER_PROTOCOL,
   wipeBrowserProfile,
 } from '@chronolog/peer-session/browser';
@@ -134,7 +133,7 @@ export interface BrowserOwnerOptions<D extends ApplicationDefinition = Applicati
 export interface BrowserOwnerAttachment<D extends ApplicationDefinition = ApplicationDefinition> {
   readonly session: BrowserPageSession<D>;
   readonly mode: 'dedicated';
-  /** The Worker owner this tab attached to: the same id after suspend/resume or a freeze means the same owner. */
+  /** The Worker owner this tab attached to: the same id after a freeze or the back/forward cache means the same owner. */
   readonly ownerInstanceId: string;
   /**
    * The page's direct peers: WebRTC connections to other members of the page log, held in this tab (media
@@ -145,11 +144,8 @@ export interface BrowserOwnerAttachment<D extends ApplicationDefinition = Applic
   readonly rtc: TabLogPeers;
   /** Boot/admission timeline of this page and its session Worker (see `@tendriller/core/timeline`). */
   readonly timeline: () => TimelineEntry[];
-  /** Ask the Worker to resync from the shared store and sync with the page's log service. */
+  /** Ask the Worker to resync from the shared store and sync with the page's log service. A tab shown again does so by itself, also out of the back/forward cache. */
   readonly wake: () => void;
-  readonly suspend: () => Promise<void>;
-  /** Resume after `suspend()`; the owner re-sends status and one change notice, so live views re-derive. */
-  readonly resume: () => Promise<BrowserPageSession<D>>;
   readonly detach: () => Promise<void>;
   /** Detach, then delete this browser profile's local keys, journal and persisted views on this device. */
   readonly wipe: () => Promise<void>;
@@ -296,7 +292,10 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
         if (gone) reportPageGone(gone);
         const limit = classifyLimitError(error);
         if (limit?.kind === 'hard-quota') reportPlatformLimit(limit);
-        if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
+        if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) {
+          handoff?.fail(error);
+          throw error;
+        }
         const delayMs = openRetryDelay(attempt, error);
         try { options.onRetry?.({ attempt, delayMs, error }); } catch {}
         await waitForRetry(delayMs, options.signal);
@@ -307,14 +306,7 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
 
 /** The same attachment, with the session its page reads. */
 function withSession<D extends ApplicationDefinition>(attachment: BrowserOwnerAttachment, session: BrowserPageSession<D>): BrowserOwnerAttachment<D> {
-  return Object.freeze({
-    ...attachment,
-    session,
-    resume: async () => {
-      await attachment.resume();
-      return session;
-    },
-  });
+  return Object.freeze({ ...attachment, session });
 }
 
 /** Say so in this tab, once, when the host answers that the page or its log was deleted. */
@@ -478,6 +470,7 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
     detached = true;
     try { unregister(); } catch {}
     try { doc?.removeEventListener?.('visibilitychange', onVisible); } catch {}
+    try { globalThis.removeEventListener?.('pageshow', onRestored); } catch {}
     // An endpoint the Worker side already closed (its owner ended or retired first) is detached:
     // its close steps reject with ENDPOINT_CLOSED, which is the state detach wants, not a failure.
     return closing ??= Promise.resolve().then(() => attachment.close()).catch(error => {
@@ -504,6 +497,8 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
   const doc = globalThis.document;
   const onVisible = (): void => { if (!detached && doc?.visibilityState === 'visible') { try { attachment.wake(); } catch {} } };
   doc?.addEventListener?.('visibilitychange', onVisible);
+  const onRestored = (event: Event): void => { if ((event as PageTransitionEvent).persisted) onVisible(); };
+  globalThis.addEventListener?.('pageshow', onRestored);
   return Object.freeze({
     session,
     mode: 'dedicated',
@@ -511,12 +506,6 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
     rtc: tabLogPeers(attachment.services.rtc, attachment.session),
     timeline,
     wake: () => attachment.wake(),
-    async suspend() {},
-    async resume() {
-      if (detached) throw new SessionError('ENDPOINT_STALE');
-      try { attachment.wake(); } catch {}
-      return session;
-    },
     detach,
     wipe,
   });

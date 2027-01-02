@@ -224,11 +224,7 @@ test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/dec
       onError(m) { throw new Error(`Unexpected error: ${m}`); },
       onLevel: lvl => levels.push(lvl),
     },
-    () => 'en-US',
-    'https://example.test/runtime/',
-    speech,
-    'https://example.test/runtime/pcm-worklet.js',
-    shared,
+    { language: () => 'en-US', worker: shared, workletUrl: 'https://example.test/runtime/pcm-worklet.js', speech },
   );
 
   await capture.prepare();
@@ -257,11 +253,12 @@ test('SpeechCapture uses direct AudioWorklet 16kHz PCM without MediaRecorder/dec
       onState() {},
       onError(m) { throw new Error(`Unexpected fallback error: ${m}`); },
     },
-    () => 'en-US',
-    'https://example.test/runtime/',
-    speech,
-    'https://example.test/runtime/pcm-worklet.js',
-    fb.api.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', speech.sha256),
+    {
+      language: () => 'en-US',
+      worker: fb.api.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', speech.sha256),
+      workletUrl: 'https://example.test/runtime/pcm-worklet.js',
+      speech,
+    },
   );
   await fbCapture.prepare();
   await fbCapture.start();

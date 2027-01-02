@@ -1,17 +1,16 @@
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
-import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import type { LogReadView } from '@chronolog/peer-session';
 import type { createLiveView } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { createPageView, installPageSession } from '@tendriller/kit/helpers/page-view';
 import { syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';
-import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
+import { errorMessage, rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
 import { renderMarkdown } from '@tendriller/kit/helpers/markdown';
 import { attentionBadgeText, createReadMarks, rankAttentionItems, summarizeAttention } from '@tendriller/kit/helpers/attention';
@@ -285,9 +284,6 @@ const el = <K extends keyof HTMLElementTagNameMap>(
   if (text !== undefined && text !== null) n.textContent = text;
   return n;
 };
-
-/** The message of a thrown value. */
-const errorText = (error: unknown) => (error as Error)?.message;
 
 const router = createPageRouter({
   defaultPath: '/overview',
@@ -992,7 +988,7 @@ function renderDecisionsCard(container: HTMLElement) {
         decisionMultiSelected.delete(item.id);
         showActionStatus(item.kind === 'approval' ? (decision === 'approve' && launch ? 'Approved and queued. Follow the review in Launch requests.' : 'Decision saved.') : 'Answer saved.');
       } catch (error) {
-        showActionStatus(errorText(error));
+        showActionStatus(errorMessage(error) ?? 'That did not work. Try again.');
       } finally {
         deciding.delete(item.id);
         const current = $('#view-root').querySelector(`[data-decision-draft="${CSS.escape(item.id)}"]`);
@@ -1186,7 +1182,7 @@ function renderHostActions(container: HTMLElement, machines: Machine[]) {
       cancel.addEventListener('click', async () => {
         cancel.disabled = true;
         try { await submitHostCommand('updateHostAction', { id: action.id, status: 'cancelled' }); }
-        catch (error) { showActionStatus(errorText(error)); cancel.disabled = false; }
+        catch (error) { showActionStatus(errorMessage(error) ?? 'That did not work. Try again.'); cancel.disabled = false; }
       });
       row.append(cancel);
     }
@@ -1843,7 +1839,7 @@ function renderWorktrees(root: HTMLElement, queryObj?: Record<string, string>) {
     try {
       await submitHostCommand('requestHostAction', { id: `scan-${crypto.randomUUID()}`, kind: 'scan_worktrees', payloadJson: '{}' });
       showActionStatus('Scan requested. A runner will update the list when it checks for work.');
-    } catch (error) { showActionStatus(errorText(error)); }
+    } catch (error) { showActionStatus(errorMessage(error) ?? 'That did not work. Try again.'); }
     finally { scanBtn.disabled = false; }
   });
   controls.append(seg, scanBtn);
@@ -2023,7 +2019,7 @@ function renderGoals(root: HTMLElement) {
           box.addEventListener('change', async () => {
             const done = box.checked;
             try { await submitHostCommand('upsertMilestone', { id: m.id, goalId: g.id, done }); }
-            catch (error) { box.checked = !done; showActionStatus(errorText(error)); }
+            catch (error) { box.checked = !done; showActionStatus(errorMessage(error) ?? 'That did not work. Try again.'); }
           });
           li.append(box, el('span', 'm-title', m.title));
           if (m.ownerHandle) li.append(el('span', 'chip', `@${m.ownerHandle}`));
@@ -2363,7 +2359,7 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
           void opened.command('agentMessage', msgInput, { operationId: `background.tunnel-err-${crypto.randomUUID()}` })
             .then(op => op.materialized({ signal: AbortSignal.timeout(10_000) }))
             .then(result => { if (result.outcome === 'rejected') throw Error(rejectionFeedback(result, { writer_required: 'You need write access to send messages.', fallback: `The report was not sent (${result.rejectionCode ?? 'unknown reason'}).` })); })
-            .catch(error => showActionStatus(errorText(error) || 'The report was not sent.'));
+            .catch(error => showActionStatus(errorMessage(error) || 'The report was not sent.'));
           if (!toolSplitChatOpen) {
             toolSplitChatOpen = true;
             renderCurrentRoute();
@@ -2372,7 +2368,7 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
       });
     }).catch(err => {
       if (gen !== toolMountSeq) return;
-      host.replaceChildren(el('p', 'empty', `Could not load Live Preview: ${errorText(err)}`));
+      host.replaceChildren(el('p', 'empty', `Could not load Live Preview: ${errorMessage(err)}`));
     });
     return;
   }
@@ -2414,7 +2410,7 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
       const box = el('div', 'tool-error-card');
       box.append(
         el('strong', '', `Could not load ${active.title}`),
-        el('p', '', errorText(err) || 'The tool bundle is still syncing or failed to initialize.'),
+        el('p', '', errorMessage(err) || 'The tool bundle is still syncing or failed to initialize.'),
       );
       const actions = el('div', 'tool-error-actions');
       const retryBtn = el('button', 'btn btn-sm btn-primary', 'Try again');
@@ -2427,7 +2423,7 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
         askBtn.addEventListener('click', () => startConversationWith({
           handle: pinnedSession.handle,
           room: toolRoom,
-          draftText: `@${pinnedSession.handle} \`${active.title}\` failed to load in the Hub: \`${errorText(err)}\`. Can you inspect and fix it?`,
+          draftText: `@${pinnedSession.handle} \`${active.title}\` failed to load in the Hub: \`${errorMessage(err)}\`. Can you inspect and fix it?`,
         }));
         actions.append(askBtn);
       }
@@ -2836,7 +2832,7 @@ $('#action-form').addEventListener('submit', async ev => {
       actionDialog().close();
       return true;
     } catch (error) {
-      errorEl.textContent = errorText(error);
+      errorEl.textContent = errorMessage(error) ?? 'That did not work. Try again.';
       errorEl.hidden = false;
       return false;
     } finally {
@@ -2909,10 +2905,7 @@ async function connect() {
     });
     session = attachment.session;
     if (searchPending && searchQuery) void runSearch(searchQuery);
-    // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
-    window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
-    window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
-    window.tendril.transport.install(session);
+    installPageSession(session);
     // Page options, Agents & MCP: the owner connects an assistant to this page
     const opened = session;
     void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => { if (!shutDown) hostedMcp = enableHostedMcp({ session: opened }); })
@@ -3056,14 +3049,14 @@ async function connect() {
   } catch (err) {
     const skeleton = $('#boot-skeleton');
     if (skeleton) skeleton.hidden = true;
-    setOpenStatus(`Could not open local copy: ${errorText(err)}`, { sub: 'Reload to retry, or inspect Devices & access in the sidebar.', tone: 'danger', steady: true });
+    setOpenStatus(`Could not open local copy: ${errorMessage(err)}`, { sub: 'Reload to retry, or inspect Devices & access in the sidebar.', tone: 'danger', steady: true });
   }
 }
 
 // The first paint, before the Worker opens: from the picture this device kept or the page's signers published
 const pageView = createPageView(profileId, deriveHubView as unknown as (view: LogReadView) => Promise<unknown>, {
   render: renderSnapshot,
-  onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
+  onError: err => setOpenStatus(`View not current: ${errorMessage(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
 });
 live = pageView.live;
 const launchHintTimer = setInterval(updateLaunchHints, 10_000);
@@ -3090,7 +3083,6 @@ function shutdown() {
   pageForks?.close?.();
   void attachment?.detach?.().catch(() => {});
 }
-window.addEventListener('pagehide', ev => { if (ev.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
-window.addEventListener('pageshow', ev => { if (ev.persisted) void attachment?.resume().catch(() => {}); });
+window.addEventListener('pagehide', ev => { if (!ev.persisted) shutdown(); });
 window.tendril?.local?.onClose?.(shutdown);
 void connect();

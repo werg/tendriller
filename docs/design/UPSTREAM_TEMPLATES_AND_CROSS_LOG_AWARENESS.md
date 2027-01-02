@@ -2,7 +2,7 @@
 
 Status: implemented (`session/upstream.ts`, `server/src/upstream-hints.ts`,
 `docs/tutorial/shared/helpers/upstream-upgrade.ts`). Multi-page source composition and three-way
-merges use `tendril source upstreams` (`contract/source-upstreams.ts`); this records the
+merges use `tendril source upstream` (`contract/source-upstreams.ts`); this records the
 release-tracking and cross-log wake-up design.
 
 ## Idea
@@ -15,7 +15,7 @@ template, page) and record it in their `tendril.json`.
 1. A page that has not diverged upgrades in place in the browser, with no agent and no bundler, by
    reusing the files an independently pinned upstream release names.
 2. A diverged fork (local commits exist) hands off to an agent or the CLI for a three-way merge
-   (`tendril source upstreams <slug> update`), published to a preview branch (`P~upgrade-upstream/`) so the
+   (`tendril source upstream update <slug>`), published to a preview branch (`P~upgrade-upstream/`) so the
    human inspects the merged UI over live state before landing it on `main`.
 3. How a page learns that another log moved is untrusted transport. What it then believes comes
    only from verification.
@@ -66,7 +66,7 @@ nothing is offered automatically (`artifact_pin_required`).
    `baseTreeRoot`) and publish the release. Restore private releases through the same encrypted
    publication path.
 
-A diverged fork uses `tendril source upstreams <slug> update` (`contract/source-upstreams.ts`) for three-way
+A diverged fork uses `tendril source upstream update <slug>` (`contract/source-upstreams.ts`) for three-way
 source merges, whether it lists its upstreams or still holds a copy of one template.
 
 ## Cross-log awareness

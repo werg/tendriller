@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { admissionExtensions, type AdmissionState } from '../../session/log-admission.ts';
-import { privateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.ts';
+import { privateReleaseExtensions, resolveEncryptedBranch } from '../../contract/private-publication.ts';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.ts';
 import { present } from './helpers/present.ts';
 

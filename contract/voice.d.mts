@@ -288,6 +288,7 @@ export interface VoiceStatus {
   kind: "output" | "capture" | "wake";
   state: string;
   message?: string;
+  /** Whether this adapter's microphone is open, for whichever purpose. */
   microphone?: boolean;
   speaking?: boolean;
   /** True only when spoken playback ended naturally, never on Stop, mute or errors. */
@@ -306,6 +307,8 @@ export interface VoiceOptions {
    */
   consentMode?: VoiceConsentMode;
   consent?(request: Readonly<VoiceConsent>): boolean | Promise<boolean>;
+  /** Speak and listen in this language, without changing the one saved for the page. `language()` then changes only this adapter's. */
+  language?: string;
   transcript(text: string): void;
   /** Optional live streaming partial updates while speaking (confirmed + pending tail). */
   partial?(partial: SpeechStreamPartial): void;

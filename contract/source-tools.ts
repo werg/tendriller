@@ -2,7 +2,7 @@
 // MCP server (`tendril mcp`) and the CLI (`tendril source`) dispatch through this table to a
 // `createSourceRepo(session)` repository (`@tendriller/core/source`); each surface adds only its
 // page selector (`applicationId` or `page`).
-import { bytesToBase64 } from './codec.ts';
+import { base64ToBytes, bytesToBase64 } from './codec.ts';
 import { validateSchema } from './index.ts';
 import type { GitIdentity } from '@chronolog/peer-session';
 import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
@@ -28,6 +28,10 @@ export interface SourceToolSchema {
   readonly required?: readonly string[];
   readonly additionalProperties: false;
 }
+
+/** A file of a `source_commit` patch: its text, its bytes, or null where it goes. */
+export type PatchedFile = string | null | { readonly base64: string };
+export const patchedFile = (file: PatchedFile): string | Uint8Array | null => typeof file === 'object' && file !== null ? base64ToBytes(file.base64) : file;
 
 /** `runSourceTool` checks `args` against `inputSchema` first, so each `run` names the fields its schema allows. */
 export interface SourceTool {
@@ -205,9 +209,12 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
   {
     name: 'source_commit',
     scope: 'write',
-    description: 'Commit file additions, edits or deletions (`null` deletes) to this page’s self-hosted Git source (no local git needed). Set `expectedOldSha` to the commit you edited; a concurrent change then keeps yours under refs/conflicts/. `dryRunReducerPath` first loads a changed reducer module in QuickJS. Keep `operationId` unchanged on retry.',
+    description: 'Commit file additions, edits or deletions (`null` deletes, `{ "base64": "…" }` is a binary file) to this page’s self-hosted Git source (no local git needed). Set `expectedOldSha` to the commit you edited; a concurrent change then keeps yours under refs/conflicts/. `dryRunReducerPath` first loads a changed reducer module in QuickJS. Keep `operationId` unchanged on retry.',
     inputSchema: object({
-      patch: { type: 'object', maxProperties: 256, additionalProperties: { anyOf: [{ type: 'string', maxLength: 4 * 1024 * 1024 }, { type: 'null' }] } },
+      patch: { type: 'object', maxProperties: 256, additionalProperties: { anyOf: [
+        { type: 'string', maxLength: 4 * 1024 * 1024 }, { type: 'null' },
+        object({ base64: { type: 'string', maxLength: 6 * 1024 * 1024, pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$' } }, ['base64']),
+      ] } },
       message: { type: 'string', minLength: 1, maxLength: 4096 },
       ref,
       expectedOldSha: { type: 'string', pattern: '^[0-9a-f]{40}$' },
@@ -216,7 +223,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
     }, ['patch', 'message', 'operationId']),
     async run(repo, args, { author, dryRunReducer } = {}) {
       const a = args as {
-        readonly patch: Readonly<Record<string, string | null>>;
+        readonly patch: Readonly<Record<string, PatchedFile>>;
         readonly message: string;
         readonly ref?: string;
         readonly expectedOldSha?: string;
@@ -227,14 +234,15 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
       if (a.dryRunReducerPath) {
         if (typeof dryRunReducer !== 'function') throw fail('dry_run_unavailable', 'Reducer dry runs are not available here.');
         const path = a.dryRunReducerPath.replace(/^\/+/u, '');
-        const patched = a.patch[path];
-        const source = typeof patched === 'string' ? patched
-          : patched === null ? null : new TextDecoder().decode((await repo.read(a.expectedOldSha ?? a.ref, path)).bytes);
+        if (/\.[cm]?tsx?$/u.test(path)) throw fail('dry_run_unavailable', `${path} is TypeScript, which runs only once compiled: \`tendril source check\` does both.`);
+        const patched = Object.hasOwn(a.patch, path) ? patchedFile(a.patch[path]!) : undefined;
+        const source = typeof patched === 'string' || patched === null ? patched
+          : new TextDecoder().decode(patched ?? (await repo.read(a.expectedOldSha ?? a.ref, path)).bytes);
         if (source === null) throw fail('dry_run_missing', `${path} is deleted by this patch.`);
         await dryRunReducer(path, source);
       }
       return repo.commit({
-        patch: a.patch,
+        patch: Object.fromEntries(Object.entries(a.patch).map(([path, file]) => [path, patchedFile(file)])),
         message: a.message,
         operationId: a.operationId,
         ...(a.ref ? { ref: a.ref.startsWith('refs/') ? a.ref : `refs/heads/${a.ref}` } : {}),

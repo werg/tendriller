@@ -94,81 +94,65 @@ export function feedMessageAuthorLabel(item: unknown): string {
 
 export interface ExtractNewFeedMessagesOptions {
   readonly selfKeys?: string | readonly string[];
+  /** The `latestKey` of an earlier look ('' where the chat was empty), or a message's key. */
   readonly afterKey?: string | null;
-  readonly afterAtMs?: number | null;
-  readonly seenKeys?: ReadonlySet<string> | null;
   readonly includeAgentsChannel?: boolean;
 }
 
+const sentAt = (item: FeedEntry): number => typeof item?.atMs === 'number' && Number.isFinite(item.atMs) ? item.atMs : 0;
+/** A message's place in the chat: its time too, which still says what is newer once the message has left the feed. */
+const placeOf = (item: FeedEntry): string => `${sentAt(item)}~${feedMessageKey(item)}`;
+
 /**
- * Normalize `agentFeed` entries into concise message records and filter out
- * self-authored messages and already-seen entries.
+ * Normalize the entries of an `agentFeed` after `afterKey` into concise message records, without one's own.
+ * `latestKey` is the place to go on from.
  */
 export function extractNewFeedMessages(
   agentFeed: unknown,
-  {
-    selfKeys = [],
-    afterKey = null,
-    afterAtMs = null,
-    seenKeys = null,
-    includeAgentsChannel = false,
-  }: ExtractNewFeedMessagesOptions = {},
-): { messages: IncomingFeedMessage[]; latestKey: string | null; latestAtMs: number; totalCount: number } {
+  { selfKeys = [], afterKey = null, includeAgentsChannel = false }: ExtractNewFeedMessagesOptions = {},
+): { messages: IncomingFeedMessage[]; latestKey: string | null } {
   const feed = agentFeed as { readonly messages?: unknown; readonly activity?: unknown } | null | undefined;
-  const rawChat: readonly FeedEntry[] = Array.isArray(feed?.messages) ? feed.messages : [];
-  const rawActivity: readonly FeedEntry[] = includeAgentsChannel && Array.isArray(feed?.activity) ? feed.activity : [];
-  const all = includeAgentsChannel ? [...rawChat, ...rawActivity] : rawChat;
+  const entries = (list: unknown): FeedEntry[] => Array.isArray(list) ? list.filter(item => item && typeof item === 'object') : [];
+  const activity = entries(feed?.activity), others = new Set(includeAgentsChannel ? [] : activity);
+  // Both channels, whichever are asked for: the last look may have ended at a message of the other
+  const all = [...entries(feed?.messages), ...activity].sort((a, b) => sentAt(a) - sentAt(b));
   const selfSet = new Set(
     (Array.isArray(selfKeys) ? selfKeys : [selfKeys])
       .filter((k): k is string => typeof k === 'string' && k.length > 0)
       .map(k => k.toLowerCase()),
   );
 
-  let startIndex = 0;
+  let start = 0;
   if (afterKey) {
-    const idx = all.findIndex(item => feedMessageKey(item) === afterKey);
-    if (idx >= 0) startIndex = idx + 1;
+    const [, time, key] = /^(\d+(?:\.\d+)?)~(.*)$/su.exec(afterKey) ?? [null, '0', afterKey];
+    start = all.findIndex(item => feedMessageKey(item) === key) + 1;
+    if (start === 0) {
+      const next = all.findIndex(item => sentAt(item) > Number(time));
+      start = next < 0 ? all.length : next;
+    }
   }
+  const later = all.slice(start).filter(item => !others.has(item)), last = later.at(-1);
 
-  const fresh: IncomingFeedMessage[] = [];
-  let latestKey = afterKey || null;
-  let latestAtMs = typeof afterAtMs === 'number' && Number.isFinite(afterAtMs) ? afterAtMs : 0;
-
-  for (let i = 0; i < all.length; i++) {
-    const item = all[i];
-    if (!item || typeof item !== 'object') continue;
-    const key = feedMessageKey(item);
-    const atMs = typeof item.atMs === 'number' && Number.isFinite(item.atMs) ? item.atMs : 0;
-    if (key) latestKey = key;
-    if (atMs > latestAtMs) latestAtMs = atMs;
-    if (i < startIndex) continue;
-    if (seenKeys && key && seenKeys.has(key)) continue;
-    if (!afterKey && afterAtMs !== null && atMs <= afterAtMs) continue;
-
+  const messages: IncomingFeedMessage[] = [];
+  for (const item of later) {
+    if (!item) continue;
     const author = typeof item.author === 'string' ? item.author : '';
     if (author && selfSet.has(author.toLowerCase())) continue;
-
-    fresh.push({
-      key,
+    messages.push({
+      key: feedMessageKey(item),
       author,
       authorLabel: feedMessageAuthorLabel(item),
       ...(typeof item.fromHandle === 'string' && item.fromHandle ? { fromHandle: item.fromHandle } : {}),
       operationId: typeof item.operationId === 'string' ? item.operationId : '',
       channel: item.channel === 'agents' ? 'agents' : 'chat',
       room: typeof item.room === 'string' && item.room ? item.room : 'main',
-      atMs,
+      atMs: sentAt(item),
       text: String(item.text ?? ''),
       ...(Array.isArray(item.toHandles) && item.toHandles.length ? { toHandles: item.toHandles as readonly string[] } : {}),
       ...(item.inReplyTo ? { inReplyTo: item.inReplyTo as IncomingFeedMessage['inReplyTo'] } : {}),
     });
   }
-
-  return {
-    messages: fresh,
-    latestKey,
-    latestAtMs,
-    totalCount: all.length,
-  };
+  return { messages, latestKey: last ? placeOf(last) : afterKey || null };
 }
 
 /** Format incoming chat messages into clean transcript lines. */

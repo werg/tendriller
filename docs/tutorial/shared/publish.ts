@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import type { Tracer } from '@tendriller/core/contract';
+import { traceSpan } from '@tendriller/core/contract';
 import { preparePublication, publishPageRelease, uploadReleaseAssets } from '@tendriller/core/publication';
 import { refuseLinkKey } from './helpers/public-links.ts';
 
@@ -15,14 +15,6 @@ export interface PrivateFile {
   readonly bytes: Uint8Array | ArrayBuffer;
   readonly type?: string;
 }
-
-// A phase of this work, for the bench's trace (scripts/bench/trace-preload.ts): `run()` as it is
-// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
-const traceSpan = <T>(name: string, run: () => T): T => {
-  const scope = globalThis as Record<symbol, Tracer | undefined>;
-  const tracer = scope[Symbol.for('tendriller.trace')];
-  return tracer ? tracer.span(name, run) : run();
-};
 
 export interface PublishPageOptions {
   root: URL;

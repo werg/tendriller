@@ -156,6 +156,7 @@ export function mountTunnelPreview(
   let bridgePort: MessagePort | null = null;
   let bridgeNonce: string | null = null;
   let bridgeOrigin: string | null = null;
+  const openResponses = new Map<string, AbortController>(); // the bridge's request id -> its response
   const openWsMap = new Map<string, ReturnType<ReturnType<typeof createTunnelClient>['openWebSocket']>>();
   let destroyed = false;
 
@@ -276,6 +277,7 @@ export function mountTunnelPreview(
   function teardownConnection(): void {
     for (const ws of openWsMap.values()) { try { ws.close(); } catch {} }
     openWsMap.clear();
+    openResponses.clear(); // the client's close ends each
     if (bridgePort) { try { bridgePort.close(); } catch {} bridgePort = null; }
     if (client) { try { client.close(); } catch {} client = null; }
     bridgeNonce = null;
@@ -383,23 +385,40 @@ export function mountTunnelPreview(
         const m = msgEv.data as BridgeMessage | null | undefined;
         if (!m || bridgePort !== port) return;
         if (m.t === 'http_req') {
+          const abort = new AbortController();
+          openResponses.set(m.id, abort);
+          let answered = false;
           try {
-            const res = await connected.fetch({
+            const res = await connected.stream({
               method: m.method,
               path: m.path,
               headers: m.headers,
               body: m.body,
+              signal: abort.signal,
             });
+            answered = true;
             updateStatusPill();
             if (res.error || res.status >= 500) {
               recordError({ kind: `HTTP ${res.status}`, message: `${m.method} ${m.path}`, path: m.path });
             }
-            const bodyCopy = res.body instanceof Uint8Array ? res.body.slice() : new Uint8Array(0);
-            post({ t: 'http_res', id: m.id, status: res.status, headers: res.headers, body: bodyCopy }, [bodyCopy.buffer]);
+            post({ t: 'http_res', id: m.id, status: res.status, headers: res.headers });
+            const reader = res.body.getReader();
+            for (let part = await reader.read(); !part.done; part = await reader.read()) {
+              const data = part.value.slice();
+              post({ t: 'http_data', id: m.id, data }, [data.buffer]);
+            }
+            post({ t: 'http_end', id: m.id });
           } catch (err) {
-            const errBytes = new TextEncoder().encode((err as Error).message || 'Tunnel request failed');
-            post({ t: 'http_res', id: m.id, status: 504, headers: [['content-type', 'text/plain; charset=utf-8']], body: errBytes }, [errBytes.buffer]);
-          }
+            if (abort.signal.aborted) return; // The app wanted no more of it
+            const message = (err as Error).message || 'Tunnel request failed';
+            if (!answered) {
+              post({ t: 'http_res', id: m.id, status: 504, headers: [['content-type', 'text/plain; charset=utf-8']] });
+              post({ t: 'http_data', id: m.id, data: new TextEncoder().encode(message) });
+            }
+            post({ t: 'http_end', id: m.id, ...(answered ? { error: message } : {}) });
+          } finally { openResponses.delete(m.id); }
+        } else if (m.t === 'http_cancel') {
+          openResponses.get(m.id)?.abort();
         } else if (m.t === 'ws_open') {
           const handle = connected.openWebSocket(m.path, m.protocols, {
             onOpen: ({ protocol }) => post({ t: 'ws', id: m.id, ev: 'open', protocol }),

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tendriller code check</title><link rel="stylesheet" href="style.css"></head>
+<body class="popup"><main>
+<section id="verdict" data-state="none" role="status"><h1 id="title"></h1><ul id="details"></ul></section>
+<dl id="facts" hidden>
+  <dt>Page</dt><dd id="page"></dd>
+  <dt>Files that match</dt><dd id="files"></dd>
+  <dt>Signed release</dt><dd id="release"></dd>
+  <dt>Release log final through</dt><dd id="cut"></dd>
+</dl>
+<p><button id="again" hidden>Load again from the network and check</button> <button id="settings" class="plain">Settings</button></p>
+<h2>What this can’t tell you</h2>
+<p id="about-copies" hidden><strong>This is the weaker check.</strong> This browser doesn’t show extensions the code that a page ran. The extension fetches a second copy and compares that, and it blocks nothing. A host that wants to deceive you could serve you one thing and the extension another. Firefox can check the code itself.</p>
+<p id="about-bytes" hidden>The code is compared as the page gets it, and what doesn’t match is blocked.</p>
+<ul>
+  <li>Code that a page makes while it runs, from <code>data:</code> or <code>blob:</code> addresses, such as the app’s own Worker on a verified page, never comes as a response and is not checked here. The signed code that starts it has to check it.</li>
+  <li>The page’s title, its settings and which log it opens come from the host.</li>
+  <li>Other extensions can change a page after this check.</li>
+</ul>
+</main><script type="module" src="popup.js"></script></body></html>

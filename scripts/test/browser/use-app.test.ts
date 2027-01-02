@@ -142,22 +142,22 @@ test("a public page's link makes a private page that starts its source over that
   }
 });
 
-test('`tendril source upstreams` adds, checks, updates and removes an upstream', { timeout: 600_000 }, async () => {
-  const upstreams = (...args: string[]) => node([cli, 'source', 'upstreams', 'mine', ...args]);
+test('`tendril source upstream` adds, checks, updates and removes an upstream', { timeout: 600_000 }, async () => {
+  const upstream = (verb: string, ...args: string[]) => node([cli, 'source', 'upstream', verb, 'mine', ...args]);
   await node([join(app, 'setup.ts'), 'new', 'mine', '--template', 'notes', '--name', 'Mine', '--agent-handle', 'use-app-mine']);
   await node([join(app, 'setup.ts'), 'init', 'mine']);
-  const added = (await upstreams('add', notes, '--as', 'notes-kit', '--update', 'auto')) as { upstream: { pin: string } };
+  const added = (await upstream('add', notes, '--as', 'notes-kit', '--update', 'auto')) as { upstream: { pin: string } };
   assert.equal(added.upstream.pin, pushed.commitSha);
   const manifest = async () => JSON.parse(await readFile(join(app, 'pages/mine/tendril.json'), 'utf8')) as { upstream?: UpstreamEntry[] };
   assert.deepEqual((await manifest()).upstream?.map(({ as, pin, update }) => ({ as, pin, update })), [{ as: 'notes-kit', pin: pushed.commitSha, update: 'auto' }]);
-  assert.equal(((await upstreams('--check')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'current');
+  assert.equal(((await upstream('list', '--check')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'current');
 
   await writeFile(join(app, 'pages/notes/EXTRA.md'), 'More\n');
   const next = (await node([cli, 'source', 'push', 'notes', '--snapshot', 'pages/notes', '--message', 'More'])) as { commitSha: string };
-  assert.equal(((await upstreams('update', '--check')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'available');
-  assert.equal(((await upstreams('update', '--auto')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'updated');
+  assert.equal(((await upstream('update', '--check')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'available');
+  assert.equal(((await upstream('update', '--auto')) as { upstreams: Array<{ status: string }> }).upstreams[0].status, 'updated');
   assert.equal((await manifest()).upstream?.[0].pin, next.commitSha, 'the folder follows the update');
-  assert.match(JSON.stringify(await upstreams('files')), /upstreams\/notes-kit\/EXTRA\.md/u);
-  await upstreams('remove', 'notes-kit');
+  assert.match(JSON.stringify(await upstream('files')), /upstreams\/notes-kit\/EXTRA\.md/u);
+  await upstream('remove', 'notes-kit');
   assert.equal((await manifest()).upstream, undefined);
 });

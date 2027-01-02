@@ -6,7 +6,7 @@
 //   applies the verified build in-browser with zero bundler and zero agent, preserving all local
 //   encrypted state, devices & keys, and arming a 45s boot-failure rollback watchdog.
 // - Diverged (local commits or incompatible reducer migration): hands off cleanly to an agent
-//   ("Ask agent to prepare update") or copies the command that starts it: `tendril source upstreams <slug> update`
+//   ("Ask agent to prepare update") or copies the command that starts it: `tendril source upstream update <slug>`
 //   (merges the newer source; published to the `upgrade-upstream` branch for review), or for a Home `tendril source checkout <slug>`.
 // - Viewing an `upgrade-*` preview branch: mounts a sticky Preview Bar with offline source diff,
 //   1-click "Approve & land on main", and inline-confirmed "Discard preview".
@@ -33,6 +33,7 @@ import type {
   UpstreamSpec,
   UpstreamWatchState,
 } from '@tendriller/core/upstream';
+import { errorMessage } from './access-feedback.ts';
 import { askAbout, pageChat } from '../ui/ask.ts';
 import { badge, copyButton, el, icon, toast } from '../ui/design.ts';
 
@@ -186,7 +187,7 @@ export function mountUpgradePreviewBar(
           if (typeof onPromoted === 'function') await onPromoted(res);
           else setTimeout(() => navigateToMainBranch(transport), 500);
         } catch (err) {
-          const message = (err as { message?: string } | null | undefined)?.message;
+          const message = errorMessage(err);
           toast(message || 'Could not promote preview branch', { tone: 'danger' });
           statusText.textContent = message || 'Promotion failed.';
           approveBtn.disabled = false;
@@ -220,7 +221,7 @@ export function mountUpgradePreviewBar(
               if (typeof onDiscarded === 'function') await onDiscarded(res);
               else setTimeout(() => navigateToMainBranch(transport), 350);
             } catch (err) {
-              toast((err as { message?: string } | null | undefined)?.message || 'Could not discard preview', { tone: 'danger' });
+              toast(errorMessage(err) || 'Could not discard preview', { tone: 'danger' });
               busy = false;
               confirmingDiscard = false;
               renderDiscardControl();
@@ -321,7 +322,7 @@ export function mountRollbackControl(
                   if (typeof onRolledBack === 'function') await onRolledBack(res, target);
                   else setTimeout(() => location.reload(), 500);
                 } catch (err) {
-                  toast((err as { message?: string } | null | undefined)?.message || 'Rollback failed', { tone: 'danger' });
+                  toast(errorMessage(err) || 'Rollback failed', { tone: 'danger' });
                   busy = false;
                   confirmingRoot = null;
                   void refresh();
@@ -402,7 +403,7 @@ export function mountBootRollbackPrompt(
         if (typeof onRolledBack === 'function') await onRolledBack(res, prev);
         else setTimeout(() => location.reload(), 450);
       } catch (err) {
-        status.textContent = (err as { message?: string } | null | undefined)?.message || 'Rollback failed.';
+        status.textContent = errorMessage(err) || 'Rollback failed.';
         btn.disabled = false;
       }
     },
@@ -508,7 +509,7 @@ export function mountUpstreamUpdateBanner(
       : remote?.revision != null ? `v${remote.revision}` : 'latest';
     const commitTag = remote?.sourceCommit ? remote.sourceCommit.slice(0, 7) : '';
     // A Home release holds built files and no source, so a changed Home is updated in a checkout
-    const cliCmd = `tendril source ${inspection.upstream?.kind === 'home-bundle' ? `checkout ${slug || '<slug>'}` : `upstreams ${slug || '<slug>'} update`}`;
+    const cliCmd = `tendril source ${inspection.upstream?.kind === 'home-bundle' ? `checkout ${slug || '<slug>'}` : `upstream update ${slug || '<slug>'}`}`;
 
     const dismissBtn = el('button.ds-btn.ghost.sm', {
       type: 'button',
@@ -598,7 +599,7 @@ export function mountUpstreamUpdateBanner(
                 if (typeof ask === 'function') toast('Asked an agent to prepare the update as a preview.');
                 else askBtn.disabled = false;
               } catch (err) {
-                toast((err as { message?: string } | null | undefined)?.message || 'Could not reach an agent', { tone: 'danger' });
+                toast(errorMessage(err) || 'Could not reach an agent', { tone: 'danger' });
                 askBtn.disabled = false;
               }
             },
@@ -668,7 +669,7 @@ export function mountUpstreamUpdateBanner(
             if (typeof onUpgraded === 'function') await onUpgraded(result, verified);
             else setTimeout(() => location.reload(), 600);
           } catch (err) {
-            const message = (err as { message?: string } | null | undefined)?.message;
+            const message = errorMessage(err);
             pinStatus.textContent = message || 'Verification failed.';
             toast(message || 'Manifest verification failed', { tone: 'danger' });
             verifyBtn.disabled = false;

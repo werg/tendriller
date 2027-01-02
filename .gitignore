@@ -21,8 +21,9 @@ dist/
 .tendriller-hub
 .tendriller/hub.local.json
 
-# Build outputs: the runtime identity and the generated deploy configs
+# Build outputs: the runtime identity, the approval host's site and the generated deploy configs
 server/src/runtime-release.json
+server/src/webcat-site.json
 server/*.deploy.jsonc
 
 # Artifacts too large for git, fetched by scripts/fetch-artifacts.mjs (test/artifacts/external.json)

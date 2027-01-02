@@ -17,6 +17,7 @@
  *   });
  * }
  */
+import { bytesToBase64, serverSentEvents } from '@tendriller/core/codec';
 
 export interface PageAiCallOptions {
   readonly signal?: AbortSignal;
@@ -48,15 +49,6 @@ export interface PageAiTranscribeOptions extends PageAiCallOptions {
   readonly prompt?: string;
   readonly model?: string;
   readonly provider?: string;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
 }
 
 function normalizeBase(base: string): string {
@@ -140,44 +132,17 @@ export function createPageAi(options: PageAiOptions = {}) {
         err.code = data?.error?.code || 'page_ai_failed';
         throw err;
       }
-      if (!res.body || typeof res.body.getReader !== 'function') {
-        return (await res.json()) as Record<string, unknown>;
-      }
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-      let currentEvent = 'message';
+      if (!res.body) return (await res.json()) as Record<string, unknown>;
       let donePayload: Record<string, unknown> | null = null;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let nl = buf.indexOf('\n');
-        while (nl >= 0) {
-          const line = buf.slice(0, nl).trimEnd();
-          buf = buf.slice(nl + 1);
-          nl = buf.indexOf('\n');
-          if (!line) {
-            currentEvent = 'message';
-            continue;
-          }
-          if (line.startsWith('event:')) {
-            currentEvent = line.slice(6).trim();
-            continue;
-          }
-          if (!line.startsWith('data:')) continue;
-          const raw = line.slice(5).trim();
-          if (!raw) continue;
-          let parsed: Record<string, unknown>;
-          try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
-          const ev = { type: currentEvent, ...parsed };
-          if (typeof onEvent === 'function') onEvent(ev);
-          if (currentEvent === 'done') donePayload = parsed;
-          if (currentEvent === 'error') {
-            const err = new Error(String(parsed.message || 'Page AI stream error')) as Error & { code?: string };
-            err.code = String(parsed.code || 'stream_failed');
-            throw err;
-          }
+      for await (const { event, data } of serverSentEvents(res.body)) {
+        let parsed: Record<string, unknown>;
+        try { parsed = JSON.parse(data) as Record<string, unknown>; } catch { continue; }
+        onEvent?.({ type: event, ...parsed });
+        if (event === 'done') donePayload = parsed;
+        if (event === 'error') {
+          const err = new Error(String(parsed.message || 'Page AI stream error')) as Error & { code?: string };
+          err.code = String(parsed.code || 'stream_failed');
+          throw err;
         }
       }
       // What came before a stream broke off is not the answer

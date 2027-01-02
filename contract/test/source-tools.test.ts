@@ -38,4 +38,19 @@ test('source_read returns text or base64, and source_commit passes its operation
     { dryRunReducer: async (path, source) => { dry = [path, source]; } },
   );
   assert.deepEqual(dry, ['r.mjs', 'export {}']);
+  await assert.rejects(runSourceTool(
+    'source_commit',
+    repo(calls),
+    { patch: { 'r.ts': 'export {}' }, message: 'm', operationId: 'op-4', dryRunReducerPath: 'r.ts' },
+    { dryRunReducer: async () => {} },
+  ), { code: 'dry_run_unavailable', message: /TypeScript/u });
+});
+
+test('source_commit takes a binary file as base64', async () => {
+  const calls: unknown[][] = [];
+  await runSourceTool('source_commit', repo(calls), { patch: { 'a.png': { base64: 'iVBORwA=' } }, message: 'm', operationId: 'op-1' });
+  assert.deepEqual((calls[0]![1] as { patch: unknown }).patch, { 'a.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0]) });
+  for (const file of [{ base64: 'not base64' }, { base64: 'AA==', more: 1 }, {}]) {
+    await assert.rejects(runSourceTool('source_commit', repo(calls), { patch: { 'a.png': file }, message: 'm', operationId: 'op-2' }), { code: 'invalid_arguments' });
+  }
 });

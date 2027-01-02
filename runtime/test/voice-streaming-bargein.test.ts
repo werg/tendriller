@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.ts';
 import { SpeechTextChunker, sanitizeForSpeech } from '../src/voice/speech-streamer.ts';
-import { BargeInDetector, isLikelySelfEcho, isStopOnlyCommand } from '../src/voice/barge-in.ts';
+import { BargeInDetector, BargeInMonitor, isLikelySelfEcho, isStopOnlyCommand } from '../src/voice/barge-in.ts';
 import { ChatStreamController } from '../src/utility/chat-streams.ts';
 import type { SpeechOutputStream } from '../src/voice/types.ts';
 
@@ -532,4 +532,69 @@ test('a relay that thinks for long stays visible and interruptible; a silent sig
     assert.equal(relay.signal.aborted, true);
     h.controller.dispose();
   } finally { mock.timers.reset(); }
+});
+
+test('talking over the room silences a reply to somebody else and interrupts only the replies to this person', async () => {
+  const log: string[] = [];
+  const signals: string[] = [];
+  const controller = new ChatStreamController({
+    getRoom: () => 'main',
+    isOwnMessage: author => author === 'me',
+    isAutoSpeak: () => true,
+    openSpeechStream: async () => recordingStream(log),
+    speakText: text => { log.push(`speak:${text}`); return true; },
+    sendInterruptSignal(payload) { signals.push(String(payload.messageOperationId)); },
+    onChange() {},
+  });
+  controller.handleSignalFrame('agent', 'codex', { messageOperationId: 'theirs', messageAuthor: 'them', text: 'For them', seq: 1 });
+  controller.handleSignalFrame('agent', 'codex', { messageOperationId: 'mine', messageAuthor: 'me', text: 'For me', seq: 1 });
+  await tick();
+  assert.equal(controller.interruptAll('user_speech'), 1);
+  assert.deepEqual(signals, ['mine']);
+  assert.equal(log.filter(entry => entry === 'abort').length, 2, 'both stop being spoken here');
+  assert.equal(controller.hasActiveStreams, false);
+  controller.handleSignalFrame('agent', 'codex', { messageOperationId: 'theirs', messageAuthor: 'them', text: 'For them, and more', seq: 2 });
+  assert.equal(controller.snapshot().find(stream => stream.replyTo === 'theirs')?.text, 'For them, and more');
+  controller.handleDurableAgentMessage({ id: 'm', replyTo: 'theirs', senderHandle: 'codex', role: 'agent', text: 'For them, and more.' }, true);
+  await tick();
+  assert.equal(log.some(entry => entry.startsWith('speak:')), false, 'the saved message is not read out after all');
+  controller.dispose();
+});
+
+test('the barge-in monitor holds the microphone lease for as long as it can hold a stream', async () => {
+  const track = { readyState: 'live', stop() { this.readyState = 'ended'; } };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  let released = 0, grant!: (value: unknown) => void;
+  const lease = { release() { released++; }, settled: Promise.resolve() };
+  class Node { port = { postMessage() {}, close() {}, onmessage: null }; connect() {} disconnect() {} }
+  class Context {
+    state = 'running'; destination = {}; audioWorklet = { addModule: async () => {} };
+    async resume() {} async close() {}
+    createMediaStreamSource() { return new Node(); }
+  }
+  const names = ['window', 'navigator', 'AudioWorkletNode'] as const;
+  const before = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const provide = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  provide('window', { AudioContext: Context });
+  provide('AudioWorkletNode', Node);
+  provide('navigator', { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } });
+  try {
+    const microphone: boolean[] = [];
+    const monitor: BargeInMonitor = new BargeInMonitor({
+      acquire: async () => lease, onMicrophone: () => microphone.push(monitor.microphoneActive),
+      onDuck() {}, onInterrupt() {}, getOutputLevel: () => 0, isOutputSpeaking: () => true,
+    });
+    const first = monitor.start('/worklet.js'); await tick();
+    monitor.stop(); await tick();
+    assert.equal(released, 0, 'the permission request is still open');
+    grant(stream); assert.equal(await first, false);
+    assert.equal(track.readyState, 'ended'); assert.equal(released, 1); assert.deepEqual(microphone, []);
+    track.readyState = 'live';
+    const second = monitor.start('/worklet.js'); await tick(); grant(stream);
+    assert.equal(await second, true); assert.equal(released, 1);
+    monitor.stop();
+    assert.equal(track.readyState, 'ended'); assert.equal(released, 2); assert.deepEqual(microphone, [true, false]);
+  } finally {
+    names.forEach((name, index) => { const was = before[index]; if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name); });
+  }
 });

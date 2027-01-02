@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 
 import { buildVfsCasWriteFacts, readDriveListText, registerVfsCasAdapter, resolveVfsBlobUploader } from '../../contract/vfs-write-tree.ts';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.ts';
-import type { OsFileEntry, VfsStat } from '../../session/os-bridge-types.d.mts';
+import type { OsFileEntry, VfsStat } from '../../session/os-bridge.ts';
 import { fake } from './helpers/fake.ts';
 
 function makeTar(files: Record<string, string | Uint8Array>): Buffer {

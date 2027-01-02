@@ -334,7 +334,8 @@ function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] 
       else if (kind === '>&' && from === '2' && target === '1') errors = 'join';
       else if (kind === '>' && from === '2' && target === '/dev/null') errors = 'drop';
       // A `>(…)` would be gone before the command's output is written
-      else if (/^(?:>>?|>\|)$/u.test(kind!) && (from === '' || from === '1') && target !== '' && !/^[<>]\(/u.test(target)) outputs.push({ to: kind as ShellOutput['to'], target: word(i + all.length, to) });
+      // After `2>&1`, which sends errors to where the output went until then
+      else if (errors !== 'join' && /^(?:>>?|>\|)$/u.test(kind!) && (from === '' || from === '1') && target !== '' && !/^[<>]\(/u.test(target)) outputs.push({ to: kind as ShellOutput['to'], target: word(i + all.length, to) });
       else return null;
       i = to;
       continue;

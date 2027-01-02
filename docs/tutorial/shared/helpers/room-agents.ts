@@ -1,3 +1,4 @@
+import { serverSentEvents } from '@tendriller/core/codec';
 import type { PageSession } from '@tendriller/core/page-session';
 import type { BootFetch } from './boot-fetch.ts';
 import { pageApiBase } from './page-api.ts';
@@ -82,69 +83,51 @@ async function consumeSseCloudReply(
   onEvent?: (event: CloudStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<CloudAnswer | null> {
-  const reader = res.body?.getReader();
-  if (!reader) return null;
-  const dec = new TextDecoder();
-  let buf = '';
-  let currentEvent = 'message';
+  if (!res.body) return null;
+  const events = serverSentEvents(res.body);
   let fullText = '';
   let donePayload: CloudReply | null = null;
   let interrupted = false;
   try {
     for (;;) {
-      if (signal?.aborted) {
-        void reader.cancel().catch(() => {});
-        return { answer: fullText, interrupted: true };
-      }
-      const chunk = await reader.read().catch((err: unknown) => {
+      if (signal?.aborted) return { answer: fullText, interrupted: true };
+      const next = await events.next().catch((err: unknown) => {
         if (signal?.aborted) throw err;
         return null;
       });
-      if (!chunk || chunk.done) break;
-      const { value } = chunk;
-      buf += dec.decode(value, { stream: true });
-      let nl = buf.indexOf('\n');
-      while (nl >= 0) {
-        const line = buf.slice(0, nl).trimEnd();
-        buf = buf.slice(nl + 1);
-        nl = buf.indexOf('\n');
-        if (!line) { currentEvent = 'message'; continue; }
-        if (line.startsWith('event:')) { currentEvent = line.slice(6).trim(); continue; }
-        if (!line.startsWith('data:')) continue;
-        const raw = line.slice(5).trim();
-        if (!raw) continue;
-        let parsed: Record<string, unknown>;
-        try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
-        if (currentEvent === 'delta') {
-          const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
-          // `text` is the whole reply so far: a turn that starts a new message replaces what was shown.
-          fullText = typeof parsed.text === 'string' ? parsed.text : fullText + delta;
-          onEvent?.({ type: 'delta', delta, text: fullText });
-        } else if (currentEvent === 'thinking') {
-          onEvent?.({ type: 'thinking', delta: typeof parsed.delta === 'string' ? parsed.delta : undefined, text: typeof parsed.text === 'string' ? parsed.text : undefined });
-        } else if (currentEvent === 'tool') {
-          onEvent?.({ type: 'tool', tool: typeof parsed.tool === 'string' ? parsed.tool : undefined, status: typeof parsed.status === 'string' ? parsed.status : undefined });
-        } else if (currentEvent === 'start') {
-          onEvent?.({ type: 'start' });
-        } else if (currentEvent === 'done') {
-          donePayload = parsed as CloudReply;
-          const finalText = typeof parsed.reply === 'string' ? parsed.reply : fullText;
-          if (finalText) fullText = finalText;
-          onEvent?.({ type: 'done', text: fullText });
-        } else if (currentEvent === 'interrupted') {
-          interrupted = true;
-          if (typeof parsed.text === 'string' && parsed.text) fullText = parsed.text;
-          onEvent?.({ type: 'interrupted', text: fullText });
-        } else if (currentEvent === 'error') {
-          const code = typeof parsed.code === 'string' ? parsed.code : '';
-          const msg = reasons[code] ?? (typeof parsed.message === 'string' && parsed.message ? parsed.message : 'The cloud agent could not respond.');
-          onEvent?.({ type: 'error' });
-          throw Error(msg);
-        }
+      if (!next || next.done) break;
+      const { event, data } = next.value;
+      let parsed: Record<string, unknown>;
+      try { parsed = JSON.parse(data) as Record<string, unknown>; } catch { continue; }
+      if (event === 'delta') {
+        const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
+        // `text` is the whole reply so far: a turn that starts a new message replaces what was shown.
+        fullText = typeof parsed.text === 'string' ? parsed.text : fullText + delta;
+        onEvent?.({ type: 'delta', delta, text: fullText });
+      } else if (event === 'thinking') {
+        onEvent?.({ type: 'thinking', delta: typeof parsed.delta === 'string' ? parsed.delta : undefined, text: typeof parsed.text === 'string' ? parsed.text : undefined });
+      } else if (event === 'tool') {
+        onEvent?.({ type: 'tool', tool: typeof parsed.tool === 'string' ? parsed.tool : undefined, status: typeof parsed.status === 'string' ? parsed.status : undefined });
+      } else if (event === 'start') {
+        onEvent?.({ type: 'start' });
+      } else if (event === 'done') {
+        donePayload = parsed as CloudReply;
+        const finalText = typeof parsed.reply === 'string' ? parsed.reply : fullText;
+        if (finalText) fullText = finalText;
+        onEvent?.({ type: 'done', text: fullText });
+      } else if (event === 'interrupted') {
+        interrupted = true;
+        if (typeof parsed.text === 'string' && parsed.text) fullText = parsed.text;
+        onEvent?.({ type: 'interrupted', text: fullText });
+      } else if (event === 'error') {
+        const code = typeof parsed.code === 'string' ? parsed.code : '';
+        const msg = reasons[code] ?? (typeof parsed.message === 'string' && parsed.message ? parsed.message : 'The cloud agent could not respond.');
+        onEvent?.({ type: 'error' });
+        throw Error(msg);
       }
     }
   } finally {
-    reader.releaseLock();
+    await events.return();
   }
   if (interrupted) return { answer: fullText, interrupted: true };
   return donePayload ? answerOf(donePayload, requestId) : null;

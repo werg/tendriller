@@ -139,10 +139,12 @@ const result = await conns.invoke(connectionId, localStorage.getItem(`tendril:kc
 
 Best for team workspaces where every admitted teammate shares a single Linear/GitHub/Notion/Slack integration and teammates are admitted/offboarded automatically via GitHub Org/Team or Google Workspace domain.
 
-1. **Include `pageConnectionCommands` & `pageConnectionQueries` in your Chronolog application definition** (`docs/tutorial/shared/helpers/connections.ts`):
+1. **Include `pageConnectionCommands` & `pageConnectionQueries` in your Chronolog application definition, and bind their topic** (`docs/tutorial/shared/helpers/connections.ts`):
 ```js
 import { defineApplication } from '@chronolog/peer-session';
-import { pageConnectionCommands, pageConnectionQueries } from '@tendriller/kit/helpers/connections';
+import {
+  pageConnectionBindings, pageConnectionCommands, pageConnectionImports, pageConnectionQueries,
+} from '@tendriller/kit/helpers/connections';
 
 export const definition = defineApplication({
   id: 'team-sprint-board',
@@ -150,6 +152,9 @@ export const definition = defineApplication({
   commands: { ...yourCommands, ...pageConnectionCommands },
   queries: { ...yourQueries, ...pageConnectionQueries },
 });
+// The reducer and the topic the setup module binds (`connections/page-key`)
+export const imports = { ...yourImports, ...pageConnectionImports };
+export const topics = { ...yourTopics, ...pageConnectionBindings };
 ```
 
 2. **Re-key `K_conn` after a removal.** `rekeyAllPageConnections` (page) and `rekeyPageConnectionsForAgent` (agent) rotate every `page`-custody `K_conn` on the host and store each new key with `setPageConnectionKey`. The page Worker (`servePageWorker`) and `openNativePage` do not call them on their own: call one after a member is removed (for example after `admission.remove`), passing the epoch you record:

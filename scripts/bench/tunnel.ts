@@ -189,7 +189,7 @@ export async function runTunnelBench() {
     const served = pageClient(owner);
     const visiting = pageClient(peer);
     server = serveLocalTunnel(served, { port, tunnelId: 'bench-tunnel', announceIntervalMs: 60_000 });
-    client = createTunnelClient(visiting, { peer: served.identity.publicKey, tunnelId: 'bench-tunnel', timeoutMs: 30_000 });
+    client = createTunnelClient(visiting, { peer: served.identity.id, tunnelId: 'bench-tunnel', timeoutMs: 30_000 });
 
     // Warmup discovery + keypair generation
     const warm = await client.fetch({ method: 'GET', path: '/small' });
@@ -258,9 +258,9 @@ export async function runTunnelBench() {
     const wsRtt = await measureWsRtt(client);
 
     // Direct WebRTC DataChannel fast path (`app:tunnel:bench-direct`)
-    const link = createDirectPeerPair(served.identity.publicKey, visiting.identity.publicKey);
+    const link = createDirectPeerPair(served.identity.id, visiting.identity.id);
     directServer = serveLocalTunnel(served, { port, tunnelId: 'bench-direct', peers: link.peersA, announceIntervalMs: 60_000 });
-    directClient = createTunnelClient(visiting, { peer: served.identity.publicKey, tunnelId: 'bench-direct', peers: link.peersB, timeoutMs: 30_000 });
+    directClient = createTunnelClient(visiting, { peer: served.identity.id, tunnelId: 'bench-direct', peers: link.peersB, timeoutMs: 30_000 });
     const warmDirect = await directClient.fetch({ method: 'GET', path: '/small' });
     if (warmDirect.status !== 200 || warmDirect.transport !== 'webrtc') throw new Error(`Direct warmup failed: ${warmDirect.status}/${warmDirect.transport}`);
 

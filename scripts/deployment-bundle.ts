@@ -12,9 +12,9 @@ import { verifyReleaseArtifacts, type ReleaseArtifact, type ReleaseManifest } fr
 import { linkBuiltPackages } from './lib/link-packages.ts';
 import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
-// The only paths a sealed deployment contains. runtime-release.json is a gitignored
-// build output that source-bundled Workers import.
-const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json'];
+// The only paths a sealed deployment contains. runtime-release.json and webcat-site.json are
+// gitignored build outputs that source-bundled Workers import.
+const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json', 'server/src/webcat-site.json'];
 // The shell runner's Worker (dist/shell) has an archive of its own: who runs the service on their own machine has no use for
 // it, and it would take the deployment past the size that released CLIs accept of one artifact.
 const SHELL = { role: 'shell', file: 'tendriller-shell.tgz', path: 'dist/shell' } as const;

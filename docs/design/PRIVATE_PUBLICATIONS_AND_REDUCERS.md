@@ -117,8 +117,8 @@ A page declares how it publishes under `publication` (a mode string or an object
 
 ## Where it lives
 
-- Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.ts`, re-exported
-  by `session/private-publication.ts`: publish, unpublish, open, copy, capture, routes and the default branch), `contract/sandbox-package.ts`
+- Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.ts`:
+  publish, unpublish, open, copy, capture, routes and the default branch), `contract/sandbox-package.ts`
   (`generateEncryptedPublicShell`, `packageEncryptedSandboxBuild`), the page Worker's `privatePub.*`
   extension (`docs/tutorial/shared/helpers/page-worker.ts`), the shell and loader
   (`docs/tutorial/shared/helpers/private-shell.ts`, `private-app-loader.ts`), and the build

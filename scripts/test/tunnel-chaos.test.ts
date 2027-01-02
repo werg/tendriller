@@ -57,10 +57,10 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
   let backpressureInjected = 0;
   let duplicatesInjected = 0;
 
-  const makeSession = (publicKey: string): TunnelSession & { close(): void; signals: TunnelSession['signals'] } => {
+  const makeSession = (id: string): TunnelSession & { close(): void; signals: TunnelSession['signals'] } => {
     const ac = new AbortController();
     return {
-      identity: { publicKey },
+      id,
       signal: ac.signal,
       // The page log's authority, as `session.can(capability, principal)` answers it
       can(capability: string, author: string): boolean {
@@ -74,7 +74,7 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
             backpressureInjected++;
             throw Object.assign(new Error('Simulated backpressure'), { code: 'SIGNAL_BACKPRESSURE' });
           }
-          const frame: SignalFrame = { topic, payload: structuredClone(payload), authorId: publicKey as PrincipalId, ttlMs };
+          const frame: SignalFrame = { topic, payload: structuredClone(payload), authorId: id as PrincipalId, ttlMs };
           const deliver = (): void => {
             const delay = maxJitterMs > 0 ? Math.floor(rng() * maxJitterMs) : 0;
             const sendNow = (): void => {
@@ -98,7 +98,7 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
           const queue: SignalFrame[] = [];
           const wakes: (() => void)[] = [];
           const entry = {
-            owner: publicKey,
+            owner: id,
             topics: Array.isArray(topics) ? [...topics] : [topics],
             push(frame: SignalFrame) { queue.push(frame); wakes.splice(0).forEach(fn => fn()); },
           };
@@ -177,10 +177,10 @@ test('Chaos Storm 1: reordered/duplicated/jittered multi-chunk HTTP + backpressu
   const port = (httpServer.address() as AddressInfo).port;
   t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = '1'.repeat(3904);
-  const c1Key = '2'.repeat(3904);
-  const c2Key = '3'.repeat(3904);
-  const c3Key = '4'.repeat(3904);
+  const hostKey = '1'.repeat(64);
+  const c1Key = '2'.repeat(64);
+  const c2Key = '3'.repeat(64);
+  const c3Key = '4'.repeat(64);
   const members: Record<string, MemberEntry> = {
     [hostKey]: { reader: true, writer: true, administrator: true },
     [c1Key]: { reader: true, writer: true },
@@ -255,6 +255,11 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
         return;
       }
       if (req.url === '/huge') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': 200 * 1024 });
+        res.end(Buffer.alloc(200 * 1024, 0x41));
+        return;
+      }
+      if (req.url === '/huge-chunked') {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
         res.end(Buffer.alloc(200 * 1024, 0x41));
         return;
@@ -270,8 +275,8 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
   const port = (upstream.address() as AddressInfo).port;
   t.after(() => new Promise<void>(resolve => upstream.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(3904);
-  const clientKey = 'b'.repeat(3904);
+  const hostKey = 'a'.repeat(64);
+  const clientKey = 'b'.repeat(64);
   const bus = createChaosSignalBus({
     [hostKey]: { reader: true, writer: true, administrator: true },
     [clientKey]: { reader: true, writer: true },
@@ -320,6 +325,8 @@ test('Chaos Storm 2: 48-req & 20-WS overload shedding, hanging 504, oversized 50
   assert.equal(hung.status, 504);
   assert.equal(huge.status, 502);
   assert.equal(huge.error, 'TUNNEL_RESPONSE_TOO_LARGE');
+  // One that did not say its size has started by the time it is too large: it breaks off
+  await assert.rejects(client.fetch({ path: '/huge-chunked' }), { code: 'TUNNEL_RESPONSE_TOO_LARGE' });
 
   // 3. Fire 20 simultaneous WebSockets (> MAX_CONCURRENT_WS = 16) -> excess cleanly closed with 4429!
   const wsCloses: CloseInfo[] = [];
@@ -357,9 +364,9 @@ test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) +
   const port = (httpServer.address() as AddressInfo).port;
   t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(3904);
-  const aliceKey = 'b'.repeat(3904);
-  const bobKey = 'c'.repeat(3904);
+  const hostKey = 'a'.repeat(64);
+  const aliceKey = 'b'.repeat(64);
+  const bobKey = 'c'.repeat(64);
   const members: Record<string, MemberEntry> = {
     [hostKey]: { reader: true, writer: true, administrator: true },
     [aliceKey]: { reader: true, writer: true },

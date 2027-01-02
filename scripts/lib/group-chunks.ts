@@ -246,17 +246,29 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots
     const groups = bySignature.get(signature) ?? [];
     bySignature.set(signature, groups);
     const single = groupOf.get(file) as string[];
-    const joined = groups.find(group => {
+    // Join it where the public entries download the least for it. The first group with room would do too, but
+    // spends their budgets on files they do not need, and leaves later files alone that belong together.
+    let best: string[] | null = null;
+    let least = Infinity;
+    for (const group of groups) {
       // Two groups joined by a path through a third would make a cycle once joined.
-      if (reaches(group, single) || reaches(single, group)) return false;
+      if (reaches(group, single) || reaches(single, group)) continue;
       group.push(file);
       groupOf.set(file, group);
-      if (needs.every(need => cost(need.file) <= need.limit)) return true;
+      let bytes = 0;
+      for (const need of needs) {
+        const whole = cost(need.file);
+        bytes = whole <= need.limit ? bytes + whole : Infinity;
+        if (bytes >= least) break;
+      }
       group.pop();
       groupOf.set(file, single);
-      return false;
-    });
-    if (!joined) groups.push(single);
+      if (bytes < least) { best = group; least = bytes; }
+    }
+    if (best) {
+      best.push(file);
+      groupOf.set(file, best);
+    } else groups.push(single);
   }
   return { groups: [...bySignature.values()].flat().filter(group => group.length > 1), ordered };
 }

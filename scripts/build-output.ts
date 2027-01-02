@@ -17,7 +17,7 @@ import { linkBuiltPackages } from './lib/link-packages.ts';
 import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
 const root = resolve(import.meta.dirname, '..');
-export const BUILD_OUTPUTS = ['dist', 'server/public', 'server/src/runtime-release.json'];
+export const BUILD_OUTPUTS = ['dist', 'server/public', 'server/src/runtime-release.json', 'server/src/webcat-site.json'];
 
 /** sha256 of every file under the outputs (links by target), keyed by repository-relative path. */
 export function outputDigests(base: string): Record<string, string> {

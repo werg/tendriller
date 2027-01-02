@@ -31,8 +31,9 @@ try {
     });
   }
   const { showVerified } = await import('../vendor/verified-app/tab.js');
-  // A page's money is somebody's passkey's, and the window that signs for it is the service's
-  const approval = verified?.currency === undefined || !configuration.serviceOrigin ? undefined : new URL('/passkey/approve', String(configuration.serviceOrigin)).href;
+  // A page's money is somebody's passkey's, and the window that signs for it is the platform's, on an origin of its own or the service's
+  const windowOrigin = window.__TENDRIL__?.approvalOrigin ?? configuration.serviceOrigin;
+  const approval = verified?.currency === undefined || !windowOrigin ? undefined : new URL('/passkey/approve', String(windowOrigin)).href;
   const fallback = new URLSearchParams(location.search).get('fallback') === '1';
   await showVerified(place, session as unknown as VerifiedSession, {
     ...(verified?.theme ? { theme: verified.theme } : {}),

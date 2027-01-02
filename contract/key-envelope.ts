@@ -1,5 +1,7 @@
 // Application-owned key handoffs use Chronolog's mandatory ML-KEM-768 HPKE suite.
 // Purpose and recipient context are authenticated; no classical-only envelope is accepted.
+import { fromBase64Url, toBase64Url } from './codec.ts';
+
 export interface KeyEnvelope {
   readonly v: 1;
   readonly alg: 'ML-KEM-768/HKDF-SHA256/AES-256-GCM';
@@ -25,16 +27,10 @@ const domainBytes = (domain: string, context: string): { info: Uint8Array; aad: 
   return { info, aad: encode(JSON.stringify([domain, context])) };
 };
 
-const toBase64url = (bytes: Uint8Array): string => {
-  let raw = '';
-  for (const byte of bytes) raw += String.fromCharCode(byte);
-  return btoa(raw).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
-};
-
-const fromBase64url = (text: string): Uint8Array => {
+const ciphertextBytes = (text: string): Uint8Array => {
   if (typeof text !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(text)) throw new TypeError('Invalid key envelope ciphertext');
-  const bytes = Uint8Array.from(atob(text.replace(/-/gu, '+').replace(/_/gu, '/')), c => c.charCodeAt(0));
-  if (toBase64url(bytes) !== text || bytes.length < 16) throw new TypeError('Invalid key envelope ciphertext');
+  const bytes = fromBase64Url(text);
+  if (toBase64Url(bytes) !== text || bytes.length < 16) throw new TypeError('Invalid key envelope ciphertext');
   return bytes;
 };
 
@@ -51,7 +47,7 @@ export async function sealKeyBytes(
   try {
     const { hpkeSealBase, hexToBytes, bytesToHex } = await import('./chronolog-keys.ts');
     const sealed = await hpkeSealBase(hexToBytes(publicKey), plaintext, info, aad);
-    return { v: 1, alg: KEY_ENVELOPE_ALGORITHM, enc: bytesToHex(sealed.encapsulatedKey), ct: toBase64url(sealed.ciphertext) };
+    return { v: 1, alg: KEY_ENVELOPE_ALGORITHM, enc: bytesToHex(sealed.encapsulatedKey), ct: toBase64Url(sealed.ciphertext) };
   } finally { plaintext.fill(0); }
 }
 
@@ -78,7 +74,7 @@ export async function openKeyBytes(
     throw new TypeError('Invalid ML-KEM-768 key envelope');
   }
   const { info, aad } = domainBytes(domain, context);
-  const ciphertext = fromBase64url(env.ct);
+  const ciphertext = ciphertextBytes(env.ct);
   const encapsulation = env.enc;
   const seed = privateKey.slice();
   try {

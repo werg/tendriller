@@ -4,7 +4,7 @@ Use Node 24 or newer, `node scripts/fetch-artifacts.ts` (the artifacts too large
 
 | Command | Result |
 | --- | --- |
-| `npm run build` | Build and package SDK, runtime and generic participant engine. Also writes the untracked `server/src/runtime-release.json`, so run it before `npm run typecheck` or the server tests in a fresh checkout |
+| `npm run build` | Build and package SDK, runtime and generic participant engine. Also writes the untracked `server/src/runtime-release.json` and `server/src/webcat-site.json`, so run it before `npm run typecheck` or the server tests in a fresh checkout |
 | `npm run build:tools` | Package the session CLI, authored-file packer and explicit preview against built public artifacts |
 | `npm run build:sea` | Build the self-contained single-file executable for this platform from the verified `build:artifacts` output and the pinned Node (`dist/sea/tendriller-sea-<os>-<arch>-<version>.tgz` and the unpacked `tendril-<os>-<arch>`; multi-call `tendril` + `git-remote-tendril`, zero Node/`node_modules` at runtime). Releases carry one per platform as the `sea-<os>-<arch>` role; see [tools artifacts](tools/ARTIFACTS.md) |
 | `npm run build:artifacts` | Build all public archives |

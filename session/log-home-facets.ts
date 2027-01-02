@@ -50,7 +50,12 @@ import { confirmMemberKeys } from './log-member-keys.ts';
 import type { LogApplicationSession, LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
 
 /** Decrypted vault secrets in Worker RAM (never stored plaintext on-log). */
-export type StoredHomeVault = HomeVaultState & { readonly accountId: string; readonly handle: string | null };
+export type StoredHomeVault = HomeVaultState & {
+  readonly accountId: string;
+  readonly handle: string | null;
+  /** The one key whose Membership Roll this vault proves from. */
+  readonly rollSignerPublicKeyHex: string;
+};
 
 /**
  * On-log double-encrypted `vault` state: outer Chronolog `vault` group + inner ML-KEM-768 HPKE
@@ -59,6 +64,7 @@ export type StoredHomeVault = HomeVaultState & { readonly accountId: string; rea
 export interface SealedHomeVaultRecord {
   version: 1;
   rollLogId: string;
+  rollSignerPublicKeyHex: string;
   seat: number;
   accountId: string;
   handle: string | null;
@@ -345,6 +351,7 @@ export function homeFacetsExtensions(
       return {
         version: 1,
         rollLogId: raw.rollLogId,
+        rollSignerPublicKeyHex: raw.rollSignerPublicKeyHex,
         seat: raw.seat,
         accountId: raw.accountId,
         handle: raw.handle ?? null,
@@ -421,6 +428,7 @@ export function homeFacetsExtensions(
     await writeTopic(app, 'vault', 'set', {
       version: 1,
       rollLogId: vault.rollLogId,
+      rollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
       seat: vault.seat,
       accountId: vault.accountId,
       handle: vault.handle ?? null,
@@ -449,6 +457,15 @@ export function homeFacetsExtensions(
     return vault;
   };
 
+  /** The seats `bundle`, which the key pinned in the vault must have signed: a bundle names its own signer, which proves nothing. */
+  const ofTheRoll = (vault: StoredHomeVault, bundle: PublicSeatsBundle | undefined, whenMissing = ''): PublicSeatsBundle => {
+    if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', whenMissing);
+    if (bundle.point.signerPublicKeyHex !== vault.rollSignerPublicKeyHex) {
+      throw refused('ROLL_SIGNER_UNTRUSTED', 'This Membership Roll is not signed with the key this vault was started with.');
+    }
+    return bundle;
+  };
+
   /** Ensure `principalHex` holds `keys:<vaultGroup>` (explicit per-device grant for vault provers). */
   async function grantVaultAccess(principalHex: string): Promise<void> {
     const group = vaultGroupOf();
@@ -475,13 +492,18 @@ export function homeFacetsExtensions(
     const subject = deviceSubjectOf(principalHex);
     const matching = [...regs.grants.values()].filter(g => g.subject === subject && g.target === target);
     if (matching.length === 0) return;
-    await app.session.submitAuthority(matching.map(g => ({
+    const res = await app.session.submitAuthority(matching.map(g => ({
       relation: 'revoke_grant' as const,
       subject: g.subject,
       role: g.role,
       target: g.target,
     })));
+    if (res.ok !== true) throw refused(res.code || 'VAULT_REVOKE_FAILED', `Could not take back vault access: ${res.code}`);
   }
+
+  /** As `revokeVaultAccess`, for a rotation: the new secrets go to the other devices whether or not this works, so it says what stopped it. */
+  const vaultAccessLeft = (principalHex: string): Promise<string | null> =>
+    revokeVaultAccess(principalHex).then(() => null, error => (error as { code?: string })?.code ?? 'VAULT_REVOKE_FAILED');
 
   function currentTierOf(self: DeviceIdentity, state: StoredHomeFacetsState): 'revoked' | 'daily_delegated' | 'vault_prover' {
     const rec = state.devices[self.deviceId];
@@ -540,6 +562,7 @@ export function homeFacetsExtensions(
     const vault: StoredHomeVault = {
       version: 1,
       rollLogId: raw.rollLogId,
+      rollSignerPublicKeyHex: raw.rollSignerPublicKeyHex,
       seat: raw.seat,
       accountId: raw.accountId,
       handle: raw.handle ?? null,
@@ -619,6 +642,7 @@ export function homeFacetsExtensions(
       vault: vault ? {
         version: vault.version,
         rollLogId: vault.rollLogId,
+        rollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
         seat: vault.seat,
         accountId: vault.accountId,
         handle: vault.handle ?? null,
@@ -655,6 +679,8 @@ export function homeFacetsExtensions(
 
   async function initVault(input: {
     rollLogId: string;
+    /** The key the Roll signs with, as its operator publishes it: a Roll signed with any other is refused from then on. */
+    rollSignerPublicKeyHex: string;
     seat: number;
     accountId: string;
     handle?: string | null;
@@ -664,6 +690,9 @@ export function homeFacetsExtensions(
   }) {
     if (!input || typeof input.rollLogId !== 'string' || !input.rollLogId.trim() || !Number.isSafeInteger(input.seat) || input.seat < 0 || typeof input.accountId !== 'string' || !input.accountId.trim()) {
       throw refused('VAULT_INIT_INVALID', 'rollLogId, non-negative seat, and accountId are required to initialize the vault.');
+    }
+    if (!HEX_PUB.test(input.rollSignerPublicKeyHex ?? '')) {
+      throw refused('VAULT_INIT_INVALID', 'rollSignerPublicKeyHex is required: the public key the Membership Roll is signed with (3904 hex digits).');
     }
     if (!app.can('admin')) throw refused('VAULT_ACCESS_REQUIRED', 'Use a Home administrator device to initialize the vault.');
     if (!canInitVault(readFacets(), await readVault())) {
@@ -696,6 +725,7 @@ export function homeFacetsExtensions(
       {
         version: 1,
         rollLogId,
+        rollSignerPublicKeyHex: input.rollSignerPublicKeyHex,
         seat: input.seat,
         accountId,
         handle,
@@ -795,7 +825,7 @@ export function homeFacetsExtensions(
       await requireVaultHolder();
       await grantVaultAccess(principalHex);
     } else if ((await holdsVault()) && principalHex !== app.id) {
-      await revokeVaultAccess(principalHex).catch(() => {});
+      await revokeVaultAccess(principalHex);
     }
 
     const selfDemoting = isSelf && input.tier === 'daily_delegated';
@@ -1004,9 +1034,7 @@ export function homeFacetsExtensions(
     if (!facet || facet.kind !== 'zk_pseudonym') {
       throw refused('FACET_NOT_ZK', `Facet ${input.facetId} is not a zk_pseudonym facet.`);
     }
-    const bundle = input.publicSeatsBundle;
-    if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'Minting seasonal delegations takes the Membership Roll public seats bundle.');
-    const trustedSigner = bundle.point.signerPublicKeyHex;
+    const bundle = ofTheRoll(vault, input.publicSeatsBundle, 'Minting seasonal delegations takes the Membership Roll public seats bundle.');
 
     await prepareZkRuntime();
     const self = await getSelfDevice();
@@ -1091,7 +1119,7 @@ export function homeFacetsExtensions(
             seasonEndMs: input.seasonEndMs,
             audience: input.audience ?? AUDIENCE_CURRENT_MEMBER,
             publicSeatsBundle: bundle,
-            trustedRollSignerPublicKeyHex: trustedSigner,
+            trustedRollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
             secrets,
             validAtMs: now,
           });
@@ -1142,9 +1170,7 @@ export function homeFacetsExtensions(
   }): Promise<ZkDeviceRevocationProof> {
     const vault = await requireVaultState();
     const cur = readFacets();
-    const bundle = input.publicSeatsBundle;
-    if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'A revocation proof takes the Membership Roll public seats bundle.');
-    const trustedSigner = bundle.point.signerPublicKeyHex;
+    const bundle = ofTheRoll(vault, input.publicSeatsBundle, 'A revocation proof takes the Membership Roll public seats bundle.');
     await prepareZkRuntime();
     const home = buildHomeIdentity(app.logId, vault, cur);
     const secrets = importHomeVaultState(vault);
@@ -1156,7 +1182,7 @@ export function homeFacetsExtensions(
         targetDeviceKeyIdHex: input.targetDeviceKeyIdHex,
         audience: input.audience ?? AUDIENCE_CURRENT_MEMBER,
         publicSeatsBundle: bundle,
-        trustedRollSignerPublicKeyHex: trustedSigner,
+        trustedRollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
         rotatedSecrets: secrets,
         validAtMs: input.validAtMs ?? nowMs(),
       });
@@ -1183,6 +1209,7 @@ export function homeFacetsExtensions(
   } = {}) {
     const self = await getSelfDevice();
     const vault = await requireVaultState();
+    const bundle = input.publicSeatsBundle ? ofTheRoll(vault, input.publicSeatsBundle) : null;
     const now = input.validAtMs ?? nowMs();
     const preState = readFacets();
     const removedDevice = input.removeDeviceId ? preState.devices[input.removeDeviceId] ?? null : null;
@@ -1197,11 +1224,12 @@ export function homeFacetsExtensions(
       }
     }
 
+    let accessLeft: string | null = null;
     const rotated = rotateVaultChangingSecret(vault, now);
     try {
       if (input.removeDeviceId && removedDevice) {
         if (removedDevice.principalHex !== app.id) {
-          await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
+          accessLeft = await vaultAccessLeft(removedDevice.principalHex);
         }
         await writeTopic(app, 'access/facets', 'revoke_device', {
           deviceId: input.removeDeviceId,
@@ -1211,9 +1239,8 @@ export function homeFacetsExtensions(
 
       await writeSealedVault(
         {
+          ...vault,
           ...rotated.vault,
-          accountId: vault.accountId,
-          handle: vault.handle ?? null,
         },
         self,
         readFacets(),
@@ -1221,15 +1248,13 @@ export function homeFacetsExtensions(
       );
 
       const revocationProofs: ZkDeviceRevocationProof[] = [];
-      const bundle = input.publicSeatsBundle ?? null;
       if (bundle && input.place && input.seasonEndMs !== undefined) {
         const postState = readFacets();
-        const trustedSigner = bundle.point.signerPublicKeyHex;
         const targetFacets = input.facetIds
           ? [...input.facetIds]
           : Object.values(postState.facets).filter(f => f.kind === 'zk_pseudonym').map(f => f.facetId);
         await prepareZkRuntime();
-        const home = buildHomeIdentity(app.logId, { ...rotated.vault, accountId: vault.accountId, handle: vault.handle ?? null }, postState);
+        const home = buildHomeIdentity(app.logId, { ...vault, ...rotated.vault }, postState);
         for (const facetId of targetFacets) {
           const targetKey = input.targetDeviceKeyIdHex ?? removedKeysByFacet.get(facetId);
           if (!targetKey) continue;
@@ -1240,7 +1265,7 @@ export function homeFacetsExtensions(
             targetDeviceKeyIdHex: targetKey,
             audience: input.audience ?? AUDIENCE_CURRENT_MEMBER,
             publicSeatsBundle: bundle,
-            trustedRollSignerPublicKeyHex: trustedSigner,
+            trustedRollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
             rotatedSecrets: rotated.secrets,
             validAtMs: now,
           });
@@ -1254,6 +1279,8 @@ export function homeFacetsExtensions(
         newChangingDigestHex: bytesToHex(rotated.newChangingDigest),
         lastingGeneration: rotated.vault.lastingGeneration,
         revokedDeviceId: input.removeDeviceId ?? null,
+        /** Why the removed device still has its access to the vault's key group, if it has: the new secrets are not sealed to it. */
+        accessLeft,
         revocationProofs,
       };
     } finally {
@@ -1273,11 +1300,12 @@ export function homeFacetsExtensions(
     const preState = readFacets();
     const removedDevice = input.removeDeviceId ? preState.devices[input.removeDeviceId] ?? null : null;
 
+    let accessLeft: string | null = null;
     const rotated = rotateVaultLastingSecret(vault, now);
     try {
       if (input.removeDeviceId && removedDevice) {
         if (removedDevice.principalHex !== app.id) {
-          await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
+          accessLeft = await vaultAccessLeft(removedDevice.principalHex);
         }
         await writeTopic(app, 'access/facets', 'revoke_device', {
           deviceId: input.removeDeviceId,
@@ -1287,9 +1315,8 @@ export function homeFacetsExtensions(
 
       await writeSealedVault(
         {
+          ...vault,
           ...rotated.vault,
-          accountId: vault.accountId,
-          handle: vault.handle ?? null,
         },
         self,
         readFacets(),
@@ -1305,6 +1332,8 @@ export function homeFacetsExtensions(
         newLastingDigestHex: bytesToHex(rotated.newLastingDigest),
         lastingGeneration: rotated.vault.lastingGeneration,
         revokedDeviceId: input.removeDeviceId ?? null,
+        /** Why the removed device still has its access to the vault's key group, if it has: the new secrets are not sealed to it. */
+        accessLeft,
         clearedDelegations: true,
       };
     } finally {
@@ -1384,9 +1413,10 @@ export function homeFacetsExtensions(
     // Path 1: Vault Prover with direct proving role
     if ((await holdsVault()) && device.tier === 'vault_prover' && grant.role === 'prover') {
       const vault = await requireVaultState();
-      const bundle = input.publicSeatsBundle;
-      if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'Signing in with a pseudonym takes the Membership Roll public seats bundle, which Home has no way to get.');
-      const trustedSigner = challenge.trustedRollSignerPublicKeyHex || bundle.point.signerPublicKeyHex;
+      const bundle = ofTheRoll(vault, input.publicSeatsBundle, 'Signing in with a pseudonym takes the Membership Roll public seats bundle, which Home has no way to get.');
+      if (challenge.trustedRollSignerPublicKeyHex !== vault.rollSignerPublicKeyHex) {
+        throw refused('ROLL_SIGNER_UNTRUSTED', 'This place goes by a Membership Roll that is not the one of this vault.');
+      }
       const effSeason = input.season ?? defaultSeason(now);
       const effSeasonEndMs = input.seasonEndMs ?? (now + WEEK_MS);
       await prepareZkRuntime();
@@ -1406,7 +1436,7 @@ export function homeFacetsExtensions(
           seasonEndMs: effSeasonEndMs,
           audience: challenge.audience || AUDIENCE_CURRENT_MEMBER,
           publicSeatsBundle: bundle,
-          trustedRollSignerPublicKeyHex: trustedSigner,
+          trustedRollSignerPublicKeyHex: vault.rollSignerPublicKeyHex,
           secrets,
           validAtMs: now,
         });

@@ -11,6 +11,7 @@
 //      Hard-interrupts TTS + active chat stream and hands pre-roll + onset PCM directly into
 //      speech capture (or stops silently if the user only said a stop command like "stop"/"wait").
 
+import type { MicrophoneSession } from "./microphone.ts";
 import { PCM_FRAME, PCM_RATE } from "./pcm.ts";
 
 export type BargeInStage = "idle" | "suspect" | "confirmed";
@@ -347,8 +348,12 @@ export class BargeInDetector {
 
 export interface BargeInMonitorHandlers {
   onDuck(ducked: boolean): void;
-  /** Called on confirmed barge-in; `stream` is the already-live AEC MediaStream handed off without teardown. */
-  onInterrupt(payload: { preRollPcm: Float32Array; stream: MediaStream | null }): void;
+  /** Take the origin's microphone lease, before the microphone is asked for. */
+  acquire(signal: AbortSignal): Promise<MicrophoneSession>;
+  /** The microphone was opened or closed here. */
+  onMicrophone?(): void;
+  /** Called on confirmed barge-in: the live AEC MediaStream and its lease now belong to the callee. */
+  onInterrupt(payload: { preRollPcm: Float32Array; stream: MediaStream | null; lease: MicrophoneSession | null }): void;
   onLevel?(level: number): void;
   getOutputLevel(): number;
   isOutputSpeaking(): boolean;
@@ -362,6 +367,8 @@ export interface BargeInMonitorHandlers {
 export class BargeInMonitor {
   private active = false;
   private generation = 0;
+  private abort: AbortController | null = null;
+  private lease: MicrophoneSession | null = null;
   private context: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
@@ -386,7 +393,10 @@ export class BargeInMonitor {
 
     const gen = ++this.generation;
     this.active = true;
+    const abort = this.abort = new AbortController();
     this.detector.reset(true);
+    /** The lease while no stream is kept here; a stop in that time gives it back once the request has settled. */
+    let lease: MicrophoneSession | null = null;
 
     try {
       const ctx = this.context = new AudioCtx({ latencyHint: "interactive" });
@@ -395,6 +405,8 @@ export class BargeInMonitor {
       if (gen !== this.generation) return false;
       if (ctx.state !== "running" || !ctx.audioWorklet) { this.stop(); return false; }
       await ctx.audioWorklet.addModule(workletUrl);
+      if (gen !== this.generation) return false;
+      lease = await this.handlers.acquire(abort.signal);
       if (gen !== this.generation) return false;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -405,6 +417,8 @@ export class BargeInMonitor {
         return false;
       }
       this.stream = stream;
+      this.lease = lease;
+      lease = null;
       const source = this.source = ctx.createMediaStreamSource(stream);
       const worklet = this.worklet = new AudioWorkletNode(ctx, "tendriller-voice-pcm", {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit",
@@ -428,40 +442,42 @@ export class BargeInMonitor {
           } else if (res.event === "interrupt") {
             const preRollPcm = res.preRollPcm ?? this.detector.snapshotCapturedPcm();
             // Hand off the live AEC MediaStream directly (zero teardown / zero second getUserMedia gap!).
-            const liveStream = this.handoffStream();
-            this.handlers.onInterrupt({ preRollPcm, stream: liveStream });
+            this.handlers.onInterrupt({ preRollPcm, ...this.handoff() });
           }
         }
       };
       source.connect(worklet);
       worklet.connect(ctx.destination);
       worklet.port.postMessage({ type: "capture", enabled: true, sequence: seq });
+      this.handlers.onMicrophone?.();
       return true;
     } catch {
       if (gen === this.generation) this.stop();
       return false;
-    }
+    } finally { lease?.release(); }
   }
 
   /** Detach the worklet/AudioContext while keeping the live MediaStream open for zero-gap capture handoff. */
-  handoffStream(): MediaStream | null {
-    const live = this.stream;
-    this.stream = null;
+  private handoff(): { stream: MediaStream | null; lease: MicrophoneSession | null } {
+    const { stream, lease } = this;
+    this.stream = this.lease = null;
     this.teardownAudioGraph();
-    return live;
+    return { stream, lease };
   }
 
   stop(): void {
-    const live = this.stream;
-    this.stream = null;
-    this.teardownAudioGraph();
-    live?.getTracks().forEach(t => t.stop());
+    const { stream, lease } = this.handoff();
+    stream?.getTracks().forEach(t => t.stop());
+    lease?.release();
+    if (stream) this.handlers.onMicrophone?.();
   }
 
   private teardownAudioGraph(): void {
     if (!this.active && !this.worklet && !this.context) return;
     this.active = false;
     ++this.generation;
+    this.abort?.abort();
+    this.abort = null;
     this.detector.reset(true);
     try { this.worklet?.port.postMessage({ type: "close" }); this.worklet?.port.close(); this.worklet?.disconnect(); this.source?.disconnect(); } catch { /* ignore */ }
     this.worklet = null;

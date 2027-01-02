@@ -13,7 +13,7 @@ import { deviceLogIdentity } from '../../session/log-page.ts';
 import { forkExtensions, openForkSeed, type FamilyPlace, type ForkPrepareRequest } from '../../session/log-forks.ts';
 import { openPublicLog } from '../../session/log-public-reader.ts';
 import { admissionExtensions, type AccessLevel } from '../../session/log-admission.ts';
-import { initialReleaseBindings, privateReleaseExtensions, releasesTopic, type OpenedPrivateRelease, type PrivateRelease } from '../../session/private-publication.ts';
+import { initialReleaseBindings, privateReleaseExtensions, releasesTopic, type OpenedPrivateRelease, type PrivateRelease } from '../../contract/private-publication.ts';
 import { branchExtensions } from '../../session/publication.ts';
 import { rollbackToRelease } from '../../session/upstream.ts';
 import type { PageSession } from '../../session/page-session.ts';
@@ -254,6 +254,13 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
 
   // The reader asks for one log and verifies it: an id the page does not hold is refused
   await assert.rejects(openPublicLog(BASE, '0'.repeat(64), { fetch: anyone }));
+  // A host that stops answering after the genesis is not a page with nothing in it
+  let answered = 0;
+  const gone: typeof fetch = async (input, init) => {
+    if (answered++ > 0) throw new TypeError('fetch failed');
+    return anyone(input, init);
+  };
+  await assert.rejects(openPublicLog(BASE, parent.app.logId, { fetch: gone }), { code: 'PUBLIC_LOG_UNREAD' });
   const reader = await openPublicLog(BASE, parent.app.logId, { fetch: anyone });
   assert.equal(reader.app.isMember(), false);
   assert.equal((await reader.familyFacts({})).facts.length, 4, 'Every family command of the parent, verified');

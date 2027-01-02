@@ -37,6 +37,8 @@ export interface BrowserForkResult {
 
 export interface ForkHandoffReceiver {
   complete(info: { readonly logId: string }): void;
+  /** This page could not be opened: the source page stops waiting and says why. */
+  fail(error: unknown): void;
   close(): void;
 }
 
@@ -56,6 +58,15 @@ const PROTOCOL = 'tendriller/page-fork/v2';
 const HEX = /^[0-9a-f]{64}$/u;
 const requestId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9-]{8,96}$/u.test(value);
 const failure = (code: string, message = code): Error & { code: string } => Object.assign(Error(message), { code });
+/** What the other tab is told about an error, which it cannot receive itself. */
+const errorNotice = (error: unknown, code: string, message: string): { type: 'error'; code: string; message: string } => {
+  const given = error as { code?: unknown; message?: unknown } | null | undefined;
+  return {
+    type: 'error',
+    code: typeof given?.code === 'string' && given.code ? given.code : code,
+    message: typeof given?.message === 'string' && given.message ? given.message : message,
+  };
+};
 const channelName = (applicationId: string, id: string): string => `${PROTOCOL}:${applicationId}:${id}`;
 
 function handoffOf(configuration: Partial<BrowserForkConfiguration> | null | undefined): WireContracts['pageForkHandoff'] | null {
@@ -107,6 +118,9 @@ export function openForkHandoffReceiver(configuration?: Partial<BrowserForkConfi
         { ...identity, type: 'ready', logId, parentLogId: handoff.parentLogId, page_url: configuration.page_url },
         handoff.sourceOrigin,
       );
+    },
+    fail(error) {
+      source.postMessage({ ...errorNotice(error, 'PAGE_FORK_OPEN_FAILED', 'The new page could not open the copy.'), ...identity }, handoff.sourceOrigin);
     },
     close() {
       window.removeEventListener('message', receive);
@@ -188,10 +202,8 @@ export function createBrowserPageForkProvider({
         else resolve(value as BrowserForkResult);
       };
       const notifyPopupError = (error: unknown): void => {
-        const err = error as { code?: unknown; message?: unknown } | null | undefined;
-        const code = typeof err?.code === 'string' && err.code ? err.code : 'PAGE_FORK_PREPARE_FAILED';
-        const message = typeof err?.message === 'string' && err.message ? err.message : 'The source page could not prepare the copy.';
-        try { popup.postMessage({ ...expected, type: 'error', code, message }, targetOrigin); } catch { /* popup gone */ }
+        const notice = errorNotice(error, 'PAGE_FORK_PREPARE_FAILED', 'The source page could not prepare the copy.');
+        try { popup.postMessage({ ...expected, ...notice }, targetOrigin); } catch { /* popup gone */ }
       };
       const receive = async (event: MessageEvent): Promise<void> => {
         const data = event.data;
@@ -202,6 +214,11 @@ export function createBrowserPageForkProvider({
           data.requestId !== request.requestId ||
           data.applicationId !== allocated.application.id
         ) {
+          return;
+        }
+        if (data.type === 'error') {
+          const { code, message } = errorNotice(data, 'PAGE_FORK_OPEN_FAILED', 'The new page could not open the copy.');
+          finish(failure(code, message));
           return;
         }
         try {

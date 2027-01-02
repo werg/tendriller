@@ -263,6 +263,15 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal(checkFail.ok, false);
     assert.equal(checkFail.tests?.exitCode, 7);
 
+    // A domain module in TypeScript is loaded as the build compiled it, and one that imports the kit is not loaded alone
+    const loaded: [string, boolean][] = [];
+    const dryRunReducer = async (path: string, code: string) => { loaded.push([path, code.includes(': number')]); };
+    const { 'domain.mjs': _, ...rest } = seed, withDomain = (text: string) => ({ ...rest, 'domain.ts': encoder.encode(text) });
+    const typed = await runSourceCheck(app, { sourceFiles: withDomain('export const limit: number = 3;\n') }, { dryRunReducer });
+    assert.deepEqual([typed.reducerDryRun, loaded], [{ ok: true, path: 'domain.ts' }, [['domain.ts', false]]], JSON.stringify(typed));
+    const kitted = await runSourceCheck(app, { sourceFiles: withDomain("import { defineDomain } from '@tendriller/kit';\nexport default defineDomain;\n") }, { dryRunReducer });
+    assert.deepEqual([kitted.reducerDryRun, loaded.length], [undefined, 1]);
+
     // 3. A proposal: a branch of the source, published beside main (-> list -> diff -> promote -> discard)
     const propose = async (branch: string, text: string) => {
       const files = { ...seed, 'page.tsx': encoder.encode(`export const version: string = '${text}';\nexport function mount() { return version; }\n`) };

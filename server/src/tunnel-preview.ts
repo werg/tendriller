@@ -142,13 +142,14 @@ const BRIDGE_PATH = '/_tendril/tunnel-bridge.html';
 const SW_PATH = '/_tendril/tunnel-sw.js';
 const HTML_SHIM = ${JSON.stringify(PREVIEW_HTML_SHIM)};
 const MAX_CACHE_BYTES = 24 * 1024 * 1024;
+const MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024;
 
 let tunnelPort = null;
 let bridgeClientId = null;
 const appClients = new Set();
 let initialPath = null;
 let reqSeq = 0;
-const pending = new Map();
+const pending = new Map(); // request id -> { answer, timer, body }
 const memCache = new Map(); // path -> { status, headers, bytes, etag, size }
 let memCacheBytes = 0;
 
@@ -158,7 +159,6 @@ function clearCache() {
 }
 
 function cachePut(path, entry) {
-  if (entry.size > 4 * 1024 * 1024) return;
   const old = memCache.get(path);
   if (old) { memCacheBytes -= old.size; memCache.delete(path); }
   while (memCacheBytes + entry.size > MAX_CACHE_BYTES && memCache.size > 0) {
@@ -171,14 +171,62 @@ function cachePut(path, entry) {
   memCacheBytes += entry.size;
 }
 
+const SHIM_BYTES = new TextEncoder().encode(HTML_SHIM);
+// How much of a page may come before its <head>: past that the shim goes first
+const HEAD_SEARCH_BYTES = 64 * 1024;
+
+function joined(chunks) {
+  const out = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
+  let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+  return out;
+}
+
+// Where the shim goes: after the <head> tag, or -1 while none is here. Latin-1 gives each byte one character.
+function headEnd(bytes) {
+  const match = /<head\\b[^>]*>/i.exec(new TextDecoder('latin1').decode(bytes));
+  return match ? match.index + match[0].length : -1;
+}
+
 function injectHtmlShim(bytes) {
-  const html = new TextDecoder().decode(bytes);
-  const headMatch = /<head\\b[^>]*>/i.exec(html);
-  if (headMatch) {
-    const idx = headMatch.index + headMatch[0].length;
-    return new TextEncoder().encode(html.slice(0, idx) + HTML_SHIM + html.slice(idx));
-  }
-  return new TextEncoder().encode(HTML_SHIM + html);
+  const at = Math.max(0, headEnd(bytes));
+  return joined([bytes.subarray(0, at), SHIM_BYTES, bytes.subarray(at)]);
+}
+
+// The body of one response, as the tunnel brings it: the page's first bytes wait for its <head>
+// when it takes the shim, and keep(bytes) has the whole of it when it ended well and is small enough.
+function responseBody({ shim, keep, onCancel }) {
+  let output;
+  let start = shim ? [] : null;
+  let kept = keep ? [] : null;
+  let size = 0;
+  const stream = new ReadableStream({
+    start(controller) { output = controller; },
+    cancel() { output = null; onCancel(); },
+  });
+  const flushStart = () => {
+    if (!start) return;
+    output?.enqueue(injectHtmlShim(joined(start)));
+    start = null;
+  };
+  return {
+    stream,
+    data(bytes) {
+      size += bytes.byteLength;
+      if (kept) { if (size > MAX_CACHE_ENTRY_BYTES) kept = null; else kept.push(bytes); }
+      if (!start) { output?.enqueue(bytes); return; }
+      start.push(bytes);
+      const sofar = joined(start);
+      start = [sofar];
+      if (sofar.byteLength >= HEAD_SEARCH_BYTES || headEnd(sofar) >= 0) flushStart();
+    },
+    end(error) {
+      if (error) { output?.error(new TypeError(error)); return; }
+      flushStart();
+      output?.close();
+      if (kept) keep(joined(kept));
+    },
+  };
 }
 
 self.addEventListener('install', () => { self.skipWaiting(); });
@@ -206,12 +254,17 @@ self.addEventListener('message', ev => {
     tunnelPort = ev.ports[0];
     tunnelPort.onmessage = msgEv => {
       const m = msgEv.data;
-      if (!m || m.t !== 'http_res') return;
-      const waiter = pending.get(m.id);
+      const waiter = m && pending.get(m.id);
       if (!waiter) return;
-      pending.delete(m.id);
-      clearTimeout(waiter.timer);
-      waiter.resolve(m);
+      if (m.t === 'http_res') {
+        clearTimeout(waiter.timer);
+        waiter.body = waiter.answer(m);
+      } else if (m.t === 'http_data') {
+        waiter.body?.data(m.data);
+      } else if (m.t === 'http_end') {
+        pending.delete(m.id);
+        waiter.body?.end(m.error);
+      }
     };
     tunnelPort.start?.();
     ev.ports[1]?.postMessage({ t: 'bound' });
@@ -259,12 +312,47 @@ self.addEventListener('fetch', ev => {
     }
 
     const id = 'sw-' + (++reqSeq);
-    const res = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error('Tunnel response timed out'));
-      }, 35_000);
-      pending.set(id, { resolve, reject, timer });
+    const cancel = () => {
+      if (!pending.delete(id)) return;
+      try { tunnelPort.postMessage({ t: 'http_cancel', id }); } catch {}
+    };
+    return await new Promise(resolve => {
+      const refuse = message => {
+        cancel();
+        resolve(new Response(message, { status: 504, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
+      };
+      // For the response to start: a stream then goes on for as long as the app reads it
+      const timer = setTimeout(() => refuse('Tunnel response timed out'), 35_000);
+      // Called with the response's head; returns where its bytes go
+      const answer = res => {
+        const notModified = res.status === 304 && cached;
+        const headers = new Headers();
+        for (const [k, v] of (notModified ? cached.headers : res.headers || [])) {
+          try { headers.append(k, v); } catch {}
+        }
+        const html = /^text\\/html\\b/i.test(headers.get('content-type') || '') && method !== 'HEAD';
+        if (notModified) {
+          resolve(new Response(html ? injectHtmlShim(cached.bytes) : cached.bytes, { status: cached.status, headers }));
+          return null;
+        }
+        const status = typeof res.status === 'number' && res.status >= 200 && res.status <= 599 ? res.status : 502;
+        if (status === 204 || status === 205 || status === 304 || method === 'HEAD') {
+          resolve(new Response(null, { status, headers }));
+          return null;
+        }
+        const etag = headers.get('etag');
+        const cc = headers.get('cache-control') || '';
+        const keep = cacheable && status === 200 && !headers.has('set-cookie') && !headers.has('vary')
+          && !/no-store|private/i.test(cc) && (etag || /immutable/i.test(cc));
+        const body = responseBody({
+          shim: html,
+          keep: keep ? bytes => cachePut(path, { status, headers: res.headers || [], bytes, etag, size: bytes.byteLength }) : null,
+          onCancel: cancel,
+        });
+        resolve(new Response(body.stream, { status, headers }));
+        return body;
+      };
+      pending.set(id, { answer, timer, body: null });
       try {
         tunnelPort.postMessage(
           { t: 'http_req', id, method, path, headers: reqHeaders, body },
@@ -272,43 +360,9 @@ self.addEventListener('fetch', ev => {
         );
       } catch (err) {
         clearTimeout(timer);
-        pending.delete(id);
-        reject(err);
+        refuse(err.message || 'Tunnel request failed');
       }
-    }).catch(err => ({
-      status: 504,
-      headers: [['content-type', 'text/plain; charset=utf-8']],
-      body: new TextEncoder().encode(err.message || 'Tunnel request failed'),
-    }));
-
-    if (res.status === 304 && cached) {
-      const headers = new Headers(cached.headers);
-      let outBytes = cached.bytes;
-      if (/^text\\/html\\b/i.test(headers.get('content-type') || '')) outBytes = injectHtmlShim(outBytes);
-      return new Response(outBytes, { status: cached.status, headers });
-    }
-
-    const outHeaders = new Headers();
-    for (const [k, v] of (res.headers || [])) {
-      try { outHeaders.append(k, v); } catch {}
-    }
-    let outBytes = res.body instanceof Uint8Array ? res.body : new Uint8Array(res.body || 0);
-    const ct = outHeaders.get('content-type') || '';
-
-    if (cacheable && res.status === 200 && !outHeaders.has('set-cookie') && !outHeaders.has('vary')) {
-      const etag = outHeaders.get('etag');
-      const cc = outHeaders.get('cache-control') || '';
-      if (!/no-store|private/i.test(cc) && (etag || /immutable/i.test(cc))) {
-        cachePut(path, { status: res.status, headers: res.headers || [], bytes: outBytes.slice(), etag, size: outBytes.byteLength });
-      }
-    }
-
-    if (/^text\\/html\\b/i.test(ct) && method !== 'HEAD') {
-      outBytes = injectHtmlShim(outBytes);
-    }
-    const status = typeof res.status === 'number' && res.status >= 100 && res.status <= 599 ? res.status : 502;
-    const nullBody = status === 204 || status === 205 || status === 304 || method === 'HEAD';
-    return new Response(nullBody ? null : outBytes, { status, headers: outHeaders });
+    });
   })());
 });
 `;
@@ -386,7 +440,7 @@ html,body{margin:0;height:100%;background:#faf8f4;color:#141817;font:14px/1.45 -
     var ack = new MessageChannel();
     ch.port1.onmessage = function(ev) {
       var d = ev.data;
-      if (!d || d.t !== 'http_req' || !parentPort) return;
+      if (!d || (d.t !== 'http_req' && d.t !== 'http_cancel') || !parentPort) return;
       parentPort.postMessage(d, d.body ? [d.body.buffer] : []);
     };
     ch.port1.start();
@@ -418,8 +472,8 @@ html,body{margin:0;height:100%;background:#faf8f4;color:#141817;font:14px/1.45 -
       parentPort.onmessage = function(pe) {
         var m = pe.data;
         if (!m) return;
-        if (m.t === 'http_res' && swPort) {
-          swPort.postMessage(m, m.body ? [m.body.buffer] : []);
+        if ((m.t === 'http_res' || m.t === 'http_data' || m.t === 'http_end') && swPort) {
+          swPort.postMessage(m, m.data ? [m.data.buffer] : []);
         } else if (m.t === 'ws') {
           try { appFrame.contentWindow?.postMessage(Object.assign({ __tendrilTunnelOuter: 1 }, m), location.origin); } catch (_) {}
         } else if (m.t === 'nav_go' && typeof m.path === 'string' && m.path.startsWith('/') && !m.path.startsWith('//')) {

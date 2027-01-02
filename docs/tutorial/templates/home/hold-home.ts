@@ -4,12 +4,6 @@ import type { AdmissionState } from '@tendriller/core/log-admission';
 import { observeAdmission, waitingApprovalWords } from '@tendriller/kit/connection';
 import type { HomeSession, OpenHome } from './home-session.ts';
 
-export function errorMessageOf(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const msg = (error as { message?: unknown }).message;
-  return typeof msg === 'string' ? msg : undefined;
-}
-
 /** Home's admission on this device once it is known (the first state past opening). */
 function admission(session: HomeSession): Promise<AdmissionState> {
   return new Promise((resolve, reject) => {

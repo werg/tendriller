@@ -1,6 +1,7 @@
 import { answerHomeSignIn, type HomeSignInRequest } from '@tendriller/core/home-signin';
 import { adoptDesign, badge, el, icon } from '@tendriller/kit/ui/design';
-import { errorMessageOf, holdHome } from './hold-home.ts';
+import { errorMessage } from '@tendriller/kit/helpers/access-feedback';
+import { holdHome } from './hold-home.ts';
 import { openHome, type HomeFacetsStatus } from './home-session.ts';
 
 function formatCapsSummary(caps: object | null | undefined): string {
@@ -185,7 +186,7 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                   busy = false;
                   // The picker writes its own question to the status line: say what went wrong after it
                   await renderPicker().catch(rejectAssertion);
-                  status.textContent = errorMessageOf(err) || 'Could not sign in with that facet.';
+                  status.textContent = errorMessage(err) || 'Could not sign in with that facet.';
                 }
               },
             },
@@ -230,6 +231,6 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
     window.opener?.focus?.();
   } catch (error) {
     pickerSlot.replaceChildren(closeBtn);
-    status.textContent = errorMessageOf(error) || 'Sign-in could not be completed.';
+    status.textContent = errorMessage(error) || 'Sign-in could not be completed.';
   }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Type-check every authored TypeScript project: server, runtime, contract, tutorial (kit,
-// templates, consumers), tools (CLI, session, contract, scripts), tests, and strict (all shipped
+// templates, consumers), tools (CLI, session, contract, scripts), tests, the browser extension, and strict (all shipped
 // code with strict null checks), plus enforce the no-new-JS guardrail.
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -38,6 +38,7 @@ const projects: readonly { readonly name: string; readonly config: string }[] = 
   { name: 'tutorial', config: 'docs/tutorial/tsconfig.check.json' },
   { name: 'tools', config: 'tsconfig.tools.json' },
   { name: 'tests', config: 'tsconfig.tests.json' },
+  { name: 'extension', config: 'extension/tsconfig.json' },
 ];
 for (const { name, config } of projects) {
   const args = [

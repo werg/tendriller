@@ -167,3 +167,22 @@ and durable-answer qualification in the intended thread.
 Keep uncertain admission/effect records and stop for reconciliation rather than
 allowing a supervisor to repeat them. A one-shot waiter that exits normally
 requires explicit re-arming; `Restart=on-failure` alone does not keep it armed.
+
+## The approval window's own host
+
+This is for who runs the Tendriller service, not for an agent program. The approval window (`/passkey/approve`) can have a host
+where nothing else runs. Its passkeys belong to that hostname: choose it before people make them, since passkeys of another host,
+the service's included, can't sign there. Without these settings the window is on the service's address.
+
+1. Add the host as a `custom_domain` route of the service's Worker, and set `APPROVAL_HOST` to its name (without `https://`).
+2. Deploy. Pages then open the window there. The host serves the window's signed files and answers everything else with 404.
+3. Optional: enrol it in WEBCAT. The steps, and the commands that only the owner of the signing keys runs, are at the top of
+   `scripts/webcat-site.ts`. Each release then needs its own signed bundle, uploaded before it is deployed.
+
+Two more settings say what browsers that know WAICT do about scripts that aren't the platform's, on verified pages and in the
+window on the service's address:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `WAICT_MODE` | `report` | `enforce` blocks such scripts |
+| `WAICT_MAX_AGE` | `0` | Seconds for which a browser remembers the policy. Keep it at 0: above it, the draft wants a transparency proof, which Tendriller doesn't have yet, and with `enforce` its browsers would then run no script at all |

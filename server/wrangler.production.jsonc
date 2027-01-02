@@ -123,6 +123,8 @@
       }
     }
   ],
+  // APPROVAL_HOST (the approval window's own host) stays unset until its domain exists; it also needs a
+  // "custom_domain" route below. WAICT_MODE and WAICT_MAX_AGE default to report and 0 (docs/DEPLOYMENT_GUIDE.md).
   "vars": {
     "PUBLIC_BASE": "https://tendriller.dev",
     "PAGE_BASE_DOMAIN": "tendriller.site",

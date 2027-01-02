@@ -48,7 +48,7 @@ import type { SourceQueryAnswers, SourceReleases, SourceSession, SourceState } f
 import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.ts';
 import { auditPageBuild, claimPageBuild, verifyPageBuild } from './page-compute.ts';
 import type { VerifiedBuild } from './page-compute.ts';
-import type { PrivateReleasesState, PublishedPrivateRelease } from './private-publication.ts';
+import type { PrivateReleasesState, PublishedPrivateRelease } from '../contract/private-publication.ts';
 import {
   asLogSession,
   isPrivateSession,
@@ -641,7 +641,7 @@ export async function verifyReleaseBuild(
     readonly ref?: string | null;
   } = {},
 ) {
-  const { readPrivateReleases } = await import('./private-publication.ts');
+  const { readPrivateReleases } = await import('../contract/private-publication.ts');
   const isPrivate = isPrivateSession(session);
   let attestation: VerifiedBuildAttestation | null = null;
   let releaseTreeRoot: string | null = null;

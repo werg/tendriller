@@ -9,7 +9,7 @@ import type { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream
 import type { MenuItem } from '@tendriller/kit/ui/design';
 import type { createFeedbackTriagePanel } from './feedback-triage.ts';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
-import { accessFeedback, onlyWayIn } from '@tendriller/kit/helpers/access-feedback';
+import { accessFeedback, errorMessage, onlyWayIn } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountAgentAsks, mountCentralAccess, mountConnectedPageAccess, mountGovernance, mountHomeListNote } from '@tendriller/kit/helpers/home-access';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -261,8 +261,6 @@ interface HomeResponder {
   openPage(url: string, opts?: { logId?: string }): void;
 }
 
-const messageOf = (error: unknown): string | undefined =>
-  error && typeof error === 'object' ? ((error as { message?: unknown }).message as string | undefined) : undefined;
 const codeOf = (error: unknown): string | undefined =>
   error && typeof error === 'object' ? ((error as { code?: unknown }).code as string | undefined) : undefined;
 
@@ -579,7 +577,7 @@ const pageSheet = mountSheet({
             await refreshAccountOverview();
             pageSheet.close();
           } catch (err) {
-            toast(messageOf(err) || 'Could not start the page over', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not start the page over', { tone: 'danger' });
             startOverBtn.disabled = false;
           }
         },
@@ -704,7 +702,7 @@ const pageSheet = mountSheet({
                 await refreshAccountOverview();
               } catch (err) {
                 cb.checked = !cb.checked;
-                toast(messageOf(err) || 'Could not update agent access', { tone: 'danger' });
+                toast(errorMessage(err) || 'Could not update agent access', { tone: 'danger' });
               } finally { cb.disabled = false; }
             },
           });
@@ -741,7 +739,7 @@ const pageSheet = mountSheet({
             if (domainsData) void refreshDomainsData();
             pageSheet.close();
           } catch (err) {
-            subStatus.textContent = messageOf(err) || 'Could not update subdomain';
+            subStatus.textContent = errorMessage(err) || 'Could not update subdomain';
           } finally { saveSubBtn.disabled = false; }
         },
       }, 'Save');
@@ -756,7 +754,7 @@ const pageSheet = mountSheet({
             await refreshAccountOverview();
             pageSheet.close();
           } catch (err) {
-            toast(messageOf(err) || 'Could not remove subdomain', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not remove subdomain', { tone: 'danger' });
             clearSubBtn.disabled = false;
           }
         },
@@ -793,7 +791,7 @@ const pageSheet = mountSheet({
             if (created.open_url || created.page_url) window.open(created.open_url || created.page_url, '_blank', 'noopener');
             pageSheet.close();
           } catch (err) {
-            toast(messageOf(err) || 'Could not fork page', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not fork page', { tone: 'danger' });
             forkBtn.disabled = false;
           }
         },
@@ -829,7 +827,7 @@ const pageSheet = mountSheet({
             toast(`Deleted “${item.title}”`);
             await Promise.all([refreshAccountOverview(), renderDirectory()]);
           } catch (err) {
-            toast(messageOf(err) || 'Could not delete page', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not delete page', { tone: 'danger' });
             inlineDelBtn.disabled = false;
           }
         },
@@ -870,7 +868,7 @@ const pageSheet = mountSheet({
             inviteEmailIn.value = '';
             toast('Share invite link created');
           } catch (err) {
-            toast(messageOf(err) || 'Could not create invite link', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not create invite link', { tone: 'danger' });
           } finally { inviteBtn.disabled = false; }
         },
       }, icon('link'), el('span', 'Create invite link'));
@@ -905,7 +903,7 @@ const pageSheet = mountSheet({
               toast(res?.route?.directory_url ? `Moved to ${res.route.directory_url}` : `Transferred to @${teamSel.value}`);
               await refreshAccountOverview();
             } catch (err) {
-              toast(messageOf(err) || 'Could not transfer page', { tone: 'danger' });
+              toast(errorMessage(err) || 'Could not transfer page', { tone: 'danger' });
             } finally { transferBtn.disabled = false; }
           },
         }, 'Transfer to team');
@@ -943,7 +941,7 @@ const pageSheet = mountSheet({
               ),
             ));
           } catch (err) {
-            actBody.textContent = messageOf(err) || 'Could not load activity.';
+            actBody.textContent = errorMessage(err) || 'Could not load activity.';
           }
         },
       }, el('summary', 'Recent page activity'), actBody);
@@ -1043,7 +1041,7 @@ const addSheet = mountSheet({
           joinOut.replaceChildren(el('pre', issued.blurb || issued.code || ''), copyButton(issued.blurb || issued.code || '', { label: 'Copy invite' }));
           toast('Agent invitation ready');
         } catch (err) {
-          toast(messageOf(err) || 'Could not create agent invite', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not create agent invite', { tone: 'danger' });
         } finally { inviteAgentBtn.disabled = false; }
       },
     }, icon('plus'), el('span', 'Create agent join code')) : null;
@@ -1369,13 +1367,13 @@ function switchTab(next: string): void {
     releasesWrap.textContent = 'Opening release dashboard…';
     void import('./release-report.ts')
       .then(({ mountTeamReleases }) => mountTeamReleases(releasesWrap, scopeParam.slice(5), pageApiUrl('./_tendril/team/releases')))
-      .catch(error => { releasesWrap.textContent = messageOf(error) ?? ''; });
+      .catch(error => { releasesWrap.textContent = errorMessage(error) ?? ''; });
   }
   repositoriesWrap.hidden = next !== 'repositories';
   const opened = session;
   if (next === 'repositories' && opened) void import('./repositories.ts')
     .then(({ renderRepositories }) => renderRepositories(repositoriesWrap, opened))
-    .catch(error => { repositoriesWrap.textContent = messageOf(error) ?? ''; });
+    .catch(error => { repositoriesWrap.textContent = errorMessage(error) ?? ''; });
   templatesWrap.hidden = next !== 'templates';
   unlockWrap.hidden = next !== 'unlock';
   facetsWrap.hidden = next !== 'facets';
@@ -1405,7 +1403,7 @@ function switchTab(next: string): void {
           feedbackWrap.replaceChildren(feedbackPanel.element);
           void feedbackPanel.refresh();
         })
-        .catch(error => { feedbackWrap.textContent = messageOf(error) ?? ''; });
+        .catch(error => { feedbackWrap.textContent = errorMessage(error) ?? ''; });
     } else if (feedbackPanel) {
       void feedbackPanel.refresh();
     }
@@ -1515,7 +1513,7 @@ function syncSelectionDom() {
       bulkSelectMode = false;
       await Promise.all([refreshAccountOverview(), renderDirectory()]);
     } catch (err) {
-      toast(messageOf(err) || 'Bulk action failed', { tone: 'danger' });
+      toast(errorMessage(err) || 'Bulk action failed', { tone: 'danger' });
       btn.disabled = false;
     }
   };
@@ -1808,7 +1806,7 @@ async function refreshFacetsPanel() {
     facetsWrap.replaceChildren(
       el('section.ds-card',
         el('div.ds-section-head', el('strong', 'Facets & Sign-in')),
-        el('p.ds-muted', { style: 'margin:0' }, messageOf(error) || 'Facets status is not available yet.'),
+        el('p.ds-muted', { style: 'margin:0' }, errorMessage(error) || 'Facets status is not available yet.'),
       ),
     );
     return;
@@ -1823,6 +1821,12 @@ async function refreshFacetsPanel() {
     type: 'text',
     placeholder: 'Membership Roll log ID',
     value: current.vault?.rollLogId ?? '',
+  }) as HTMLInputElement;
+  const rollSignerInput = el('input.ds-input', {
+    type: 'text',
+    placeholder: 'Membership Roll signing key',
+    'aria-label': 'Membership Roll signing key',
+    value: current.vault?.rollSignerPublicKeyHex ?? '',
   }) as HTMLInputElement;
   const seatInput = el('input.ds-input', {
     type: 'number',
@@ -1866,7 +1870,7 @@ async function refreshFacetsPanel() {
       : []),
     ...(current.canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
-          rollLogIdInput, seatInput, handleInput),
+          rollLogIdInput, rollSignerInput, seatInput, handleInput),
         el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
           el('button.ds-btn.cta.sm', {
             type: 'button',
@@ -1874,6 +1878,7 @@ async function refreshFacetsPanel() {
               try {
                 await homeCall('homeFacets.initVault', {
                   rollLogId: rollLogIdInput.value.trim(),
+                  rollSignerPublicKeyHex: rollSignerInput.value.trim().toLowerCase(),
                   seat: Number(seatInput.value) || 0,
                   accountId: accountOverview?.account?.id || 'acct_home',
                   handle: handleInput.value.trim() || null,
@@ -1881,7 +1886,7 @@ async function refreshFacetsPanel() {
                 toast('Encrypted Home vault initialized.');
                 await refreshFacetsPanel();
               } catch (error) {
-                toast(messageOf(error) || 'Could not initialize vault.', { tone: 'danger' });
+                toast(errorMessage(error) || 'Could not initialize vault.', { tone: 'danger' });
               }
             },
           }, icon('shield'), el('span', 'Initialize Vault')))]
@@ -1912,7 +1917,7 @@ async function refreshFacetsPanel() {
               toast(`Created pseudonym “${label}”.`);
               await refreshFacetsPanel();
             } catch (error) {
-              toast(messageOf(error) || 'Could not create pseudonym.', { tone: 'danger' });
+              toast(errorMessage(error) || 'Could not create pseudonym.', { tone: 'danger' });
             }
           },
         }, icon('plus'), el('span', 'Add private pseudonym')))
@@ -1933,7 +1938,7 @@ async function refreshFacetsPanel() {
         toast(`“${label}” is on the list. Give it access from a device that holds the vault.`);
         await refreshFacetsPanel();
       } catch (error) {
-        toast(messageOf(error) || 'Could not list this device.', { tone: 'danger' });
+        toast(errorMessage(error) || 'Could not list this device.', { tone: 'danger' });
       } finally {
         listDeviceBtn.disabled = false;
       }
@@ -1956,7 +1961,7 @@ async function refreshFacetsPanel() {
           await homeCall('homeFacets.setVaultHolder', { deviceId: dev.deviceId, holdsVault: !holds, checkCode: dev.checkCode });
           toast(holds ? `“${dev.label}” no longer holds the vault.` : `“${dev.label}” holds the vault too.`);
         } catch (error) {
-          toast(messageOf(error) || 'Could not change who holds the vault.', { tone: 'danger' });
+          toast(errorMessage(error) || 'Could not change who holds the vault.', { tone: 'danger' });
         }
         await refreshFacetsPanel();
       },
@@ -2000,7 +2005,7 @@ async function refreshFacetsPanel() {
               }
               await refreshFacetsPanel();
             } catch (error) {
-              toast(messageOf(error) || 'Could not update role.', { tone: 'danger' });
+              toast(errorMessage(error) || 'Could not update role.', { tone: 'danger' });
               await refreshFacetsPanel();
             }
           },
@@ -2029,7 +2034,7 @@ async function refreshFacetsPanel() {
                   });
                   await refreshFacetsPanel();
                 } catch (error) {
-                  toast(messageOf(error) || 'Could not update capability.', { tone: 'danger' });
+                  toast(errorMessage(error) || 'Could not update capability.', { tone: 'danger' });
                 }
               },
             }, label);
@@ -2082,6 +2087,8 @@ async function refreshFacetsPanel() {
     ...activeDevices.map(d => el('option', { value: d.deviceId }, `${d.label} (${d.tier === 'vault_prover' ? 'Vault' : 'Daily'})`)),
   ) as HTMLSelectElement;
 
+  const accessLeftNote = ({ accessLeft }: { accessLeft?: string | null }): string =>
+    (accessLeft ? ` The lost device does not get the new secrets, but it could not be taken off the vault (${accessLeft}): remove it under Devices.` : '');
   const lostDailyBtn: HTMLButtonElement = el('button.ds-btn.secondary.sm', {
     type: 'button',
     disabled: !isVaultProver || !current.vaultInitialized,
@@ -2093,12 +2100,12 @@ async function refreshFacetsPanel() {
         cancelLabel: 'Cancel',
       }))) return;
       try {
-        const rotated = (await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string };
+        const rotated = (await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string; accessLeft?: string | null };
         const digestNote = rotated?.newChangingDigestHex ? ` Publish new changing digest ${rotated.newChangingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-secret).` : '';
-        toast(`The lost device is out. Your pseudonyms are the same.${digestNote}`, { duration: 9000 });
+        toast(`${accessLeftNote(rotated) || 'The lost device is out.'} Your pseudonyms are the same.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
-        toast(messageOf(error) || 'Could not make a new secret.', { tone: 'danger' });
+        toast(errorMessage(error) || 'Could not make a new secret.', { tone: 'danger' });
       }
     },
   }, icon('key'), el('span', 'I lost a daily device')) as HTMLButtonElement;
@@ -2114,12 +2121,12 @@ async function refreshFacetsPanel() {
         cancelLabel: 'Cancel',
       }))) return;
       try {
-        const rotated = (await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string; newLastingDigestHex?: string };
+        const rotated = (await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string; newLastingDigestHex?: string; accessLeft?: string | null };
         const digestNote = rotated?.newLastingDigestHex ? ` Publish new lasting digest ${rotated.newLastingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-lasting).` : '';
-        toast(`Both secrets are new.${digestNote}`, { duration: 9000 });
+        toast(`Both secrets are new.${accessLeftNote(rotated)}${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
-        toast(messageOf(error) || 'Could not make new secrets.', { tone: 'danger' });
+        toast(errorMessage(error) || 'Could not make new secrets.', { tone: 'danger' });
       }
     },
   }, icon('shield'), el('span', 'I lost a device that held the vault')) as HTMLButtonElement;
@@ -2257,7 +2264,7 @@ function accountDeletionPanel(accountId: string, origin: string) {
         toast('Account deleted. Redirecting…');
         location.href = origin || '/';
       } catch (err) {
-        toast(messageOf(err) || 'Could not delete account', { tone: 'danger' });
+        toast(errorMessage(err) || 'Could not delete account', { tone: 'danger' });
         submit.disabled = false;
       }
     },
@@ -2303,7 +2310,7 @@ function renderAccountTab() {
           toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} across ${res.freedCount ?? 'archived'} ${res.freedCount === 1 ? 'page' : 'pages'}`);
           await refreshAccountOverview();
         } catch (err) {
-          toast(messageOf(err) || 'Could not free archived host copies', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not free archived host copies', { tone: 'danger' });
           b.disabled = false;
         }
       },
@@ -2341,7 +2348,7 @@ function renderAccountTab() {
       const res = await accountPost<{ url?: string }>('./_tendril/account/billing/checkout', { plan, interval });
       if (res.url) location.href = res.url;
     } catch (err) {
-      toast(messageOf(err) || 'Could not start checkout', { tone: 'danger' });
+      toast(errorMessage(err) || 'Could not start checkout', { tone: 'danger' });
       btn.disabled = false;
     }
   };
@@ -2351,7 +2358,7 @@ function renderAccountTab() {
       const res = await accountPost<{ url?: string }>('./_tendril/account/billing/portal', {});
       if (res.url) location.href = res.url;
     } catch (err) {
-      toast(messageOf(err) || 'Could not open billing portal', { tone: 'danger' });
+      toast(errorMessage(err) || 'Could not open billing portal', { tone: 'danger' });
       btn.disabled = false;
     }
   };
@@ -2405,7 +2412,7 @@ function renderAccountTab() {
             toast('Pay-as-you-go settings saved');
             await refreshBillingData();
           } catch (err) {
-            toast(messageOf(err) || 'Could not save pay-as-you-go settings', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not save pay-as-you-go settings', { tone: 'danger' });
           } finally { savePaygBtn.disabled = false; }
         },
       }, 'Save overage');
@@ -2463,7 +2470,7 @@ function renderAccountTab() {
                 toast(res.status === 'active' ? `${d.hostname} verified!` : (res.last_error || 'Still waiting for DNS propagation.'));
                 await refreshDomainsData();
               } catch (err) {
-                toast(messageOf(err) || 'Verification failed', { tone: 'danger' });
+                toast(errorMessage(err) || 'Verification failed', { tone: 'danger' });
                 vBtn.disabled = false;
               }
             },
@@ -2508,7 +2515,7 @@ function renderAccountTab() {
             hostIn.value = '';
             await refreshDomainsData();
           } catch (err) {
-            toast(messageOf(err) || 'Could not add custom domain', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not add custom domain', { tone: 'danger' });
           } finally { addDomBtn.disabled = false; }
         },
       }, 'Connect domain');
@@ -2539,7 +2546,7 @@ function renderAccountTab() {
         joinOut.replaceChildren(el('pre', issued.blurb || issued.code || ''), copyButton(issued.blurb || issued.code || '', { label: 'Copy invite' }));
         toast('Agent join invitation created');
       } catch (err) {
-        toast(messageOf(err) || 'Could not create join code', { tone: 'danger' });
+        toast(errorMessage(err) || 'Could not create join code', { tone: 'danger' });
       } finally { addAgentBtn.disabled = false; }
     },
   }, icon('plus'), el('span', 'Add agent'));
@@ -2553,7 +2560,7 @@ function renderAccountTab() {
         try { await onChange(sel.value); }
         catch (err) {
           sel.value = current || 'scoped';
-          toast(messageOf(err) || 'Could not update delegation', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not update delegation', { tone: 'danger' });
         } finally { sel.disabled = false; }
       },
     },
@@ -2669,7 +2676,7 @@ function renderAccountTab() {
                 await refreshConnectionsData();
               } catch (err) {
                 pagesSel!.value = g.pageAccess ?? 'picked';
-                toast(messageOf(err) || 'Could not change its pages', { tone: 'danger' });
+                toast(errorMessage(err) || 'Could not change its pages', { tone: 'danger' });
               } finally { pagesSel!.disabled = false; }
             },
           }, el('option', { value: 'picked' }, 'Only pages I pick'), el('option', { value: 'all', disabled: (accountOverview?.account?.hostKeys ?? 'kept') !== 'kept' }, 'All my pages')) : null;
@@ -2736,7 +2743,7 @@ function renderAccountTab() {
         teamDescIn.value = '';
         await refreshAccountOverview();
       } catch (err) {
-        toast(messageOf(err) || 'Could not create team', { tone: 'danger' });
+        toast(errorMessage(err) || 'Could not create team', { tone: 'danger' });
       } finally { createTeamBtn.disabled = false; }
     },
   }, icon('plus'), el('span', 'Create team'));
@@ -2760,7 +2767,7 @@ function renderAccountTab() {
                   await refreshAccountOverview();
                   if (res.open_url || res.bare_url) window.open(res.open_url || res.bare_url, '_blank', 'noopener');
                 } catch (err) {
-                  toast(messageOf(err) || 'Could not create Org Home', { tone: 'danger' });
+                  toast(errorMessage(err) || 'Could not create Org Home', { tone: 'danger' });
                   createOrgBtn.disabled = false;
                 }
               },
@@ -2829,7 +2836,7 @@ function renderAccountTab() {
         toast(paranoidToggle.checked ? 'New pages default to Paranoid mode' : 'Default Paranoid mode turned off');
       } catch (err) {
         paranoidToggle.checked = !paranoidToggle.checked;
-        toast(messageOf(err) || 'Could not save setting', { tone: 'danger' });
+        toast(errorMessage(err) || 'Could not save setting', { tone: 'danger' });
       }
     },
   });
@@ -2844,7 +2851,7 @@ function renderAccountTab() {
         toast('Saved archival retention preference');
       } catch (err) {
         autoDelToggle.checked = !autoDelToggle.checked;
-        toast(messageOf(err) || 'Could not save setting', { tone: 'danger' });
+        toast(errorMessage(err) || 'Could not save setting', { tone: 'danger' });
       }
     },
   });
@@ -2938,7 +2945,7 @@ function renderExtraPageSections(): void {
           rebuildMergedPages();
           renderExtraPageSections();
         } catch (err) {
-          toast(messageOf(err) || 'Could not load more pages', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not load more pages', { tone: 'danger' });
           moreBtn.disabled = false;
         }
       },
@@ -3021,7 +3028,7 @@ function renderExtraPageSections(): void {
           archivedPagesCursor = next.archivedNextCursor || null;
           renderExtraPageSections();
         } catch (err) {
-          toast(messageOf(err) || 'Could not load more archived pages', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not load more archived pages', { tone: 'danger' });
           moreArchBtn.disabled = false;
         }
       },
@@ -3059,7 +3066,7 @@ function renderExtraPageSections(): void {
           toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} from archived pages — devices keep their copies`);
           await refreshAccountOverview();
         } catch (err) {
-          toast(messageOf(err) || 'Could not free archived host copies', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not free archived host copies', { tone: 'danger' });
           freeAllBtn.disabled = false;
         }
       },
@@ -3293,7 +3300,7 @@ function renderTeamManagementPanel(
           await onRefresh?.();
         } catch (err) {
           select.value = mem.role;
-          toast(messageOf(err) || 'Could not update role', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not update role', { tone: 'danger' });
         } finally { select.disabled = false; }
       },
     },
@@ -3313,7 +3320,7 @@ function renderTeamManagementPanel(
           toast('Removed team member');
           await onRefresh?.();
         } catch (err) {
-          toast(messageOf(err) || 'Could not remove member', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not remove member', { tone: 'danger' });
           removeBtn.disabled = false;
         }
       },
@@ -3358,7 +3365,7 @@ function renderTeamManagementPanel(
           toast('Team invite link created — share it with your teammate');
           await onRefresh?.();
         } catch (err) {
-          toast(messageOf(err) || 'Could not create invite link', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not create invite link', { tone: 'danger' });
         } finally { createInvBtn.disabled = false; }
       },
     }, icon('link'), el('span', 'Create invite link'));
@@ -3387,7 +3394,7 @@ function renderTeamManagementPanel(
                 toast('Invite revoked');
                 await onRefresh?.();
               } catch (err) {
-                toast(messageOf(err) || 'Could not revoke invite', { tone: 'danger' });
+                toast(errorMessage(err) || 'Could not revoke invite', { tone: 'danger' });
                 revBtn.disabled = false;
               }
             },
@@ -3422,7 +3429,7 @@ function renderTeamManagementPanel(
             toast(`Removed shortcut /@${tm.slug}/${r.path}`);
             await onRefresh?.();
           } catch (err) {
-            toast(messageOf(err) || 'Could not unmount route', { tone: 'danger' });
+            toast(errorMessage(err) || 'Could not unmount route', { tone: 'danger' });
             delBtn.disabled = false;
           }
         },
@@ -3460,7 +3467,7 @@ function renderTeamManagementPanel(
           pathIn.value = '';
           await onRefresh?.();
         } catch (err) {
-          toast(messageOf(err) || 'Could not mount route', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not mount route', { tone: 'danger' });
         } finally { mountBtn.disabled = false; }
       },
     }, 'Add shortcut');
@@ -3485,7 +3492,7 @@ function renderTeamManagementPanel(
           toast('Saved team settings');
           await onRefresh?.();
         } catch (err) {
-          toast(messageOf(err) || 'Could not save team settings', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not save team settings', { tone: 'danger' });
         } finally { saveBtn.disabled = false; }
       },
     }, 'Save settings');
@@ -3500,7 +3507,7 @@ function renderTeamManagementPanel(
           toast(`Deleted team @${tm.slug}`);
           await onDeleted?.();
         } catch (err) {
-          toast(messageOf(err) || 'Could not delete team', { tone: 'danger' });
+          toast(errorMessage(err) || 'Could not delete team', { tone: 'danger' });
           delTeamBtn.disabled = false;
         }
       },
@@ -3530,7 +3537,7 @@ const teamSheet = mountSheet({
           onDeleted: async () => { teamSheet.close(); await refreshAccountOverview(); },
         });
       } catch (err) {
-        host.replaceChildren(el('p.ds-muted', messageOf(err) || 'Could not load team details.'));
+        host.replaceChildren(el('p.ds-muted', errorMessage(err) || 'Could not load team details.'));
       }
     };
     void load();
@@ -3602,7 +3609,7 @@ async function pageLogInvite(item: MergedPage, pid: string, { role, email }: { r
     return { url: link, carriesKeys: invite.carriesKeys };
   } catch (error) {
     if (['HOME_PAGE_UNLINKED', 'HOME_PAGE_PARANOID', 'HOME_ACCESS_REQUIRED'].includes(codeOf(error) ?? '')) {
-      throw Object.assign(Error(`${messageOf(error)} Or invite from the page itself: Devices & access.`), { code: codeOf(error) });
+      throw Object.assign(Error(`${errorMessage(error)} Or invite from the page itself: Devices & access.`), { code: codeOf(error) });
     }
     throw error;
   }
@@ -3702,7 +3709,7 @@ async function readTemplates() {
     cachedTemplates = found.map(template => ({ ...template, id: template.name }));
     templatesCollection.setItems(cachedTemplates);
   } catch (error) {
-    templatesCollection.setError({ title: 'Could not read template library', detail: String(messageOf(error) || error), retry: () => void renderTemplates() });
+    templatesCollection.setError({ title: 'Could not read template library', detail: String(errorMessage(error) || error), retry: () => void renderTemplates() });
   }
 }
 
@@ -3795,7 +3802,7 @@ function acceptGuardianInvite(state: AdmissionState): void {
   history.replaceState(null, '', location.pathname + location.search);
   void homeCall('homeGuardian.accept', { token })
     .then(() => { toast('You are now a trusted contact: you can help them get back into their Home.'); switchTab('unlock'); })
-    .catch((error: unknown) => toast(`Couldn’t accept the invitation: ${messageOf(error) ?? error}`, { tone: 'danger' }));
+    .catch((error: unknown) => toast(`Couldn’t accept the invitation: ${errorMessage(error) ?? error}`, { tone: 'danger' }));
 }
 
 let hostedAutoRecoveryAttempted = false;
@@ -3959,7 +3966,7 @@ try {
   const missing = codeOf(err) === 'boot_resource_missing';
   const unreserved = codeOf(err) === 'HOME_NATIVE_ROOT_REQUIRED';
   const origin = unreserved && serviceOriginUrl(document.querySelector('meta[name="tendriller-service-origin"]')?.getAttribute('content'));
-  const detail = unreserved ? (messageOf(err) as string) : missing
+  const detail = unreserved ? (errorMessage(err) as string) : missing
     ? 'This version of Home is missing a required file. Reload to check for an update. If this continues, share the technical details with the service operator.'
     : accessFeedback(err, 'Home could not finish opening. Try again or reconnect an existing device through Home recovery.');
   shell.setSubtitle('Could not connect');
@@ -3972,7 +3979,7 @@ try {
   recoveryBannerSlot.replaceChildren(
     el('strong', 'Could not start your Home'),
     el('p.ds-muted', { style: 'margin:0' }, detail),
-    el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(messageOf(err) || err || 'Startup failed.'))),
+    el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(errorMessage(err) || err || 'Startup failed.'))),
     el('div.home-bounce-actions',
       el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, 'Reload'),
       ...(origin ? [el('a.ds-btn.sm', {href: new URL('/home', origin).href}, 'Open Personal Home')] : []),

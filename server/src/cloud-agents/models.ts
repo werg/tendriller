@@ -35,6 +35,7 @@ import { cloudflareAIGatewayProvider } from "@earendil-works/pi-ai/providers/clo
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import { serverSentEvents } from "../../../contract/codec.ts";
 import type { Env } from "../env";
 import { HttpError } from "../http";
 import { createAccountCredentialStore, readUnsealedLlmKey } from "./keys";
@@ -278,46 +279,27 @@ export async function* workersAiDeltas(body: ReadableStream<Uint8Array>, signal?
   const record = (value: unknown): Record<string, unknown> | null =>
     value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const str = (...values: unknown[]): string => values.find((value): value is string => typeof value === "string") ?? "";
-  const reader = body.getReader();
-  const dec = new TextDecoder();
-  let buf = "", ended = false;
-  const stop = () => { void reader.cancel().catch(() => {}); };
-  signal?.addEventListener("abort", stop, { once: true });
-  try {
-    for (;;) {
-      if (signal?.aborted) throw new DOMException("Request aborted.", "AbortError");
-      const { done, value } = await reader.read();
-      if (signal?.aborted) throw new DOMException("Request aborted.", "AbortError");
-      if (done) { ended = true; return; }
-      buf += dec.decode(value, { stream: true });
-      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === "[DONE]") continue;
-        let chunk: Record<string, unknown> | null;
-        try { chunk = record(JSON.parse(data)); } catch { continue; }
-        if (!chunk) continue;
-        const choice = Array.isArray(chunk.choices) ? record(chunk.choices[0]) : null;
-        const delta = record(choice?.delta), usage = record(chunk.usage);
-        const tools = Array.isArray(delta?.tool_calls) ? delta.tool_calls : Array.isArray(chunk.tool_calls) ? chunk.tool_calls : [];
-        yield {
-          id: str(chunk.id),
-          text: str(delta?.content, chunk.response),
-          thinking: str(delta?.reasoning_content, delta?.reasoning),
-          toolCalls: tools.map(record).filter(item => item !== null),
-          finishReason: str(choice?.finish_reason),
-          inputTokens: Number(usage?.prompt_tokens ?? usage?.input_tokens) || 0,
-          outputTokens: Number(usage?.completion_tokens ?? usage?.output_tokens) || 0,
-        };
-      }
-    }
-  } finally {
-    signal?.removeEventListener("abort", stop);
-    if (!ended) stop();
-    reader.releaseLock();
+  const stopWhenAborted = (): void => { if (signal?.aborted) throw new DOMException("Request aborted.", "AbortError"); };
+  for await (const { data } of serverSentEvents(body, signal)) {
+    stopWhenAborted();
+    if (data === "[DONE]") continue;
+    let chunk: Record<string, unknown> | null;
+    try { chunk = record(JSON.parse(data)); } catch { continue; }
+    if (!chunk) continue;
+    const choice = Array.isArray(chunk.choices) ? record(chunk.choices[0]) : null;
+    const delta = record(choice?.delta), usage = record(chunk.usage);
+    const tools = Array.isArray(delta?.tool_calls) ? delta.tool_calls : Array.isArray(chunk.tool_calls) ? chunk.tool_calls : [];
+    yield {
+      id: str(chunk.id),
+      text: str(delta?.content, chunk.response),
+      thinking: str(delta?.reasoning_content, delta?.reasoning),
+      toolCalls: tools.map(record).filter(item => item !== null),
+      finishReason: str(choice?.finish_reason),
+      inputTokens: Number(usage?.prompt_tokens ?? usage?.input_tokens) || 0,
+      outputTokens: Number(usage?.completion_tokens ?? usage?.output_tokens) || 0,
+    };
   }
+  stopWhenAborted();
 }
 
 function workersAiModel(id: string, spec?: { name: string; contextWindow: number; maxTokens: number; reasoning: boolean }): Model<"openai-completions"> {

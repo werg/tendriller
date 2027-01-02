@@ -392,14 +392,17 @@ export async function fetchPinnedSource(
   return { pin, tree, raw, treeSha: commit.treeSha, trees, blobs, files };
 }
 
-/** Keep a fetched pin in the page's repository. */
+/** Keep a fetched pin in the page's repository, in place of anything else under its ref. */
 async function storeCopy(repo: SourceRepo, fetched: FetchedPin): Promise<void> {
   const ref = copyRef(fetched.pin);
-  if (await repo.resolve(ref, { peel: true })) return;
+  const held = await repo.resolve(ref, { peel: true });
   const raw = copyCommit(fetched);
   const sha = gitObjectSha('commit', raw);
+  if (held === sha) return;
   await repo.importGit({
-    ref, newSha: sha, commits: [{ sha, raw }], operationId: `source-upstream-${sha}`,
+    ref, newSha: sha, commits: [{ sha, raw }],
+    // What a wrong copy gives way to is not the first time: its own operation, or the page would answer with that one
+    ...(held ? { expectedOldSha: held, force: true, operationId: `source-upstream-${crypto.randomUUID()}` } : { operationId: `source-upstream-${sha}` }),
     // Public at its own page already; what a build takes of it is contract/source-layers.ts's to say
     allowUnignored: true,
     // A fetched pin holds every tree and file its commit names
@@ -435,7 +438,13 @@ async function collectCopies(
   for (const entry of entries) {
     if (++count.n > UPSTREAM_LIMITS.total) throw failure('upstream_limit', `A page builds on at most ${UPSTREAM_LIMITS.total} upstreams, theirs included.`);
     let files = out.get(entry.pin)?.files ?? null;
-    if (!files && await repo.isInitialized() && await repo.resolve(copyRef(entry.pin), { peel: true })) files = await readUpstreamCopy(repo, entry);
+    if (!files && await repo.isInitialized() && await repo.resolve(copyRef(entry.pin), { peel: true })) {
+      files = await readUpstreamCopy(repo, entry).catch((error: unknown) => {
+        // A wrong copy is fetched again, as one that is missing
+        if ((error as Caught)?.code === 'upstream_copy_invalid') return null;
+        throw error;
+      });
+    }
     if (!files) {
       const options = { ...context, budget, raw: raws.get(entry.pin) ?? null };
       let fetched: FetchedPin;
@@ -736,7 +745,7 @@ export async function listUpstreams(
     }
     upstreams.push(item);
   }
-  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(template ? { template: `This page holds a copy of ${template.template.url}. \`tendril source upstreams <slug> update\` (source_upstream_update) takes its newer version and lists it here.` } : {}) };
+  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(template ? { template: `This page holds a copy of ${template.template.url}. \`tendril source upstream update <slug>\` (source_upstream_update) takes its newer version and lists it here.` } : {}) };
 }
 
 /** What a result says of a failed step. */

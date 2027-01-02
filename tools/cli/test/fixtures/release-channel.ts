@@ -105,12 +105,12 @@ class SnapshotStore extends MemoryBytesStore {
 export interface ReleaseChannelFixture {
   source: { logId: string; logUrl: string; viewName: string };
   publishContent(bytes: Uint8Array): Promise<string>;
-  publish(entries: Record<string, unknown>, stream?: string): Promise<{
+  /** `final: false`: the log's signer does not vote, as if its host held the votes back. */
+  publish(entries: Record<string, unknown>, stream?: string, options?: { final?: boolean }): Promise<{
     logId: string;
     domain: string;
     viewName: string;
     cutTimeMs: number;
-    viewRoot: string;
   }>;
   serveAt(cutTimeMs: number): void;
   tamper(): void;
@@ -153,6 +153,15 @@ export async function releaseChannelFixture(
   } finally {
     await setup.close();
   }
+  /** Vote until nothing is owed, as a team's release logs do: what was written is final then. */
+  const settle = async (): Promise<void> => {
+    await host.service.vote(logId);
+    for (let due = await host.service.nextVoteAt(logId), tries = 0; due !== null; due = await host.service.nextVoteAt(logId)) {
+      if (++tries > 20) throw Error('FIXTURE_NOT_SETTLED');
+      clockMs = Math.max(clockMs + 1, due);
+      await host.service.vote(logId);
+    }
+  };
   let tampered = false;
   const snapshots = new Map<number, LogServiceHandler>();
   let activeHandler: LogServiceHandler | null = null;
@@ -183,7 +192,7 @@ export async function releaseChannelFixture(
         await app.close();
       }
     },
-    async publish(entries: Record<string, unknown>, stream = viewName) {
+    async publish(entries: Record<string, unknown>, stream = viewName, { final = true }: { final?: boolean } = {}) {
       clockMs = Math.max(clockMs + 1000, Date.now());
       const app = await LogApplicationSession.open({
         genesis,
@@ -219,14 +228,17 @@ export async function releaseChannelFixture(
         }
         await app.sync();
         clockMs += 100;
-        await host.service.vote(logId);
+        if (!final) return { logId, domain: '/', viewName: stream, cutTimeMs: clockMs };
+        await settle();
         await app.sync();
-        const snapMs = app.session.finality('/').finalThroughMs ?? clockMs;
+        const snapMs = app.session.finality('/').finalThroughMs;
+        if (snapMs === null) throw Error('FIXTURE_NOT_FINAL');
+        const servedAt = clockMs;
         const snapStore = await hostStore.clone();
-        const snapHost = openLogServiceHost({ identity: serviceIdentity, store: snapStore, origins: () => true, now: () => snapMs, autoVote: false });
+        const snapHost = openLogServiceHost({ identity: serviceIdentity, store: snapStore, origins: () => true, now: () => servedAt, autoVote: false });
         snapshots.set(snapMs, makeHandler(snapHost));
         activeHandler = null;
-        return { logId, domain: '/', viewName: stream, cutTimeMs: snapMs, viewRoot: String(snapMs) };
+        return { logId, domain: '/', viewName: stream, cutTimeMs: snapMs };
       } finally {
         await app.close();
       }

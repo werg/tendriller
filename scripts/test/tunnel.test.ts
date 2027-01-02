@@ -45,10 +45,10 @@ async function until(predicate: () => boolean, message: string): Promise<void> {
 
 function createInMemorySignalBus(members: Record<string, MemberEntry>) {
   const subs = new Set<{ topics: string[]; push: (frame: SignalFrame) => void }>();
-  const makeSession = (publicKey: string): TunnelSession & { close(): void } => {
+  const makeSession = (id: string): TunnelSession & { close(): void } => {
     const ac = new AbortController();
     return {
-      identity: { publicKey },
+      id,
       signal: ac.signal,
       // The page log's authority, as `session.can(capability, principal)` answers it
       can(capability: string, author: string): boolean {
@@ -58,7 +58,7 @@ function createInMemorySignalBus(members: Record<string, MemberEntry>) {
       },
       signals: {
         async send(topic: string, payload: unknown, { ttlMs = 20_000 }: { ttlMs?: number } = {}): Promise<void> {
-          const frame: SignalFrame = { topic, payload: structuredClone(payload), authorId: publicKey as PrincipalId, ttlMs };
+          const frame: SignalFrame = { topic, payload: structuredClone(payload), authorId: id as PrincipalId, ttlMs };
           queueMicrotask(() => {
             for (const sub of [...subs]) {
               if (sub.topics.includes(topic)) sub.push(frame);
@@ -209,10 +209,10 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   serverPort = (httpServer.address() as AddressInfo).port;
   t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(3904);
-  const writerKey = 'b'.repeat(3904);
-  const readerKey = 'c'.repeat(3904);
-  const outsiderKey = 'd'.repeat(3904);
+  const hostKey = 'a'.repeat(64);
+  const writerKey = 'b'.repeat(64);
+  const readerKey = 'c'.repeat(64);
+  const outsiderKey = 'd'.repeat(64);
   const bus = createInMemorySignalBus({
     [hostKey]: { reader: true, writer: true, administrator: true },
     [writerKey]: { reader: true, writer: true },
@@ -304,9 +304,22 @@ test('serveLocalTunnel + createTunnelClient proxy HTTP (GET/POST/32KiB binary/re
   await new Promise(r => setTimeout(r, 30));
   assert.equal(wsClosed, false); // local close removes handler immediately
 
+  // A message of many frames comes back whole, and in its place
+  const long = new Uint8Array(100 * 1024).map((_, i) => (i * 7) & 0xff);
+  const answers: (string | Uint8Array)[] = [];
   let closeCode: number | undefined;
-  const oversized = client.openWebSocket('/@vite/hmr', [], { onClose: ({ code }: { code: number }) => { closeCode = code; } });
-  await oversized.send(new Uint8Array(24 * 1024));
+  let longOpened = false;
+  const large = client.openWebSocket('/@vite/hmr', [], {
+    onOpen: () => { longOpened = true; },
+    onMessage: ({ data }: { data: string | Uint8Array }) => answers.push(data),
+    onClose: ({ code }: { code: number }) => { closeCode = code; },
+  });
+  await until(() => longOpened, 'the socket for large messages opened');
+  await large.send(long);
+  await large.send('after');
+  await until(() => answers.length === 2, 'both messages came back');
+  assert.deepEqual(answers, [long.map(byte => byte ^ 0xff), 'echo:after']);
+  await large.send(new Uint8Array(12 * 1024 * 1024 + 1));
   assert.equal(closeCode, 1009);
 
   await assert.rejects(client.fetch({ method: 'POST', path: '/api/echo', body: new Uint8Array(4 * 1024 * 1024 + 1) }), { code: 'TUNNEL_REQUEST_TOO_LARGE' });
@@ -333,8 +346,8 @@ test('serveLocalTunnel authorHeader names the authenticated requester to the loc
   await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
 
-  const hostKey = 'a'.repeat(3904);
-  const writerKey = 'b'.repeat(3904);
+  const hostKey = 'a'.repeat(64);
+  const writerKey = 'b'.repeat(64);
   const bus = createInMemorySignalBus({
     [hostKey]: { reader: true, writer: true, administrator: true },
     [writerKey]: { reader: true, writer: true },
@@ -372,4 +385,61 @@ test('serveLocalTunnel authorHeader names the authenticated requester to the loc
   await until(() => opened, 'tunneled WebSocket opened');
   assert.deepEqual(opens, [{ protocols: ['binary'], headers: { 'x-tendril-author': writerKey } }]);
   await ws.close();
+});
+
+test('a response streams as the local server sends it, and ends at the server when the reader wants no more', { timeout: 30_000 }, async t => {
+  let events: import('node:http').ServerResponse | undefined;
+  let eventsClosed = false;
+  const httpServer = createServer((req, res) => {
+    if (req.url === '/events') {
+      events = res;
+      res.on('close', () => { eventsClosed = true; });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.flushHeaders();
+      return;
+    }
+    res.writeHead(200);
+    res.write('the start');
+    setTimeout(() => res.destroy(), 100);
+  });
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
+  const hostKey = 'a'.repeat(64), writerKey = 'b'.repeat(64);
+  const members: Record<string, MemberEntry> = { [hostKey]: { writer: true }, [writerKey]: { writer: true } };
+  const bus = createInMemorySignalBus(members);
+  const hostSess = bus.makeSession(hostKey), writerSess = bus.makeSession(writerKey);
+  t.after(() => { hostSess.close(); writerSess.close(); });
+  const tunnel = serveLocalTunnel(hostSess, {
+    tunnelId: 'stream', port: (httpServer.address() as AddressInfo).port, requestTimeoutMs: 300, announceIntervalMs: 60_000,
+  });
+  t.after(() => tunnel.close());
+  const client = createTunnelClient(writerSess, { tunnelId: 'stream', peer: hostKey });
+  t.after(() => client.close());
+
+  const answer = await client.stream({ path: '/events' });
+  assert.equal(answer.status, 200, 'the head comes before any event');
+  const reader = answer.body.getReader();
+  const event = async (text: string): Promise<void> => {
+    events?.write(text);
+    const { value } = await reader.read();
+    assert.equal(new TextDecoder().decode(value), text);
+  };
+  await event('data: 1\n\n');
+  await new Promise(resolve => setTimeout(resolve, 500)); // longer than the response had to start
+  await event('data: 2\n\n');
+  assert.equal(client.stats().inFlightHttp, 1);
+  await reader.cancel();
+  assert.equal(client.stats().inFlightHttp, 0);
+  await until(() => eventsClosed, 'the local server sees the reader go');
+
+  // One the server breaks off is an error, not a short page
+  await assert.rejects(client.fetch({ path: '/broken' }));
+
+  // A device no longer allowed gets no more of a stream it has open
+  eventsClosed = false;
+  const open = await client.stream({ path: '/events' });
+  members[writerKey] = { removed: true };
+  events?.write('data: secret\n\n');
+  await assert.rejects(open.body.getReader().read(), { code: 'TUNNEL_UNAUTHORIZED' });
+  await until(() => eventsClosed, 'the revoked stream ends at the local server');
 });

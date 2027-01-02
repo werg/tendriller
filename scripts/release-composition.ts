@@ -169,7 +169,7 @@ function fail(message: string): never {
 const sha = /^[0-9a-f]{40}$/;
 const roles = ['sdk', 'runtime', 'engine', 'tools', 'kit'] as const;
 export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup', './authority', './application', './signals',
-  './archive', './release-verify', './platform-manifest', './probe', './serverless',
+  './archive', './release-verify', './platform-manifest', './platform-release', './probe', './serverless',
   './browser-owner', './worker-owner', './log-page', './log-admission', './page-session', './native-owner', './ipc',
   './transport-diagnostics', './diagnostics', './schema'];
 /** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */

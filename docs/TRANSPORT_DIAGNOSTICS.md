@@ -33,10 +33,10 @@ the same). A link that closes leaves the list.
 
 ## Register the page's session
 
-After installing the application backend, register the same session once:
+`installPageSession(session)` (`@tendriller/kit/helpers/page-view`) registers it with the application backend and the signals.
+A page that installs its own backend registers the session itself, once:
 
 ```js
-tendril.application.install(createApplicationBackend(session));
 tendril.transport.install(session);
 ```
 

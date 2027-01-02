@@ -13,8 +13,6 @@ export interface Viewer {
   kind?: string;
 }
 
-export type LivePresence = ReturnType<typeof attachLivePresence>;
-
 /** Another viewer's live state. */
 export type LiveViewer = Pick<PresenceViewer, 'key' | 'label' | 'color'> & Partial<Pick<PresenceViewer, 'cell' | 'at' | 'on' | 'typing'>>;
 

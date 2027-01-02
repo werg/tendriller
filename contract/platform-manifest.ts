@@ -302,6 +302,21 @@ function parseCsp(header: string): Map<string, string[]> {
   return map;
 }
 
+/**
+ * The script that a first visit with a sign-in code has before all others: it takes the code out of the address
+ * (`sessionDocument` in server/src/router.ts). It names a path of the page's own origin and does nothing else.
+ */
+function isSignInScript(code: string): boolean {
+  const address = /^history\.replaceState\(history\.state,"",("(?:[^"\\<]|\\.)*")\+location\.hash\)$/u.exec(code)?.[1];
+  if (address === undefined) return false;
+  try {
+    const clean: unknown = JSON.parse(address);
+    return typeof clean === 'string' && /^\/(?!\/)/u.test(clean);
+  } catch {
+    return false;
+  }
+}
+
 export interface VerifyVerifiedDocumentResult {
   ok: boolean;
   verifiedPage: boolean;
@@ -313,8 +328,9 @@ export interface VerifyVerifiedDocumentResult {
 /**
  * Strictly verify a served verified-page HTML document and its CSP against the
  * signed platform manifest. Rejects any unexpected external script, any inline
- * script that is neither the pure-JSON `window.__TENDRIL__=...;` config nor a
- * pinned platform inline script, any inline event handler, or any loosened CSP.
+ * script that is neither the pure-JSON `window.__TENDRIL__=...;` config, a
+ * pinned platform inline script nor, in first place, the one of a sign-in visit;
+ * any inline event handler; or any loosened CSP.
  */
 export function verifyVerifiedDocument(
   html: string,
@@ -377,6 +393,11 @@ export function verifyVerifiedDocument(
         problems.push('window.__TENDRIL__ inline script is not pure JSON.');
       }
       inlineScripts.push('window.__TENDRIL__');
+      expectedCspInlineHashes.add(cspSha256(body));
+      continue;
+    }
+    if (inlineScripts.length === 0 && externalScripts.length === 0 && isSignInScript(body)) {
+      inlineScripts.push('sign-in');
       expectedCspInlineHashes.add(cspSha256(body));
       continue;
     }

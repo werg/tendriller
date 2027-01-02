@@ -240,6 +240,7 @@ The [local detector](../runtime/src/voice/local-wake.ts) and
 
 A same-origin Web Lock coordinates the adapter's wake and tap-to-talk modes across
 open tabs. A second tab receives an explanation instead of stealing ownership.
+Listening for an interruption during playback holds the same lock.
 Browsers without Web Locks fail closed for voice acquisition. This coordinates
 participating Tendriller tabs on one origin; it does not claim to control another
 origin or another application's microphone. After Stop, an unresolved native
@@ -313,7 +314,8 @@ speaking naturally over a reply interrupts it cleanly without false triggers:
 2. **Hard interrupt & pre-roll capture:** Confirmed user speech (~320 ms
    sustained voice) or a LiveKit WakeWord 2 detection fades output out cleanly
    (18 ms ramp), aborts any in-flight streaming relay SSE request, broadcasts an
-   ephemeral `agent/interrupt` signal so connected agents halt generation, and
+   ephemeral `agent/interrupt` signal so the agents answering this person halt
+   generation (a reply to somebody else in the room is only silenced here), and
    hands the 480 ms pre-roll directly into TinyASR capture so the first syllable
    is never clipped.
 3. **Self-echo & stop-only guards:** Transcripts that match the assistant's

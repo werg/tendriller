@@ -35,6 +35,7 @@ import { homeExtensions } from '../session/log-home.ts';
 
 const HOME_BASE = 'https://alice.home.test/';
 const ACCOUNT_ID = 'acct:alice';
+const ROLL_SIGNER = 'ab'.repeat(1952);
 
 type HomeBackup = Parameters<typeof homeExtensions>[1]['backup'];
 
@@ -159,6 +160,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
 
   const initRes = await vaultProver.methods['homeFacets.initVault']({
     rollLogId: roll.rollLogId,
+    rollSignerPublicKeyHex: roll.signerPublicKeyHex,
     seat: 0,
     accountId: ACCOUNT_ID,
     handle: 'alice',
@@ -287,6 +289,17 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     await vaultProver.app.sync();
     return Boolean((vaultProver.app.topic('access/facets') as FacetsTopicState | undefined)?.deviceKeys?.[`${dailyPreStatus.deviceId}:private-0:${place}:${season}`]);
   }, 'vault prover sees daily device published facet public key');
+
+  // A Roll under the same name that another key signed proves nothing to this vault
+  const seats = roll.exportPublicSeatsBundle();
+  const forged = { ...seats, point: { ...seats.point, signerPublicKeyHex: ROLL_SIGNER } };
+  await assert.rejects(vaultProver.methods['homeFacets.mintSeasonalDelegations']({
+    publicSeatsBundle: forged,
+    facetId: 'private-0', place, season, seasonEndMs, validAtMs: clock.now,
+  }), { code: 'ROLL_SIGNER_UNTRUSTED' });
+  await assert.rejects(vaultProver.methods['homeFacets.rotateChangingSecret']({
+    publicSeatsBundle: forged, validAtMs: clock.now,
+  }), { code: 'ROLL_SIGNER_UNTRUSTED' });
 
   // Vault Prover mints HPKE-sealed seasonal ZK credential 100% locally from PublicSeatsBundle
   const minted = await vaultProver.methods['homeFacets.mintSeasonalDelegations']({
@@ -554,11 +567,11 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   const fresh = await holder.methods['homeFacets.status']();
   assert.equal(fresh.holdsVault, false);
   assert.equal(fresh.canInitVault, true, 'the page offers to start the vault while nobody holds one');
-  await holder.methods['homeFacets.initVault']({ rollLogId: 'roll:test', seat: 0, accountId: ACCOUNT_ID, handle: 'alice' });
+  await holder.methods['homeFacets.initVault']({ rollLogId: 'roll:test', rollSignerPublicKeyHex: ROLL_SIGNER, seat: 0, accountId: ACCOUNT_ID, handle: 'alice' });
   const held = await holder.methods['homeFacets.status']();
   assert.equal(held.canInitVault, false);
   await assert.rejects(
-    holder.methods['homeFacets.initVault']({ rollLogId: 'roll:test', seat: 1, accountId: ACCOUNT_ID }),
+    holder.methods['homeFacets.initVault']({ rollLogId: 'roll:test', rollSignerPublicKeyHex: ROLL_SIGNER, seat: 1, accountId: ACCOUNT_ID }),
     { code: 'VAULT_ALREADY_INITIALIZED' },
   );
 
@@ -572,7 +585,7 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   const own = await daily.methods['homeFacets.status']();
   assert.equal(own.canInitVault, false, 'a second device is not offered to start another vault');
   await assert.rejects(
-    daily.methods['homeFacets.initVault']({ rollLogId: 'roll:test', seat: 0, accountId: ACCOUNT_ID }),
+    daily.methods['homeFacets.initVault']({ rollLogId: 'roll:test', rollSignerPublicKeyHex: ROLL_SIGNER, seat: 0, accountId: ACCOUNT_ID }),
     { code: 'VAULT_ACCESS_REQUIRED' },
   );
 
@@ -621,7 +634,7 @@ test('a holder lets a daily device hold the vault, and takes it away again', { t
   const { openHomeDevice } = await homeDevices();
   const laptop = await openHomeDevice(ACCOUNT_ID);
   t.after(() => laptop.app.close().catch(() => {}));
-  await laptop.methods['homeFacets.initVault']({ rollLogId: 'roll:test', seat: 0, accountId: ACCOUNT_ID });
+  await laptop.methods['homeFacets.initVault']({ rollLogId: 'roll:test', rollSignerPublicKeyHex: ROLL_SIGNER, seat: 0, accountId: ACCOUNT_ID });
   const phone = await openHomeDevice(ACCOUNT_ID);
   t.after(() => phone.app.close().catch(() => {}));
   const laptopId = (await laptop.methods['homeFacets.status']()).deviceId;

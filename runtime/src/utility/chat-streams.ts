@@ -64,6 +64,8 @@ interface SpokenStreamRecord {
 export interface ChatStreamControllerOptions {
   /** Current room name shown in the chat surface. */
   getRoom(): string;
+  /** Whether the message a reply answers was written by the person here. Absent: every reply is theirs to stop. */
+  isOwnMessage?(author: string): boolean;
   /** Whether spoken replies are currently enabled. */
   isAutoSpeak(): boolean;
   /** Whether speech output is currently actively speaking. */
@@ -140,14 +142,22 @@ export class ChatStreamController {
     return out;
   }
 
+  /** Whether `interruptAll` has anything to stop. */
   get hasActiveStreams(): boolean {
-    for (const entry of this.entries.values()) if (this.interruptible(entry)) return true;
+    for (const entry of this.entries.values()) {
+      if (this.interruptible(entry) && (this.isOwn(entry) || entry.speech === "open" || entry.speech === "opening")) return true;
+    }
     return false;
   }
 
   /** What the person can hear or see here: replies in the open room, or still being spoken from another one. */
   private interruptible(entry: InternalStreamEntry): boolean {
     return entry.status !== "interrupted" && (entry.room === this.opts.getRoom() || entry.speechStream !== null);
+  }
+
+  /** A reply to somebody else in the room is theirs: talking over it silences it here and lets it go on for them. */
+  private isOwn(entry: InternalStreamEntry): boolean {
+    return entry.source === "relay" || !entry.messageAuthor || (this.opts.isOwnMessage?.(entry.messageAuthor) ?? true);
   }
 
   /** Handle an incoming `agent/stream` ephemeral signal frame. */
@@ -354,12 +364,20 @@ export class ChatStreamController {
     return true;
   }
 
-  /** Interrupt every stream the person can see or hear (e.g. when the user starts speaking over the assistant) and clear queued speech. */
+  /**
+   * The person starts speaking over the assistant, or stops it: interrupt every reply to them that they can see or
+   * hear, silence the replies to others, and clear queued speech. Returns how many replies were interrupted.
+   */
   interruptAll(reason: "user_speech" | "wake" | "user_stop" = "user_speech"): number {
     this.pendingSpeechQueue.length = 0;
     let count = 0;
     for (const entry of [...this.entries.values()]) {
       if (!this.interruptible(entry)) continue;
+      if (!this.isOwn(entry)) {
+        // The record keeps the saved message from being read out after all.
+        if (entry.speech === "open" || entry.speech === "opening") this.finalizeEntrySpeech(entry, true);
+        continue;
+      }
       this.markInterrupted(entry, true, reason);
       count++;
     }

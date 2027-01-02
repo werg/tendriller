@@ -1397,6 +1397,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   };
   const chatStreams = new ChatStreamController({
     getRoom: () => chatRoom(),
+    isOwnMessage(author) {
+      const member = admissionMember(api.transport, author);
+      const own = normalizeKeyHex(api.application?.backend?.identity?.publicKey);
+      return (own !== null && normalizeKeyHex(author) === own) || member?.self === true
+        || (!!member?.accountId && currentPeople().some(person => person.id === member.accountId && person.is_self === true));
+    },
     isAutoSpeak: () => autoSpeak,
     isSpeaking: () => speaking,
     openSpeechStream: () => openStreamingSpeech(),

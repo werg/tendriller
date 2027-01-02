@@ -925,7 +925,9 @@ export function createAgentsModal(
     }
     promptModeBtn.setAttribute("aria-selected", String(joinViewMode === "prompt"));
     cliModeBtn.setAttribute("aria-selected", String(joinViewMode === "cli"));
-    joinTextPre.textContent = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
+    // The countdown renders every second: writing the same text again would drop what the person selected to copy
+    const joinText = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
+    if (joinTextPre.textContent !== joinText) joinTextPre.textContent = joinText;
     joinCopyBtn.textContent = joinViewMode === "prompt" ? "Copy agent prompt" : "Copy CLI commands";
   };
 

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import './helpers/core-from-source.ts';
 import { fake } from './helpers/fake.ts';
 
 type PageDataModule = typeof import('../../docs/tutorial/shared/helpers/page-data.ts');
@@ -28,9 +29,6 @@ registerHooks({
     if (specifier === '../native-page.ts' && context.parentURL?.endsWith('/helpers/page-data.ts')) {
       return { url: `data:text/javascript,${encodeURIComponent(STUB)}`, shortCircuit: true };
     }
-    // As a page's application imports them: this checkout's session modules
-    const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
-    if (core) return { url: new URL(`../../session/${core[1]}.ts`, import.meta.url).href, shortCircuit: true };
     return next(specifier, context);
   },
 });

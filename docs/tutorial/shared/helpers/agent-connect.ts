@@ -9,10 +9,9 @@
 //   - `tendril mcp-stdio` — the local MCP server for the joined page;
 //   - `POST _tendril/agents/join` — the page-scoped one-time invite (server/src/page.ts), minted by the host app.
 
-const INVITE_PLACEHOLDER = '<invite-code>';
+import { errorMessage } from './access-feedback.ts';
 
-const messageOf = (error: unknown): string | undefined =>
-  (error as { message?: string } | null | undefined)?.message;
+const INVITE_PLACEHOLDER = '<invite-code>';
 
 const urlsOf = ({ pageUrl, serviceOrigin }: { pageUrl: string | null | undefined; serviceOrigin: string | null | undefined }) => {
   const page = String(pageUrl || '').replace(/\/?$/u, '/');
@@ -341,7 +340,7 @@ export function createAgentConnectGuide({
         privateStatus.append(open);
       }
     } catch (err) {
-      privateStatus.textContent = messageOf(err) || 'Could not create the Shared VM.';
+      privateStatus.textContent = errorMessage(err) || 'Could not create the Shared VM.';
     } finally {
       promoteBusy = false;
       render();
@@ -357,7 +356,7 @@ export function createAgentConnectGuide({
     } catch (err) {
       // An open page still connects without an invite, with guest rather than owner access
       if (openMcp()) {
-        error = `Copied without an invite (${messageOf(err) || 'the invite request failed'}), so your agent joins as a guest.`;
+        error = `Copied without an invite (${errorMessage(err) || 'the invite request failed'}), so your agent joins as a guest.`;
         return null;
       }
       throw err;
@@ -376,7 +375,7 @@ export function createAgentConnectGuide({
     } catch (err) {
       let resolved: string | null = null;
       try { resolved = await text; } catch (inviteErr) {
-        error = messageOf(inviteErr) || 'Could not create an invite for your agent.';
+        error = errorMessage(inviteErr) || 'Could not create an invite for your agent.';
       }
       if (resolved) {
         // The clipboard refused: show the prompt selected so one keystroke copies it
@@ -386,7 +385,7 @@ export function createAgentConnectGuide({
         selectText(promptPre);
         error = 'Press Ctrl+C or ⌘C to copy the selected prompt.';
         waitingForAgent = true;
-      } else if (!error) error = messageOf(err) || 'Could not copy the prompt.';
+      } else if (!error) error = errorMessage(err) || 'Could not copy the prompt.';
     } finally {
       busy = false;
     }

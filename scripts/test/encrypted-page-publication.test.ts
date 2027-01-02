@@ -2,22 +2,12 @@
 // asks the page's host and session for, and in which order.
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
+import './helpers/core-from-source.ts';
 import { tempDir } from './helpers/temp-dir.ts';
 
-registerHooks({
-  resolve(specifier, context, next) {
-    const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
-    if (!core) return next(specifier, context);
-    // The package holds the session modules and the contract's side by side.
-    const own = new URL(`../../session/${core[1]}.ts`, import.meta.url);
-    return { url: (existsSync(own) ? own : new URL(`../../contract/${core[1]}.ts`, import.meta.url)).href, shortCircuit: true };
-  },
-});
 const { publishEncryptedPage, storePageFiles } = await import('../../docs/tutorial/shared/publish.ts');
 const { packageEncryptedPlanBuild } = await import('../../tools/cli/lib/sandbox-build.ts');
 

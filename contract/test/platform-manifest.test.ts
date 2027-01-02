@@ -107,6 +107,15 @@ test('verifyVerifiedDocument accepts an authentic verified page and rejects inje
   assert.equal(ok.ok, true, ok.problems.join('\n'));
   assert.equal(ok.verifiedPage, true);
 
+  // The visit that signs in has one more script, first of all, and only that one
+  const visit = (code: string) => verifyVerifiedDocument(html.replace('<head>', () => `<head><script>${code}</script>`), csp.replace('script-src ', () => `script-src ${cspSha256(code)} `), ORIGIN, '/', manifest);
+  const clean = (address: string) => `history.replaceState(history.state,"",${address}+location.hash)`;
+  const signIn = visit(clean('"/?a=$&"'));
+  assert.deepEqual([signIn.problems, signIn.inlineScripts[0]], [[], 'sign-in']);
+  for (const code of [clean('"//evil.example/"'), clean('"/"+evil()+"/"'), clean('"/"') + ';evil()']) assert.equal(visit(code).ok, false);
+  const late = clean('"/"');
+  assert.equal(verifyVerifiedDocument(html.replace('</body>', `<script>${late}</script></body>`), csp.replace('script-src ', `script-src ${cspSha256(late)} `), ORIGIN, '/', manifest).ok, false);
+
   // Tampered inline script (e.g. a dishonest host trying to inject code into window.__TENDRIL__)
   const injectedCfg = `window.__TENDRIL__={};evil();`;
   const evilHtml = html.replace(cfgScript, injectedCfg);

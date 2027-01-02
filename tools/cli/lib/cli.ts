@@ -201,11 +201,12 @@ Workspace (one agent credential and signing key for many pages):
   source export <slug> [dir] [--branch B] [--ref REF]   Materialize self-hosted source into a plain directory without requiring git
   source push <slug> [dir] [--branch B] [--ref REF] [--message MSG] [--allow-unignored] [--snapshot]  Commit a non-Git folder into the Tendril's source topic
   source publish <slug> [dir] [--branch B] [--ref REF] [--group G] [--publication auto|encrypted|public] [--skip-public-shell] [--from-dir] [--message MSG] [--run-commit-scripts]  Build and publish an already-pushed commit (or --from-dir snapshot)
-  source upstreams <slug> [--check]                 List the public pages this one builds on, and whether newer versions exist
-  source upstreams <slug> add <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
-  source upstreams <slug> update [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
+  source upstream list <slug> [name] [--check]      List the public pages this one builds on, and whether newer versions exist
+  source upstream files <slug> [path]               List the files that come from them
+  source upstream add <slug> <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
+  source upstream update <slug> [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
                                         Take newer versions, unpublished. A page that holds a copy of a template lists it with the first one
-  source upstreams <slug> remove <name>  |  files [path]
+  source upstream remove <slug> <name>              Stop building on one
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork) and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
@@ -1543,13 +1544,15 @@ async function workspaceCommand(
     throw invalid('Use page new|init|build|publish|info|export|eject|sync-template|groups|fork|merge|subdomain|join|grant|list|archive|restore|pin|unpin|purge-rooms|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|invite|revoke-invite|passkey; see --help');
   }
   if (command === 'source') {
-    const [action, slug, maybeArg, extraArg] = args;
-    const usageText = 'Use source init|status|check|delete-branch|checkout|push|publish|mirror|upstreams|remotes <slug> [dir|path|branch]';
+    // `source upstream <verb> <slug> [arg]`, as the hosted commands have it; every other one names the page first
+    const upstreamVerb = args[0] === 'upstream' ? args[1] : undefined;
+    const [action, slug, maybeArg] = upstreamVerb === undefined ? args : ['upstream', args[2], args[3]];
+    const usageText = 'Use source init|status|check|delete-branch|checkout|push|publish|mirror|remotes <slug> [dir|path|branch] or source upstream list|files|add|update|remove <slug>';
     if (!slug) throw invalid(usageText);
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.ts'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { execFileSync } = await import('node:child_process');
-    const pageDir = maybeArg || join(workspace.root, 'pages', slug);
+    const pageDir = (upstreamVerb === undefined && maybeArg) || join(workspace.root, 'pages', slug);
     const { templateUpstream } = await import('@tendriller/core/source-upstreams');
     const readUpstreamUrl = async () => {
       for (const candidate of [join(workspace.root, 'pages', slug, 'fork.json'), join(pageDir, 'fork.json')]) {
@@ -1742,21 +1745,21 @@ async function workspaceCommand(
           all: Boolean(flags.all),
         });
       }
-      if (action === 'upstreams') {
-        const verb = maybeArg ?? 'list';
+      if (action === 'upstream') {
+        const verb = upstreamVerb ?? '';
         const target = { ...(flags.branch || flags.ref ? { ref: flags.ref ?? flags.branch } : {}) };
         const write = { ...target, operationId: flags.operation ?? `upstreams-${crypto.randomUUID()}` };
         if (verb === 'list' || (verb === 'update' && flags.check)) {
-          return { slug, ...(await runSourceTool('source_upstreams', repo, { ...target, ...(flags.check ? { check: true } : {}), ...(extraArg ? { name: extraArg } : {}) }) as Record<string, unknown>) };
+          return { slug, ...(await runSourceTool('source_upstreams', repo, { ...target, ...(flags.check ? { check: true } : {}), ...(maybeArg ? { name: maybeArg } : {}) }) as Record<string, unknown>) };
         }
-        if (verb === 'files') return { slug, ...(await runSourceTool('source_upstream_files', repo, { ...target, ...(extraArg ? { path: extraArg } : {}) }) as Record<string, unknown>) };
-        if (!['add', 'update', 'remove'].includes(verb) || (verb !== 'update' && !extraArg)) throw invalid('Use source upstreams <slug> [add <address> | update [name] | remove <name> | files [path]]');
+        if (verb === 'files') return { slug, ...(await runSourceTool('source_upstream_files', repo, { ...target, ...(maybeArg ? { path: maybeArg } : {}) }) as Record<string, unknown>) };
+        if (!['add', 'update', 'remove'].includes(verb) || (verb !== 'update' && !maybeArg)) throw invalid('Use source upstream list <slug> [name] | files <slug> [path] | add <slug> <address> | update <slug> [name] | remove <slug> <name>');
         const { changeUpstreams } = await import('./source-layers.ts');
         return { slug, ...await changeUpstreams(session, repo, join(workspace.root, 'pages', slug), {
           author: defaultCommitAuthor(), followFolder: !flags.branch && !flags.ref,
-          run: context => verb === 'remove' ? runSourceTool('source_upstream_remove', repo, { ...write, name: extraArg }, context)
-            : verb === 'add' ? runSourceTool('source_upstream_add', repo, { ...write, from: extraArg, ...pick(['as', 'commit', 'update']), ...(csvFlag('inherit-fields') ? { inherit: csvFlag('inherit-fields') } : {}), ...(csvFlag('omit') ? { omit: csvFlag('omit') } : {}) }, context)
-            : runSourceTool('source_upstream_update', repo, { ...write, ...(extraArg ? { name: extraArg } : {}), ...pick(['auto', 'commit', 'from']),
+          run: context => verb === 'remove' ? runSourceTool('source_upstream_remove', repo, { ...write, name: maybeArg }, context)
+            : verb === 'add' ? runSourceTool('source_upstream_add', repo, { ...write, from: maybeArg, ...pick(['as', 'commit', 'update']), ...(csvFlag('inherit-fields') ? { inherit: csvFlag('inherit-fields') } : {}), ...(csvFlag('omit') ? { omit: csvFlag('omit') } : {}) }, context)
+            : runSourceTool('source_upstream_update', repo, { ...write, ...(maybeArg ? { name: maybeArg } : {}), ...pick(['auto', 'commit', 'from']),
               ...(flags['allow-rewind'] ? { allowRewind: true } : {}), ...(flags['accept-rules'] ? { acceptRules: true } : {}) }, context),
         }) };
       }

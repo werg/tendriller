@@ -54,7 +54,7 @@ export interface PublicLogReader {
   readonly genesis: DomainLogGenesis;
   /** The read-only session: `app.topic`, `app.session.finalCommands`, … */
   readonly app: PageSession;
-  /** Verify what came since; resolves once the reader holds what the host served. */
+  /** Verify what came since; resolves once the reader holds what the host served, and throws `PUBLIC_LOG_UNREAD` if the host gave no whole answer. */
   sync(): Promise<void>;
   /**
    * The log's settled commands for its fork family after `after`, as signed
@@ -104,8 +104,14 @@ export async function openPublicLog(
     ...(builtins ? { builtins } : {}),
     ...(checkpoints ? { checkpoints } : {}),
   });
-  // A reader reads: its sync waits for the checkpoint it starts from too (`caughtUp`)
-  const sync = (): Promise<void> => app.caughtUp();
+  // A reader reads: its sync waits for the checkpoint it starts from too (`caughtUp`). That never
+  // throws, and a log nobody could fetch looks like an empty one. Only content that a program of
+  // the page lacks everywhere (`CONTENT_MISSING`) leaves the log itself read.
+  const sync = async (): Promise<void> => {
+    await app.caughtUp();
+    const failed = app.status.syncError;
+    if (failed !== null && !failed.startsWith('CONTENT_MISSING:')) throw refused('PUBLIC_LOG_UNREAD', `The page's log could not be read: ${failed}`);
+  };
   try {
     await sync();
   } catch (error) {

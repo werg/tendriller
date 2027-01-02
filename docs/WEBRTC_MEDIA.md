@@ -84,8 +84,8 @@ and mounts `mountCallRoom` from `shared/ui/call-room.ts` (which wraps `createMed
 
 ```js
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { installPageSession } from '@tendriller/kit/helpers/page-view';
 import { mountCallRoom } from '@tendriller/kit/ui/call-room';
 
 const attachment = await openBrowserOwner({
@@ -95,9 +95,7 @@ const attachment = await openBrowserOwner({
   configuration,
 });
 const session = attachment.session;
-window.tendril.application.install(createApplicationBackend(session));
-window.tendril.signals.install(session.signals);
-window.tendril.transport.install(session);
+installPageSession(session);
 
 const callUi = await mountCallRoom({
   runtime: window.tendril,

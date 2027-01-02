@@ -260,6 +260,8 @@ export type RuntimeConfiguration = {
   paranoia?: ParanoiaNotice;
   /** Optional shared static runtime base (`https://static.<PAGE_BASE_DOMAIN>/_tendril/runtime/<id>/`). */
   sharedRuntimeBase?: string;
+  /** The approval window's own origin. Without one the window is on the service's. */
+  approvalOrigin?: string;
   /** The host's own name and its word for a page, when it is not called Tendriller. */
   brand?: { readonly name: string; readonly page: string };
 } & (

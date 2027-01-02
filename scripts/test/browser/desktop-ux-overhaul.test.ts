@@ -150,22 +150,21 @@ test('xterm-terminal supports plain Ctrl+C copy with selection, Ctrl+V paste, wo
   assert.equal(result.submitted[2], 'echo pasted', 'paste event should insert text into inline shell');
 });
 
-test('savePrivateWindows memoizes identical payloads and skips redundant localStorage writes', async () => {
-  const { savePrivateWindows, clearSavedPrivateWindows } = await import('../../../docs/tutorial/templates/desktop/private-windows.ts');
+test('savePrivateWindows writes nothing while the windows stay the same', async () => {
+  const { savePrivateWindows } = await import('../../../docs/tutorial/templates/desktop/private-windows.ts');
   let sets = 0;
-  let removes = 0;
-  const backing = new Map<string, string>();
-  const storage = {
-    setItem(k: string, v: string) { sets++; backing.set(k, v); },
-    removeItem(k: string) { removes++; backing.delete(k); },
+  const store = () => {
+    const backing = new Map<string, string>();
+    return {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem(k: string, v: string) { sets++; backing.set(k, v); },
+      removeItem(k: string) { backing.delete(k); },
+    };
   };
+  const stores = { tab: store(), shared: store() };
   const wins = [{ id: 'local-sh-1', title: 'Terminal', kind: 'terminal', isLocal: true }];
-  savePrivateWindows(wins, 'local-sh-1', storage, '/demo');
-  savePrivateWindows(wins, 'local-sh-1', storage, '/demo');
-  savePrivateWindows(wins, 'local-sh-1', storage, '/demo');
-  assert.equal(sets, 1, 'identical window state should write to localStorage once');
-  savePrivateWindows([...wins, { id: 'local-files', title: 'Files', kind: 'file-explorer', isLocal: true }], 'local-files', storage, '/demo');
-  assert.equal(sets, 2, 'changed window state should write again');
-  clearSavedPrivateWindows(storage, '/demo');
-  assert.equal(removes, 1);
+  for (let i = 0; i < 3; i++) savePrivateWindows(wins, 'local-sh-1', stores, '/demo');
+  assert.equal(sets, 2, 'once for the tab, once for a new one');
+  savePrivateWindows([...wins, { id: 'local-files', title: 'Files', kind: 'file-explorer', isLocal: true }], 'local-files', stores, '/demo');
+  assert.equal(sets, 4);
 });

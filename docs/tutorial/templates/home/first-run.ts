@@ -3,6 +3,7 @@ import type { RecoveryMethods } from '@tendriller/core/log-home';
 import type { HomeDevice } from '@tendriller/kit/helpers/home-recovery';
 import { adoptDesign, copyButton, el, icon } from '@tendriller/kit/ui/design';
 import { observeAdmission } from '@tendriller/kit/connection';
+import { errorMessage } from '@tendriller/kit/helpers/access-feedback';
 import { accountGet, accountPost } from './account-api.ts';
 import type { HomeSession, OpenHome } from './home-session.ts';
 
@@ -26,12 +27,6 @@ type SetupMethod = 'hosted' | 'private' | 'contacts';
 
 function parseMethod(value: unknown): SetupMethod | null {
   return value === 'hosted' || value === 'private' || value === 'contacts' ? value : null;
-}
-
-function errorMessageOf(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const msg = (error as { message?: unknown }).message;
-  return typeof msg === 'string' ? msg : undefined;
 }
 
 export async function startSetup(
@@ -140,7 +135,7 @@ export async function startSetup(
     stopAdmission?.();
     progress.remove();
     heading.textContent = 'Could not finish setup';
-    status.textContent = errorMessageOf(error) || 'Home could not open on this device.';
+    status.textContent = errorMessage(error) || 'Home could not open on this device.';
     controls.replaceChildren(el('button.ds-btn', { type: 'button', onclick: () => location.reload() }, 'Try again'));
     card.replaceChildren(heading, status, controls, leaveLink);
   }

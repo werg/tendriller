@@ -9,6 +9,7 @@ import type {
   HubStatus,
   HubTransport,
 } from './client-types.d.mts';
+import { bytesToBase64, fromBase64Url } from './codec.ts';
 import type { BroadcastPublicKey, SignedBroadcast } from './broadcasts-types.d.mts';
 
 /** A frame from the host, one JSON object per message; every field is checked before it is used. */
@@ -71,12 +72,6 @@ const bytesOf = (data: unknown): Uint8Array | null => (
   : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
   : null
 );
-const toBase64 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-};
-const fromBase64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const pageId = (value: unknown): value is string => typeof value === 'string' && /^[a-z2-7]{12}$/.test(value);
 
 /** Split a stream path into its route and query; only hub-served routes are accepted. */
@@ -150,7 +145,7 @@ class HubStream extends EventTarget implements HubSocket {
     else {
       const bytes = bytesOf(data);
       if (!bytes) throw new TypeError('Hub streams send strings, ArrayBuffers or views');
-      this.#hub.sendFrame({ t: 'data', s: this.#stream, base64: toBase64(bytes) });
+      this.#hub.sendFrame({ t: 'data', s: this.#stream, base64: bytesToBase64(bytes) });
     }
   }
 
@@ -177,7 +172,7 @@ class HubStream extends EventTarget implements HubSocket {
     let data: string | Blob | ArrayBuffer;
     if (typeof frame.text === 'string') data = frame.text;
     else if (typeof frame.base64 === 'string') {
-      const bytes = fromBase64(frame.base64);
+      const bytes = fromBase64Url(frame.base64);
       data = this.binaryType === 'blob' ? new Blob([bytes]) : bytes.buffer;
     } else return;
     this.dispatchEvent(new MessageEvent('message', { data }));

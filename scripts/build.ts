@@ -25,6 +25,8 @@ import { execFileSync } from 'node:child_process';
 import { CORE_RELEASE, CONTRACT_VERSION } from '../contract/index.ts';
 import { buildPlatformManifest, inlineScriptDigests, type PlatformFileRecord } from '../contract/platform-manifest.ts';
 import { PLATFORM_INLINE_SCRIPTS } from '../contract/platform-scripts.ts';
+import { APPROVAL_DOCUMENT, APPROVAL_PATH } from '../contract/approval-document.ts';
+import { browserIntegrity } from './lib/browser-integrity.ts';
 import { SHARED_SDK_ENTRIES, buildSdkImportmap } from '../contract/sdk-importmap.ts';
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from '../runtime/resources.ts';
 import { runtimeManifest } from './runtime-manifest.ts';
@@ -409,8 +411,8 @@ export async function buildPublicArtifacts() {
       './source-upstreams': { types: './source-upstreams.d.mts', default: './source-upstreams.mjs' },
       './publication': { types: './session/publication.d.mts', default: './session/publication.mjs' },
       './release-url': './session/release-url.mjs',
-      './private-publication': { types: './session/private-publication.d.mts', default: './session/private-publication.mjs' },
-      './private-publication-pure': { types: './session/private-publication-pure.d.mts', default: './session/private-publication-pure.mjs' },
+      './private-publication': { types: './private-publication.d.mts', default: './private-publication.mjs' },
+      './private-publication-pure': { types: './private-publication-pure.d.mts', default: './private-publication-pure.mjs' },
       './broadcasts': { types: './broadcasts.d.mts', default: './broadcasts.mjs' },
       './key-envelope': { types: './key-envelope.d.mts', default: './key-envelope.mjs' },
       './page-template': { types: './page-template.d.mts', default: './page-template.mjs' },
@@ -435,6 +437,7 @@ export async function buildPublicArtifacts() {
       './archive': { types: './archive.d.mts', default: './archive.mjs' },
       './release-verify': { types: './release-verify.d.mts', default: './release-verify.mjs' },
       './platform-manifest': { types: './platform-manifest.d.mts', default: './platform-manifest.mjs' },
+      './platform-release': { types: './platform-release.d.mts', default: './platform-release.mjs' },
       './platform-scripts': { types: './platform-scripts.d.mts', default: './platform-scripts.mjs' },
       './probe': { types: './transport-probe.d.mts', default: './transport-probe.mjs' },
       './serverless': { types: './serverless.d.mts', default: './serverless.mjs' },
@@ -753,9 +756,16 @@ export async function buildPublicArtifacts() {
   buildOnboardingAssets(root, out);
   await buildVerifierPage(out);
   const platform = buildPlatformCodeManifest(out, id);
+  // For browsers that check the code themselves: the WAICT manifest and the approval host's WEBCAT site
+  const { waict, webcat } = browserIntegrity(root, platform.manifest);
+  rmSync(join(out, '_tendril/waict'), { recursive: true, force: true });
+  mkdirSync(dirname(join(out, waict.path)), { recursive: true });
+  writeFileSync(join(out, waict.path), waict.body);
+  writeJson(join(root, 'server/src/webcat-site.json'), webcat);
   writeJson(join(root, 'server/src/runtime-release.json'), {
     id,
     platformId: platform.sha256,
+    waictPath: waict.path,
     version: CORE_RELEASE,
     features: RUNTIME_FEATURES,
     chronologSession,
@@ -768,7 +778,7 @@ export async function buildPublicArtifacts() {
 /**
  * Record the exact SHA-256 of every platform file the host serves (runtime assets, shared SDK
  * modules including the verified-page renderer/Worker/React/MUI, service worker,
- * outsider verifier, optional resources, and fixed inline scripts). Signed into the
+ * outsider verifier, approval window, optional resources, and fixed inline scripts). Signed into the
  * Chronolog release log on release so CLI tools and browser extensions can verify served code.
  */
 export function buildPlatformCodeManifest(publicDir: string, runtimeId: string) {
@@ -801,6 +811,11 @@ export function buildPlatformCodeManifest(publicDir: string, runtimeId: string) 
     const rel = relative(verifyDir, full).replaceAll('\\', '/');
     addFile(rel === 'index.html' ? '/verify/' : `/verify/${rel}`, full, 'service');
   }
+  const approval = join(publicDir, APPROVAL_PATH);
+  mkdirSync(dirname(approval), { recursive: true });
+  writeFileSync(approval, APPROVAL_DOCUMENT);
+  // Its path has no extension to tell the type by
+  files[APPROVAL_PATH] = { sha256: sha256(APPROVAL_DOCUMENT), size: Buffer.byteLength(APPROVAL_DOCUMENT), type: 'text/html; charset=utf-8', origins: 'service' };
   const optionalResources: Record<string, PlatformFileRecord> = {};
   for (const res of RUNTIME_RESOURCES) {
     const urlPath = res.url.startsWith('/') ? res.url : `/${res.url}`;

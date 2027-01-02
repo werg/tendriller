@@ -3,6 +3,7 @@
 // - Tier B (`host-brokered`): client-side `K_conn` generation + `_tendril/connections` client.
 import { openKeyEnvelope } from './key-envelope.ts';
 import type { KeyEnvelope } from './key-envelope.ts';
+import { fromBase64Url, toBase64Url } from './codec.ts';
 import type { RequestOptions } from './client-types.d.mts';
 
 export { sealKeyEnvelope, openKeyEnvelope } from './key-envelope.ts';
@@ -84,23 +85,9 @@ export interface ConnectionHandoffPayload {
 
 const decoder = new TextDecoder();
 
-function bytesToBase64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
-}
-
-function base64urlToBytes(text: string): Uint8Array {
-  const padded = text.replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(padded);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
-}
-
 /** Generate a fresh 32-byte connection wrap key (`K_conn`) encoded as base64url. */
 export function generateConnectionKey(): string {
-  return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 /** Unseal a purpose-bound ML-KEM-768 handoff using the agent's compact private seed. */
@@ -188,7 +175,7 @@ export function consumeConnectionCallbackFragment(
   const match = /(?:^#|&)tendril-connection=([A-Za-z0-9_-]+)/u.exec(hash);
   if (!match || match[1] === undefined) return null;
   try {
-    const parsed = JSON.parse(decoder.decode(base64urlToBytes(match[1]))) as ConnectionHandoffPayload | null;
+    const parsed = JSON.parse(decoder.decode(fromBase64Url(match[1]))) as ConnectionHandoffPayload | null;
     if (!parsed || typeof parsed !== 'object' || !parsed.connection) return null;
     if (hist && typeof hist.replaceState === 'function' && typeof loc?.pathname === 'string') {
       const cleaned = hash.replace(/(?:^#|&)tendril-connection=[A-Za-z0-9_-]+/u, '').replace(/^&/u, '#');

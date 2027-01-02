@@ -15,7 +15,7 @@
  * isolated Wasm sandbox and verify bit-identical output with zero trust in the publisher's machine.
  */
 
-import { bytesToHex } from './codec.ts';
+import { bytesToHex, sha256Hex } from './codec.ts';
 
 /** What a provenance records and checks of a page build (`runSandboxPageBuild`). */
 export interface ProvenanceBuild {
@@ -114,9 +114,7 @@ function normalizeBuilderKeyHex(value: unknown): string | null {
 }
 
 async function sha256HexBytes(bytes: Uint8Array | string | null | undefined): Promise<string> {
-  const buf = bytes instanceof Uint8Array ? bytes : TEXT_ENCODER.encode(String(bytes ?? ''));
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', buf as Uint8Array<ArrayBuffer>));
-  return bytesToHex(digest);
+  return sha256Hex(bytes instanceof Uint8Array ? bytes : TEXT_ENCODER.encode(String(bytes ?? '')));
 }
 
 /** JSON with sorted keys. */
@@ -247,7 +245,8 @@ export async function createSlsaBuildProvenance({
 }
 
 export interface VerifySlsaBuildProvenanceOptions {
-  reproducedBuild?: ProvenanceBuild | null;
+  /** The build made again from the same inputs. The envelope is unsigned, so nothing else shows that it is true. */
+  reproducedBuild: ProvenanceBuild;
   expectedSourceCommit?: string | null;
   expectedCompilerRef?: string | null;
   requirePassingTests?: boolean;
@@ -255,28 +254,28 @@ export interface VerifySlsaBuildProvenanceOptions {
 
 export interface VerifySlsaBuildProvenanceResult {
   ok: boolean;
-  verified: boolean;
-  reproduced?: boolean;
+  /** Whether the rebuild had something to compare. */
+  reproduced: boolean;
   provenanceDigest?: string;
   mismatches: string[];
 }
 
 /**
- * Verify a SLSA build provenance envelope against an independently reproduced build and/or
+ * Verify a SLSA build provenance envelope against an independently reproduced build and, where given,
  * expected input pins (`expectedSourceCommit`, `expectedCompilerRef`, `requirePassingTests`).
  */
 export async function verifySlsaBuildProvenance(
   provenance: SlsaProvenance | null | undefined,
   {
-    reproducedBuild = null,
+    reproducedBuild,
     expectedSourceCommit = null,
     expectedCompilerRef = null,
     requirePassingTests = false,
-  }: VerifySlsaBuildProvenanceOptions = {},
+  }: VerifySlsaBuildProvenanceOptions,
 ): Promise<VerifySlsaBuildProvenanceResult> {
   const mismatches: string[] = [];
   if (!provenance || typeof provenance !== 'object' || provenance.format !== SLSA_PROVENANCE_FORMAT) {
-    return { ok: false, verified: false, mismatches: ['Invalid or missing SLSA provenance format.'] };
+    return { ok: false, reproduced: false, mismatches: ['Invalid or missing SLSA provenance format.'] };
   }
 
   const recomputedDigest = `sha256-${await sha256HexBytes(canonicalStringify({
@@ -304,34 +303,31 @@ export async function verifySlsaBuildProvenance(
   }
 
   let reproduced = false;
-  if (reproducedBuild) {
-    const expectedTreeRoot = provenance.subject?.treeRoot ?? null;
-    if (expectedTreeRoot && reproducedBuild.treeRoot) {
-      reproduced = true;
-      if (canonicalDigestRef(reproducedBuild.treeRoot) !== canonicalDigestRef(expectedTreeRoot)) {
-        mismatches.push(`Reproduced treeRoot mismatch (expected ${expectedTreeRoot}, got ${reproducedBuild.treeRoot}).`);
-      }
+  const expectedTreeRoot = provenance.subject?.treeRoot ?? null;
+  if (expectedTreeRoot && reproducedBuild.treeRoot) {
+    reproduced = true;
+    if (canonicalDigestRef(reproducedBuild.treeRoot) !== canonicalDigestRef(expectedTreeRoot)) {
+      mismatches.push(`Reproduced treeRoot mismatch (expected ${expectedTreeRoot}, got ${reproducedBuild.treeRoot}).`);
     }
-    const attestedDigests = provenance.subject?.outputFileDigests ?? {};
-    if (reproducedBuild.entries) {
-      const reproducedDigests: Record<string, string> = {};
-      for (const entry of reproducedBuild.entries) {
-        reproducedDigests[entry.path] = `sha256-${await sha256HexBytes(entry.bytes)}`;
-      }
-      if (Object.keys(attestedDigests).length > 0) reproduced = true;
-      const allPaths = new Set([...Object.keys(attestedDigests), ...Object.keys(reproducedDigests)]);
-      for (const path of [...allPaths].sort()) {
-        if (attestedDigests[path] !== reproducedDigests[path]) {
-          mismatches.push(`Output digest mismatch for ${path}: attested ${attestedDigests[path] ?? 'missing'} vs reproduced ${reproducedDigests[path] ?? 'missing'}.`);
-        }
-      }
-    }
-    if (!reproduced) mismatches.push('The reproduced build has nothing that the provenance attests to compare.');
   }
+  const attestedDigests = provenance.subject?.outputFileDigests ?? {};
+  if (reproducedBuild.entries) {
+    const reproducedDigests: Record<string, string> = {};
+    for (const entry of reproducedBuild.entries) {
+      reproducedDigests[entry.path] = `sha256-${await sha256HexBytes(entry.bytes)}`;
+    }
+    if (Object.keys(attestedDigests).length > 0) reproduced = true;
+    const allPaths = new Set([...Object.keys(attestedDigests), ...Object.keys(reproducedDigests)]);
+    for (const path of [...allPaths].sort()) {
+      if (attestedDigests[path] !== reproducedDigests[path]) {
+        mismatches.push(`Output digest mismatch for ${path}: attested ${attestedDigests[path] ?? 'missing'} vs reproduced ${reproducedDigests[path] ?? 'missing'}.`);
+      }
+    }
+  }
+  if (!reproduced) mismatches.push('The reproduced build has nothing that the provenance attests to compare.');
 
   return {
     ok: mismatches.length === 0,
-    verified: mismatches.length === 0,
     reproduced,
     provenanceDigest: recomputedDigest,
     mismatches,

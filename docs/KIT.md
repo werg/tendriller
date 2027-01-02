@@ -18,7 +18,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/connection`** Optional presentation controller for local owner opening, not a peer authoring gate.
   `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `visitsPage`, `waitingApprovalWords`
 - **`@tendriller/kit/helpers/access-feedback`**
-  `accessFeedback`, `inviteLinkHint`, `onlyWayIn`, `rejectionFeedback`
+  `accessFeedback`, `errorMessage`, `inviteLinkHint`, `onlyWayIn`, `rejectionFeedback`
 - **`@tendriller/kit/helpers/activity-progress`** Unified >1s progress indication for Chronolog OS and Tendriller pages.
   `createActivityTracker`, `formatActivityBytes`, `mountActivityHud`
 - **`@tendriller/kit/helpers/agent-connect`** Connect an agent.
@@ -124,7 +124,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/page-storage`** This page's own browser storage (drafts, retained operation references, small view state), scoped to one browser profile and closed for good when this device's local data is removed.
   `guardStorage`, `localDataClosed`, `openPageStorage`
 - **`@tendriller/kit/helpers/page-view`** The first screen, before the log is open.
-  `createPageView`
+  `createPageView`, `installPageSession`
 - **`@tendriller/kit/helpers/page-worker`** Shared browser Worker composition helper for Tendriller pages.
   `servePageWorker`
 - **`@tendriller/kit/helpers/passkey`** Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).

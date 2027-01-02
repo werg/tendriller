@@ -1,6 +1,6 @@
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend } from '@chronolog/peer-session/browser';
+import { installPageSession } from '@tendriller/kit/helpers/page-view';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { mountCallRoom } from '@tendriller/kit/ui/call-room';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -63,9 +63,7 @@ async function connect(): Promise<void> {
     const session = attachment.session;
     shell.bindSession?.(session);
     pageForks = mountPageForks({ root: document.querySelector('#forks') as HTMLElement, session, configuration: configuration as Parameters<typeof mountPageForks>[0]['configuration'] });
-    window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
-    window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
-    window.tendril.transport.install(session);
+    installPageSession(session);
     // Who may join the call is the page's admission: invite, approve and remove devices here.
     devices = mountDevices({ root: document.querySelector('#devices') as HTMLElement, session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });

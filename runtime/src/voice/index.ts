@@ -78,7 +78,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   if (consentMode !== "auto" && typeof options.consent !== "function") throw new TypeError("Session and prompt consent require a consent callback");
   const voiceConfig = options.voiceConfig;
   const sessionGrants = new Set<string>();
-  const preferences = createPreferences(runtime.identity.page);
+  const preferences = createPreferences(runtime.identity.page, options.language || undefined);
   preferences.update({ audio: false });
   let disposed = false, operation = 0;
   let bargeInMode: BargeInMode = options.bargeIn ?? "off";
@@ -105,12 +105,15 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   const activeAsrBackend = (langTag = language()): "tinyasr" | "whistle" =>
     selectAsrEngine(preferredAsrEngine(), langTag, voiceConfig);
 
+  /** An interruption's live stream, between the monitor that opened it and the capture that records it. */
+  let handedOver: MediaStream | null = null;
+  const microphoneOn = () => !!handedOver?.getAudioTracks().some(track => track.readyState === "live") || bargeInMonitor.microphoneActive || livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive;
   const notify = (status: VoiceStatus) => {
-    try { options.status?.(status); } catch { /* A broken UI observer cannot keep a microphone alive. */ }
+    try { options.status?.({ ...status, microphone: microphoneOn() }); } catch { /* A broken UI observer cannot keep a microphone alive. */ }
   };
   const reportCapture = (state: string, message = "") => {
     captureStatus = { state, message };
-    notify({ kind: "capture", state, message, microphone: !!capture?.microphoneActive });
+    notify({ kind: "capture", state, message });
   };
   const current = (session: InputSession) => !disposed && input === session && !session.abort.signal.aborted && session.epoch === operation;
   const release = (session: InputSession) => {
@@ -145,7 +148,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   };
   const reportWake = (state: WakeState, message = "") => {
     wakeStatus = { ...wakeStatus, state, message };
-    notify({ kind: "wake", state, message, microphone: livekit.microphoneActive || local.microphoneActive || wake.microphoneActive });
+    notify({ kind: "wake", state, message });
   };
   const handleWake = (kind: "wakeword" | "model" | "recognizer", state: WakeState, message?: string) => {
     const session = input;
@@ -191,16 +194,40 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     && typeof document !== "undefined"
     && document.visibilityState === "visible";
 
+  /** Wait for our own earlier microphones to close. An unanswered native permission prompt must not silently queue a new one. */
+  const drain = async () => {
+    if (!draining.size) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([Promise.all([...draining]), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("This page's previous microphone is still stopping. Dismiss any permission prompt and tap Start again.")), 1_000);
+      })]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
+
   const bargeInMonitor = new BargeInMonitor({
+    async acquire(signal) {
+      await drain();
+      const lease: MicrophoneSession = await acquireMicrophoneSession({ signal, wake: true, onStop: reason => {
+        // A capture that took over the stream took over its lease.
+        if (input?.lease === lease) stopInput("paused", reason);
+        else bargeInMonitor.stop();
+      } });
+      const settled = lease.settled.then(() => { draining.delete(settled); });
+      draining.add(settled);
+      return lease;
+    },
+    onMicrophone: () => notify({ kind: "output", state: output.speaking ? "speaking" : output.status.state, message: output.status.message, speaking: output.speaking }),
     onDuck: ducked => output.setDucking(ducked),
-    onInterrupt: ({ preRollPcm, stream }) => {
+    onInterrupt: ({ preRollPcm, stream, lease }) => {
       if (disposed) {
         stream?.getTracks().forEach(t => t.stop());
+        lease?.release();
         return;
       }
       emitInterrupt("user_speech");
       bargeInCaptureActive = true;
-      void adapter.startCapture({ seedPcm: preRollPcm, stream, autoFinishOnEou: true });
+      void startCapture({ seedPcm: preRollPcm, stream, autoFinishOnEou: true }, lease);
     },
     onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
     getOutputLevel: () => output.outputLevel,
@@ -216,13 +243,6 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       notify({ kind: "output", state: output.speaking ? "speaking" : output.status.state, message: output.status.message, speaking: output.speaking, ducked: value.ducked === true });
     } else if (type === "tts_speaking") {
       const nowSpeaking = Boolean(value.speaking);
-      if (nowSpeaking) {
-        if (shouldMonitorSpeechBargeIn()) {
-          void bargeInMonitor.start(runtime.assetUrl("voice-pcm-worklet.js")).catch(() => {});
-        }
-      } else {
-        bargeInMonitor.stop();
-      }
       notify({
         kind: "output",
         state: nowSpeaking ? "speaking" : output.status.state,
@@ -232,6 +252,9 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         ...(value.interrupted === true ? { interrupted: true } : {}),
         ...(value.ducked === true ? { ducked: true } : {}),
       });
+      // After the report: the monitor makes its own, which must not hide that playback completed.
+      if (!nowSpeaking) bargeInMonitor.stop();
+      else if (shouldMonitorSpeechBargeIn()) void bargeInMonitor.start(runtime.assetUrl("voice-pcm-worklet.js"));
     }
   } }, preferences, undefined, options.mediaSession, undefined, runtime.identity.base);
   const wake = new WakeWordCapture({
@@ -302,15 +325,9 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     return session;
   };
   const acquire = async (session: InputSession) => {
+    if (session.lease) return current(session);
     if (draining.size) {
-      // A quick Stop→Start should wait for our own lock callback to return. An
-      // unanswered native permission prompt must not silently queue a new mic.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([Promise.all([...draining]), new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("This page's previous microphone is still stopping. Dismiss any permission prompt and tap Start again.")), 1_000);
-        })]);
-      } finally { if (timer !== undefined) clearTimeout(timer); }
+      await drain();
       if (!current(session)) return false;
     }
     const lease = await acquireMicrophoneSession({ signal: session.abort.signal, wake: session.kind !== "capture",
@@ -373,11 +390,12 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         : (await getWhistleResources(signal)).sha256;
       if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
       captureBackend = backend;
-      capture = new SpeechCapture(captureHandlers, language, new URL(".", workerUrl).href,
-        backend === "whistle" ? whistleResources : null,
-        runtime.assetUrl("voice-pcm-worklet.js"),
-        getSharedSpeechWorker(workerUrl, pinned, backend),
-        backend === "tinyasr" ? { loadTinyAsr: getTinyAsrResources, getContext: () => voiceConfig?.context } : undefined);
+      capture = new SpeechCapture(captureHandlers, {
+        language,
+        worker: getSharedSpeechWorker(workerUrl, pinned, backend),
+        workletUrl: runtime.assetUrl("voice-pcm-worklet.js"),
+        ...(backend === "tinyasr" ? { loadTinyAsr: getTinyAsrResources, getContext: () => voiceConfig?.context } : { speech: whistleResources }),
+      });
     }
     const selected = capture;
     await selected.prepare();
@@ -408,6 +426,45 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       maxSessionMs: 30_000,
     };
   };
+  /** Record one utterance. `lease` comes with the live stream of an interruption. */
+  async function startCapture(captureOpts?: Parameters<VoiceAdapter["startCapture"]>[0], lease?: MicrophoneSession | null): Promise<void> {
+    const handoff = captureOpts?.stream ?? null;
+    let streamHandedOff = false;
+    const preservedBargeIn = bargeInCaptureActive && Boolean(captureOpts?.seedPcm?.length || handoff);
+    const stopHandoff = () => { if (!streamHandedOff) handoff?.getTracks().forEach(t => t.stop()); };
+    let session: InputSession;
+    try { session = begin("capture"); }
+    catch (error) { stopHandoff(); lease?.release(); throw error; }
+    session.lease = lease ?? undefined;
+    handedOver = handoff;
+    // The lease goes back when the session ends, so the stream has to be closed by then.
+    session.abort.signal.addEventListener("abort", stopHandoff, { once: true });
+    if (preservedBargeIn) bargeInCaptureActive = true;
+    try {
+      if (await consent(captureDisclosure()) !== true || !current(session)) { if (input === session) end(session); return; }
+      const lang = language();
+      const backend = activeAsrBackend(lang);
+      if (backend === "whistle" && !SPEECH_LANGUAGES.includes((lang.split("-")[0] ?? "").toLowerCase())) {
+        throw new Error("Choose a supported speech language or type instead.");
+      }
+      if (backend === "tinyasr" && !resolveTinyAsrPack(lang, voiceConfig)) {
+        throw new Error(`Choose a supported speech language for TinyASR or switch to Whistle/typed input.`);
+      }
+      reportCapture("working", handoff ? "Listening to your interruption…" : "Preparing verified local transcription. Microphone is off.");
+      const selected = await prepareCapture(session.abort.signal);
+      if (!current(session)) return;
+      if (!await acquire(session)) return;
+      userSpokeInSession = true;
+      streamHandedOff = true;
+      await selected.start(captureOpts);
+      if (input === session && !selected.listening) end(session);
+    } catch (error) {
+      if (input === session) { end(session); capture?.cancel(); reportCapture("error", messageOf(error)); }
+    } finally {
+      stopHandoff();
+      if (handedOver === handoff) handedOver = null;
+    }
+  }
   const offSensors = runtime.on("sensors_stopped", () => { userSpokeInSession = false; sessionGrants.clear(); stopInput("paused", "Microphone stopped with Stop sensors. Tap Start to listen again."); output.stop(); });
   const visibility = () => { if (document.visibilityState !== "visible") { stopInput("paused", "Microphone stopped because the page is hidden. Tap Start to listen again."); output.stop(); } };
   const pagehide = () => { stopInput("paused", "Microphone stopped because you left the page."); output.stop(); };
@@ -424,7 +481,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     get speaking() { return output.speaking; },
     get listening() { return livekit.running || local.running || wake.running || !!capture?.listening; },
     get capturing() { return input?.kind === "capture"; },
-    get microphoneActive() { return bargeInMonitor.microphoneActive || livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
+    get microphoneActive() { return microphoneOn(); },
     get wakeStatus() { return { ...wakeStatus }; },
     get captureStatus() { return { ...captureStatus }; },
     get settings() {
@@ -501,36 +558,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       }
       finally { if (preparation === pending) preparation = null; }
     },
-    async startCapture(captureOpts?: { seedPcm?: Float32Array; stream?: MediaStream | null; autoFinishOnEou?: boolean }) {
-      const handoff = captureOpts?.stream ?? null;
-      let streamHandedOff = false;
-      const preservedBargeIn = bargeInCaptureActive && Boolean(captureOpts?.seedPcm?.length || handoff);
-      const session = begin("capture");
-      if (preservedBargeIn) bargeInCaptureActive = true;
-      try {
-        if (await consent(captureDisclosure()) !== true || !current(session)) { if (input === session) end(session); return; }
-        const lang = language();
-        const backend = activeAsrBackend(lang);
-        if (backend === "whistle" && !SPEECH_LANGUAGES.includes((lang.split("-")[0] ?? "").toLowerCase())) {
-          throw new Error("Choose a supported speech language or type instead.");
-        }
-        if (backend === "tinyasr" && !resolveTinyAsrPack(lang, voiceConfig)) {
-          throw new Error(`Choose a supported speech language for TinyASR or switch to Whistle/typed input.`);
-        }
-        reportCapture("working", handoff ? "Listening to your interruption…" : "Preparing verified local transcription. Microphone is off.");
-        const selected = await prepareCapture(session.abort.signal);
-        if (!current(session)) return;
-        if (!await acquire(session)) return;
-        userSpokeInSession = true;
-        streamHandedOff = true;
-        await selected.start(captureOpts);
-        if (input === session && !selected.listening) end(session);
-      } catch (error) {
-        if (input === session) { end(session); capture?.cancel(); reportCapture("error", messageOf(error)); }
-      } finally {
-        if (handoff && !streamHandedOff) handoff.getTracks().forEach(t => t.stop());
-      }
-    },
+    startCapture: captureOpts => startCapture(captureOpts),
     finishCapture() {
       if (capture?.busy) capture.stop();
       else if (input?.kind === "capture") stopInput();
@@ -662,7 +690,6 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
               lang: tiny.pack.language,
               tinyAsr: tiny,
               context: voiceConfig?.context,
-              workerUrl,
               workletUrl,
               sharedWorker: getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, "tinyasr"),
             });
@@ -673,7 +700,6 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
               phrase,
               lang: requested.lang,
               speech,
-              workerUrl,
               workletUrl,
               sharedWorker: getSharedSpeechWorker(workerUrl, speech.sha256, "whistle"),
             });

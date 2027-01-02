@@ -20,7 +20,7 @@ import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { LogEntrance } from '@chronolog/peer-session/entrance';
 import { confirmMemberKeys } from './log-member-keys.ts';
 import type { LogApplicationSession, LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
-import type { JoinAttestation } from './log-page-types.d.mts';
+import type { JoinAttestation } from './log-page.ts';
 
 export type { JoinAttestation };
 /** A guardian as callers name it. */

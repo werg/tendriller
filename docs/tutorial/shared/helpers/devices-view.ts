@@ -865,7 +865,7 @@ export function mountDevices({
         name: item.label ?? 'Someone',
         detail: item.throughHome ? `${item.accountId} · gets the role your Home gives this account` : item.accountId,
         acts: item.needsOwner
-          ? [element('span', { className: 'dv-status', textContent: 'Removed by an owner: ask an owner to let them back in.' })] : [item.throughHome ? null : roleSelect, back],
+          ? [element('span', { className: 'dv-status', textContent: 'They could do more here than you: ask an owner to let them back in.' })] : [item.throughHome ? null : roleSelect, back],
       });
     });
     pendingSection.hidden = value.pending.length === 0;

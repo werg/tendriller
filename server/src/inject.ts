@@ -105,6 +105,8 @@ export type InjectConfig = {
   paranoia?: import("../../contract/index.ts").ParanoiaNotice;
   /** Optional shared static runtime base (`https://static.<PAGE_BASE_DOMAIN>/_tendril/runtime/<id>/`). */
   sharedRuntimeBase?: string;
+  /** The approval window's own origin, if it has one (`APPROVAL_HOST`). */
+  approvalOrigin?: string;
 } & ({ publication: PublicationManifest; documentPath: string } | { publication?: null; documentPath: null });
 
 /** Escapes a JSON string for safe inclusion inside a <script> element. */
@@ -139,6 +141,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
     ...(cfg.sharedRuntimeBase ? { sharedRuntimeBase: cfg.sharedRuntimeBase } : {}),
+    ...(cfg.approvalOrigin ? { approvalOrigin: cfg.approvalOrigin } : {}),
     ...(pageBrand() ? { brand: pageBrand()! } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (

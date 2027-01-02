@@ -43,16 +43,16 @@ test('private-windows rejects malformed JSON, invalid appIds, and disallowed kin
 });
 
 test('private-windows storage round-trip and clear remove empty keys cleanly', () => {
-  const storage = makeMemoryStorage();
+  const tab = makeMemoryStorage(), shared = makeMemoryStorage(), stores = { tab, shared };
   const path = '/demo/';
   assert.equal(privateWindowsKey(path), 'chronolog.desktop.privateWindows:/demo/');
 
   savePrivateWindows([
     { id: 'local-sh-a', kind: 'terminal', title: 'Terminal', isLocal: true },
     { id: 'local-files', kind: 'file-explorer', title: 'File Explorer', isLocal: true },
-  ], 'local-files', storage, path);
-  assert.equal(storage.size(), 1);
-  assert.deepEqual(loadSavedPrivateWindows(storage, path), {
+  ], 'local-files', stores, path);
+  assert.deepEqual([tab.size(), shared.size()], [1, 1]);
+  assert.deepEqual(loadSavedPrivateWindows(stores, path), {
     windows: [
       { id: 'local-sh-a', kind: 'terminal', title: 'Terminal' },
       { id: 'local-files', kind: 'file-explorer', title: 'File Explorer' },
@@ -60,13 +60,28 @@ test('private-windows storage round-trip and clear remove empty keys cleanly', (
     focusedId: 'local-files',
   });
 
-  // Saving empty list removes the key rather than leaving stale JSON
-  savePrivateWindows([], null, storage, path);
-  assert.equal(storage.size(), 0);
+  // A tab that closed them all stays empty after a reload, and leaves nothing for a new tab
+  savePrivateWindows([], null, stores, path);
+  assert.equal(shared.size(), 0);
+  assert.deepEqual(loadSavedPrivateWindows(stores, path), { windows: [], focusedId: null });
 
-  savePrivateWindows([{ id: 'local-sh-a', kind: 'terminal', title: 'Terminal', isLocal: true }], 'local-sh-a', storage, path);
-  clearSavedPrivateWindows(storage, path);
-  assert.equal(storage.size(), 0);
+  savePrivateWindows([{ id: 'local-sh-a', kind: 'terminal', title: 'Terminal', isLocal: true }], 'local-sh-a', stores, path);
+  clearSavedPrivateWindows(stores, path);
+  assert.deepEqual([tab.size(), shared.size()], [0, 0]);
+});
+
+test('each tab gets its own windows back, and a new tab those of the last change', () => {
+  const shared = makeMemoryStorage(), path = '/demo/';
+  const one = { tab: makeMemoryStorage(), shared }, two = { tab: makeMemoryStorage(), shared };
+  const win = (id: string) => [{ id, kind: 'terminal', title: id, isLocal: true }];
+  const ids = (stores: typeof one) => loadSavedPrivateWindows(stores, path).windows.map(w => w.id);
+  savePrivateWindows(win('first'), 'first', one, path);
+  savePrivateWindows(win('second'), 'second', two, path);
+  savePrivateWindows(win('first'), 'first', one, path);
+  assert.deepEqual([ids(one), ids(two)], [['first'], ['second']]);
+  assert.deepEqual(ids({ tab: makeMemoryStorage(), shared }), ['second']);
+  savePrivateWindows([], null, two, path);
+  assert.deepEqual([ids(one), ids(two)], [['first'], []]);
 });
 
 test('captureForkSeed inlines local-only derived public CAS nodes not yet held by parent host', async () => {

@@ -207,7 +207,7 @@ async function bundles() {
           window.fixture.removed = () => { for (const fn of [...admissionListeners]) fn({ topic: 'admission', state: { phase: 'removed', selfRemoved: true } }); };
           window.tendril.local?.registerWipe(async () => { localStorage.removeItem('fixture-store'); await wipeBrowserProfile(profileId, { viewStorage: localStorage }); });
           window.tendrilDevice?.attach(owner);
-          return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
+          return { session: owner, detach: async () => {} };
         }
       `,
         }));

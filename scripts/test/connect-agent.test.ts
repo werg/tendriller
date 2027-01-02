@@ -25,9 +25,12 @@ test('the agent prompt carries the invite it was given, and a chat-only prompt o
   assert.ok(directAgentPrompt({ pageUrl: `${origin}/`, scope: 'chat' }).includes(`${origin}/_tendril/mcp?scope=chat`));
 });
 
-const harness = (helper: string, setup: string) => (route: Route) => {
-  if (new URL(route.request().url()).pathname === '/agent-connect.mjs') {
-    return route.fulfill({ contentType: 'text/javascript', body: stripTypeScriptTypes(helper, { mode: 'strip' }) });
+const helpers = new Map([['/agent-connect.mjs', 'agent-connect.ts'], ['/access-feedback.ts', 'access-feedback.ts']]);
+const harness = (setup: string) => async (route: Route) => {
+  const helper = helpers.get(new URL(route.request().url()).pathname);
+  if (helper) {
+    const source = await readFile(new URL(`../../docs/tutorial/shared/helpers/${helper}`, import.meta.url), 'utf8');
+    return route.fulfill({ contentType: 'text/javascript', body: stripTypeScriptTypes(source, { mode: 'strip' }) });
   }
   return route.fulfill({
     contentType: 'text/html',
@@ -54,8 +57,7 @@ test('one click mints the invite and copies one harness-agnostic prompt (no per-
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  const helper = await readFile(new URL('../../docs/tutorial/shared/helpers/agent-connect.ts', import.meta.url), 'utf8');
-  await page.route(`${origin}/**`, harness(helper, `
+  await page.route(`${origin}/**`, harness(`
     window.control = {
       getPageUrl: () => '${origin}/',
       getConnectedAgents: () => window.agents,
@@ -106,8 +108,7 @@ test('an open page copies the zero-install prompt without an invite and offers c
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  const helper = await readFile(new URL('../../docs/tutorial/shared/helpers/agent-connect.ts', import.meta.url), 'utf8');
-  await page.route(`${origin}/**`, harness(helper, `
+  await page.route(`${origin}/**`, harness(`
     window.control = {
       getPageUrl: () => '${origin}/',
       getConnectedAgents: () => window.agents,
@@ -129,8 +130,7 @@ test('a closed page asks a signed-out visitor to sign in instead of offering a p
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  const helper = await readFile(new URL('../../docs/tutorial/shared/helpers/agent-connect.ts', import.meta.url), 'utf8');
-  await page.route(`${origin}/**`, harness(helper, `
+  await page.route(`${origin}/**`, harness(`
     window.control = {
       getPageUrl: () => '${origin}/',
       getConnectedAgents: () => window.agents,

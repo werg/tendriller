@@ -6,10 +6,11 @@
 // answer. Which queries go into a published picture is what the page's first drawing asked: nobody
 // declares them. A picture is drawn marked stale, the live state replaces it, and it is never taken
 // for the log: `syncState` and `zeroRecordState` treat it as not current. See docs/LOCAL_FIRST.md.
-import { createLiveView, openPictures, profilePictures } from '@chronolog/peer-session/browser';
+import { createApplicationBackend, createLiveView, openPictures, profilePictures } from '@chronolog/peer-session/browser';
 import type { LiveView, LiveViewSnapshot, ReactiveRevision, ReactiveSession } from '@chronolog/peer-session/browser';
 import type { LogApplicationStatus, LogReadView } from '@chronolog/peer-session';
 import { publishedPictures } from '@tendriller/core/browser-owner';
+import type { PageSession } from '@tendriller/core/page-session';
 import { mark } from '@tendriller/core/timeline';
 import { localDataClosed, type StorageRuntime } from './page-storage.ts';
 
@@ -21,6 +22,15 @@ function ownPictures(profileId: string) {
     get: (key: string) => closed() ? Promise.resolve(null) : store.get(key),
     put: (key: string, value: string) => closed() ? Promise.resolve() : store.put(key, value),
   };
+}
+
+/** Hand the page's session to the runtime shell: its application, its signals and its links. */
+export function installPageSession(session: PageSession): void {
+  const { application, signals, transport } = window.tendril;
+  // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
+  application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof application.install>[0]);
+  signals.install(session.signals as unknown as Parameters<typeof signals.install>[0]);
+  transport.install(session);
 }
 
 /**

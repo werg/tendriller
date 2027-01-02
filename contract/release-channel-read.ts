@@ -34,8 +34,8 @@ export interface ReleaseChannelCut {
   readonly logId: string;
   readonly domain: string;
   readonly viewName: string;
+  /** The log's signers made everything up to here final; the entries are the view's at that time. */
   readonly cutTimeMs: number;
-  readonly viewRoot: string;
   readonly auth: { readonly kind: 'quorum' | 'notary' | 'any'; readonly authoritySeq?: number };
 }
 
@@ -99,7 +99,9 @@ const matchesKey = (key: string, patterns: readonly string[]): boolean =>
   patterns.some(p => (p.endsWith('*') ? key.startsWith(p.slice(0, -1)) : key === p));
 
 /**
- * Read verified release entries from a Chronolog 0.4.0 release-channel log (`chronolog/release-channel`).
+ * Read the release entries that the signers of a pinned release log made final. What nobody made final is not
+ * shown, and a log with nothing final is refused (`RELEASE_CHANNEL_NOT_FINAL`): a host may have held the votes
+ * back, and would so get past the checks for a stale and for an older cut.
  */
 export async function readVerifiedReleaseChannel(
   source: ReleaseChannelSource,
@@ -138,9 +140,11 @@ export async function readVerifiedReleaseChannel(
     await app.sync();
     await app.caughtUp();
     signal?.throwIfAborted();
-    const res = (await app.query('releases', { kind: 'stream', stream: pin.viewName })) as {
-      readonly entries?: readonly (readonly [string, unknown])[];
-    } | null;
+    const final = await app.queryFinal('releases', { kind: 'stream', stream: pin.viewName });
+    if (final.kind === 'pending') {
+      throw error('RELEASE_CHANNEL_NOT_FINAL', `The signers of the release log have made nothing of ${pin.viewName} final (${final.reason}).`);
+    }
+    const res = final.value as { readonly entries?: readonly (readonly [string, unknown])[] } | null;
     const entries = new Map<string, Uint8Array>();
     const ranges = new Map<string, Map<string, Uint8Array>>();
     for (const pattern of keys) {
@@ -154,27 +158,20 @@ export async function readVerifiedReleaseChannel(
         if (k.startsWith(prefix)) bucket.set(k, encoded);
       }
     }
-    const finality = app.session.finality(pin.domain);
-    const clock = now ?? Date.now;
-    const finalThroughMs = finality.finalThroughMs;
-    const cutTimeMs = finalThroughMs ?? clock();
-    // Only what the log made final is a floor: this reader's clock runs ahead of every later final cut
-    if (finalThroughMs !== null && persisted && typeof persisted.cutTimeMs === 'number' && cutTimeMs < persisted.cutTimeMs) {
+    const cutTimeMs = final.cut.throughMs;
+    if (persisted && typeof persisted.cutTimeMs === 'number' && cutTimeMs < persisted.cutTimeMs) {
       throw error('RELEASE_CHANNEL_ROLLBACK', `Release channel cut (${cutTimeMs}) is older than the previously verified cut (${persisted.cutTimeMs}).`);
     }
-    if (store && finalThroughMs !== null) {
+    if (store) {
       await store.put(cutKey, textEncoder.encode(JSON.stringify({ cutTimeMs }))).catch(() => {});
     }
-    const staleChannel = typeof pin.expectedCadenceMs === 'number' && pin.expectedCadenceMs > 0
-      && finalThroughMs !== null && clock() - finalThroughMs > pin.expectedCadenceMs;
-    const viewRoot = String(cutTimeMs);
+    const staleChannel = (now ?? Date.now)() - cutTimeMs > pin.expectedCadenceMs;
     const cut: ReleaseChannelCut = {
       logId: pin.logId,
       domain: pin.domain,
       viewName: pin.viewName,
       cutTimeMs,
-      viewRoot,
-      auth: { kind: String(pin.authPolicy) === 'notary' ? 'notary' : 'quorum' },
+      auth: { kind: 'quorum' },
     };
     return { cut, entries, ranges, staleChannel, lastError: null };
   } finally {

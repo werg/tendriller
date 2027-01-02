@@ -9,8 +9,8 @@ interface Handlers {
   ondataavailable?: (event: { data: Blob }) => void;
 }
 
-const built = await build({ entryPoints: [new URL('../src/voice/capture.ts', import.meta.url).pathname], bundle: true, format: 'iife', globalName: 'Capture', platform: 'browser', write: false });
-const tick = async (): Promise<void> => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+const built = await build({ stdin: { contents: "export * from './capture.ts'; export { getSharedSpeechWorker } from './shared-worker.ts';", resolveDir: new URL('../src/voice', import.meta.url).pathname, loader: 'ts' }, bundle: true, format: 'iife', globalName: 'Capture', platform: 'browser', write: false });
+const tick = async (): Promise<void> => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
 function environment({ consent = async () => true, media, decode, delayedStop = false }: {
   consent?: () => Promise<boolean>;
@@ -68,17 +68,20 @@ function environment({ consent = async () => true, media, decode, delayedStop = 
     }
   }
   const context: Record<string, unknown> = {
-    Worker: FakeWorker, MediaRecorder: FakeMediaRecorder, OfflineAudioContext, Blob, URL, Float32Array, queueMicrotask, ...clock,
+    Worker: FakeWorker, MediaRecorder: FakeMediaRecorder, OfflineAudioContext, Blob, URL, Float32Array, AbortController, DOMException, queueMicrotask, ...clock,
     window: { Worker: FakeWorker, OfflineAudioContext, ...clock }, location: { href: 'https://example.test/page/' },
     navigator: { mediaDevices: { getUserMedia: async () => { prompts++; return media ? media(stream) : stream(); } } },
   };
   runInNewContext(built.outputFiles[0].text, context);
-  const loaded = context as typeof context & { Capture: typeof import('../src/voice/capture.ts') };
+  const loaded = context as typeof context & { Capture: typeof import('../src/voice/capture.ts') & typeof import('../src/voice/shared-worker.ts') };
+  const sha256 = 'a'.repeat(64);
   const capture = new loaded.Capture.SpeechCapture(
     { onConsent: consent, onInterim() {}, onFinal: text => transcripts.push(text), onState: active => states.push(active), onError: message => errors.push(message) },
-    () => 'en-US',
-    'https://example.test/runtime/',
-    { model: 'test-model', engine: { script: 'engine.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'engine.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 }, url: 'model.bin', sha256: 'a'.repeat(64), size: 7 },
+    {
+      language: () => 'en-US',
+      worker: loaded.Capture.getSharedSpeechWorker('https://example.test/runtime/voice-worker.js', sha256),
+      speech: { model: 'test-model', engine: { script: 'engine.js', script_sha256: 'b'.repeat(64), script_size: 5, wasm: 'engine.wasm', wasm_sha256: 'c'.repeat(64), wasm_size: 6 }, url: 'model.bin', sha256, size: 7 },
+    },
   );
   return {
     capture, workers, recordings, tracks, transcripts, states, errors, timers, stream,
@@ -115,7 +118,6 @@ test('cancelled microphone permissions, recordings and decoding never deliver a 
   await env.ready(); await env.capture.start(); env.capture.stop(); await tick(); env.capture.cancel();
   assert.equal(env.capture.listening, false); assert.equal(env.tracks[0].readyState, 'ended');
   decoded({ numberOfChannels: 1, length: 1, sampleRate: 16000, getChannelData: () => new Float32Array([0]) }); await tick();
-  assert.equal(env.workers[0].terminated, true);
   assert.equal(env.workers[0].messages.some(message => message.action === 'transcribe'), false); assert.deepEqual(env.transcripts, []);
   await env.ready();
   await env.capture.start(); env.capture.cancel(); assert.equal(env.capture.listening, false); assert.equal(env.tracks[1].readyState, 'ended');
@@ -142,8 +144,17 @@ test('microphone interruption and cancellation during inference terminate input 
     await tick(); assert.match(env.errors.at(-1) ?? '', /interrupted/); assert.deepEqual(env.transcripts, []); env.capture.dispose();
   }
   const env = environment(); await env.ready(); await env.capture.start(); env.capture.stop(); await tick();
-  env.capture.cancel(); assert.equal(env.workers[0].terminated, true); env.workers[0].respond('transcribe', { text: 'late' }); await tick();
-  assert.deepEqual(env.transcripts, []); assert.equal(env.timers.size, 0); env.capture.dispose();
+  env.capture.cancel(); env.workers[0].respond('transcribe', { text: 'late' }); await tick();
+  assert.deepEqual(env.transcripts, []); assert.equal(env.timers.size, 0);
+  env.capture.dispose(); assert.equal(env.workers[0].terminated, true, 'the last holder ends the worker');
+});
+
+test('a speech worker that fails after it was prepared is started again for the next recording', async () => {
+  const env = environment(); await env.ready();
+  env.workers[0].onerror?.({ message: 'out of memory' });
+  const starting = env.capture.start(); await tick();
+  assert.equal(env.workers.length, 2); env.workers[1].respond('init'); await starting;
+  assert.equal(env.capture.listening, true); env.capture.dispose();
 });
 
 test('worker load errors and HTTP failure details are preserved instead of genericized', async () => {

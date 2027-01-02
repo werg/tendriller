@@ -24,7 +24,7 @@ export interface Advisory {
 /** `channel-advisories.json`: the last authenticated advisories of one channel. */
 export interface AdvisoryCache {
   source: Partial<ReleaseChannelSource>;
-  cut: { authKind: unknown; cutTimeMs: number; viewRoot: unknown } | null;
+  cut: { authKind: unknown; cutTimeMs: number } | null;
   advisories: Advisory[];
   acknowledged?: string[];
   staleChannels?: { alias: string; viewName: string; ageMs: number; reason: string }[];
@@ -163,9 +163,10 @@ export async function refreshReleaseAdvisories(
     } catch (error) {
       // A disconnected service cannot replace the last authenticated advisories.
       if (signal?.aborted) return held;
-      if ((error as { code?: string } | null | undefined)?.code !== 'RELEASE_CHANNEL_UNAVAILABLE') throw error;
+      const code = (error as { code?: string } | null | undefined)?.code;
+      if (code !== 'RELEASE_CHANNEL_UNAVAILABLE' && code !== 'RELEASE_CHANNEL_NOT_FINAL') throw error;
       const cache: AdvisoryCache = { source: descriptor, cut: held?.cut ?? null, advisories: held?.advisories ?? [],
-        acknowledged: held?.acknowledged ?? [], staleChannels: stale(held?.cut?.cutTimeMs, 'unavailable') };
+        acknowledged: held?.acknowledged ?? [], staleChannels: stale(held?.cut?.cutTimeMs, code === 'RELEASE_CHANNEL_NOT_FINAL' ? 'not_final' : 'unavailable') };
       await replaceAdvisoryCache(path, cache);
       return cache;
     }
@@ -180,7 +181,7 @@ export async function refreshReleaseAdvisories(
     }
     const cache: AdvisoryCache = {
       source: descriptor,
-      cut: { authKind: snapshot.cut.auth.kind, cutTimeMs: snapshot.cut.cutTimeMs, viewRoot: snapshot.cut.viewRoot },
+      cut: { authKind: snapshot.cut.auth.kind, cutTimeMs: snapshot.cut.cutTimeMs },
       advisories,
       acknowledged: held?.acknowledged ?? [],
       staleChannels: snapshot.staleChannel || snapshot.lastError ? stale(snapshot.cut.cutTimeMs, snapshot.lastError ? 'unavailable' : 'cadence') : [],

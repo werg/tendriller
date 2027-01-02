@@ -25,6 +25,7 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['tendril data query x | jq .a | sort > /mnt/o', ['sh<tendril data query x | jq .a | sort > /mnt/o>']],
     ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f | tendril data run y - | tendril chat send - | wc>']],
     ['tendril data query x > /mnt/o 2>&1', ['tendril[data, query, x]join > /mnt/o']],
+    ['a; tendril b 2>&1 > /mnt/o; tendril c', ['sh<a>', 'sh<tendril b 2>&1 > /mnt/o>', 'tendril[c]']],
     ['tendril data run x - < /mnt/i 2>/dev/null', ['sh<cat < /mnt/i> | tendril[data, run, x, -]drop']],
     ['tendril chat send - <<\'E\'\nhello; tendril x\nE\ntendril y', ['sh<cat <<\'E\'\nhello; tendril x\nE\n> | tendril[chat, send, -]', 'tendril[y]']],
     ['cat <<E > /mnt/a\nx\nE\ntendril y', ['sh<cat <<E > /mnt/a\nx\nE\n>', 'tendril[y]']],

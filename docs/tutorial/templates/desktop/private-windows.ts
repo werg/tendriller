@@ -23,7 +23,7 @@ export interface SavedWindows {
 export const privateWindowsKey = (pathname: string = globalThis.location?.pathname ?? '/') =>
   `chronolog.desktop.privateWindows:${pathname || '/'}`;
 
-/** Extract a minimal, safe snapshot of open private windows for localStorage. */
+/** Extract a minimal, safe snapshot of open private windows, for storage. */
 export function serializePrivateWindows(
   windows: readonly (DesktopWindow & { app?: { id?: string } })[] | null | undefined,
   focusedId: string | null = null,
@@ -57,7 +57,7 @@ export function serializePrivateWindows(
   return { windows: list, focusedId: focused };
 }
 
-/** Validate raw parsed JSON from localStorage into a clean restore plan. */
+/** Validate stored JSON into a clean restore plan. */
 export function parsePrivateWindows(raw: unknown): SavedWindows {
   if (!raw || typeof raw !== 'string') return { windows: [], focusedId: null };
   try {
@@ -98,40 +98,45 @@ export function parsePrivateWindows(raw: unknown): SavedWindows {
   }
 }
 
-export function loadSavedPrivateWindows(storage: Pick<Storage, 'getItem'> | null = globalThis.localStorage, pathname?: string) {
+/** Where the windows are kept: a tab's own, and the last change of any tab, which a new tab starts from. */
+export interface WindowStores {
+  readonly tab: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  readonly shared: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+}
+// Read inside each try: a browser that blocks site data throws at the property itself
+const browserStores = (): WindowStores => ({ tab: globalThis.sessionStorage, shared: globalThis.localStorage });
+
+/** The windows to open again: this tab's, also when it had closed them all, else those of the tab that changed last. */
+export function loadSavedPrivateWindows(stores?: WindowStores, pathname?: string): SavedWindows {
   try {
-    return parsePrivateWindows(storage?.getItem?.(privateWindowsKey(pathname)) ?? null);
+    const { tab, shared } = stores ?? browserStores(), key = privateWindowsKey(pathname);
+    return parsePrivateWindows(tab.getItem(key) ?? shared.getItem(key));
   } catch {
     return { windows: [], focusedId: null };
   }
 }
 
-const lastSavedByStorage = new WeakMap<object, Map<string, string>>();
-
+/** Keep this tab's windows. Called at every redraw: nothing is written while they stay the same. */
 export function savePrivateWindows(
   windows: readonly (DesktopWindow & { app?: { id?: string } })[] | null | undefined,
   focusedId: string | null = null,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = globalThis.localStorage,
+  stores?: WindowStores,
   pathname?: string,
-) {
+): void {
   try {
-    if (!storage) return;
-    const key = privateWindowsKey(pathname);
-    const payload = serializePrivateWindows(windows, focusedId);
-    const encoded = payload.windows.length ? JSON.stringify(payload) : '';
-    let seen = lastSavedByStorage.get(storage);
-    if (!seen) { seen = new Map(); lastSavedByStorage.set(storage, seen); }
-    if (seen.get(key) === encoded) return;
-    if (!encoded) storage.removeItem?.(key);
-    else storage.setItem?.(key, encoded);
-    seen.set(key, encoded);
-  } catch {}
+    const { tab, shared } = stores ?? browserStores(), key = privateWindowsKey(pathname);
+    const payload = serializePrivateWindows(windows, focusedId), encoded = JSON.stringify(payload);
+    if (tab.getItem(key) === encoded) return;
+    tab.setItem(key, encoded);
+    if (payload.windows.length) shared.setItem(key, encoded);
+    else shared.removeItem(key);
+  } catch { /* Storage is blocked or full: the windows open empty next time */ }
 }
 
-export function clearSavedPrivateWindows(storage: Pick<Storage, 'removeItem'> | null = globalThis.localStorage, pathname?: string) {
+export function clearSavedPrivateWindows(stores?: WindowStores, pathname?: string): void {
   try {
-    const key = privateWindowsKey(pathname);
-    if (storage) lastSavedByStorage.get(storage)?.delete(key);
-    storage?.removeItem?.(key);
-  } catch {}
+    const { tab, shared } = stores ?? browserStores(), key = privateWindowsKey(pathname);
+    tab.removeItem(key);
+    shared.removeItem(key);
+  } catch { /* Storage is blocked: nothing was kept */ }
 }

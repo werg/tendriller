@@ -6,9 +6,12 @@ import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset, COMPRESSED_RUNTIME_FILE } from "./runtime-assets";
 import runtimeRelease from "./runtime-release.json";
+import webcatSite from "./webcat-site.json";
 import { renderErrorPage, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
 import { schemaDocument } from "../../contract/index.ts";
+import { WAICT_MANIFEST_HEADERS, WAICT_MANIFEST_PATH } from "../../contract/waict.ts";
+import type { WebcatSite } from "../../contract/webcat.ts";
 // Worker router: authenticates nothing per-tendril itself; it routes to the Durable Object.
 import type { Env } from "./env";
 import { routeAuth, serviceSession } from "./accounts/auth";
@@ -38,6 +41,7 @@ import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { approvalWindow } from "./approval-window";
+import { webcatHost, webcatSources } from "./webcat-host";
 import { passkeyBroker } from "./passkey-broker";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors, withHeaders } from "./http";
 import { landingPage } from "./inject";
@@ -288,6 +292,18 @@ const HOST_WORKER_PATH = /^(?:\/s\/[a-z2-7]{26})?\/_tendril\/sw\.js$/;
 export async function route(req: Request, env: Env, context?: CacheContext): Promise<Response> {
   configureBrand(env);
   const reqUrl = new URL(req.url);
+  // The approval window's own host has its few signed files and nothing else, whatever is asked of it
+  if (env.APPROVAL_HOST && reqUrl.hostname === env.APPROVAL_HOST.toLowerCase()) {
+    const site = webcatSite as WebcatSite;
+    return webcatHost(req, site, webcatSources(env, site, context));
+  }
+  // The same on every host, and public
+  if (WAICT_MANIFEST_PATH.test(reqUrl.pathname) && (req.method === "GET" || req.method === "HEAD")) {
+    const manifest = await asset(env, reqUrl, reqUrl.pathname, WAICT_MANIFEST_HEADERS, req);
+    if (req.method === "GET") return manifest;
+    await manifest.body?.cancel();
+    return new Response(null, manifest);
+  }
   if (isTunnelPreviewHost(reqUrl, env)) {
     return routeTunnelPreview(req, reqUrl);
   }
@@ -772,7 +788,7 @@ async function routeInner(
   if (!onPagesDomain && path.startsWith("/review-agent/")) return reviewAction(env, req, url);
   if (!onPagesDomain && path.startsWith('/team/releases/')) return releaseRoute(env, req, url);
   if (path === "/passkey/broker") return passkeyBroker(req, env);
-  if (!onPagesDomain && path === "/passkey/approve") return approvalWindow(req);
+  if (!onPagesDomain && path === "/passkey/approve") return approvalWindow(req, env);
   if (path.startsWith("/team/invite/")) {
     const inviteRes = await routeTeamInvite(req, env, url);
     if (inviteRes) return inviteRes;

@@ -1,12 +1,10 @@
 // What closing a window does, decided from the windows as they are when it closes: a window's
 // record changes after it opens (a terminal gets the pid of the job it starts), so the record a
 // window's close button was made with must never decide which process ends.
-import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import type { DesktopWindow } from './desktop-store.ts';
 
 export type { DesktopWindow };
 export type ProcSummary = { pid?: string; procTopic?: string; status?: string; isLocal?: boolean; frame?: { format?: string } | null };
-export type ProcStatus = ProcRecord['status'];
 
 const RUNNING = (proc: ProcSummary | null | undefined): boolean => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
 

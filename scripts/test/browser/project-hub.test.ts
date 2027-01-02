@@ -275,6 +275,7 @@ p{margin:0;color:#4f5954;font-size:17px}
               const owner = {
                 applicationId,
                 definition,
+                id: meLaptop,
                 identity: { publicKey: meLaptop },
                 signal: new AbortController().signal,
                 // The page log's members: devices of accounts, and an agent device
@@ -472,7 +473,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                 emitTunnelAnnounce(payload) {
                   serveLocalTunnel({
                     applicationId,
-                    identity: { publicKey: agentKey },
+                    id: agentKey,
                     can: async (capability, author) => author === meLaptop && ['read', 'write'].includes(capability),
                     signals: {
                       subscribe: owner.signals.subscribe,
@@ -492,7 +493,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   });
                 },
               };
-              return { session: owner, detach: async () => {}, suspend: async () => {}, resume: async () => {} };
+              return { session: owner, detach: async () => {} };
             }
           `,
         }));

@@ -178,6 +178,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       let recording = false;
       const voice = createVoice(runtime, {
         consentMode: "auto",
+        language: languageTag,
         voiceConfig: mergedVoiceConfig,
         partial(ev) {
           push({ type: "partial", confirmed: ev.confirmed, pending: ev.pending, text: ev.text, ...(ev.eouProbability !== undefined ? { eouProbability: ev.eouProbability } : {}) });
@@ -212,7 +213,6 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
           }
         },
       });
-      voice.language(languageTag);
       let stopping = false;
       stopImpl = () => {
         if (stopping || closed) return;
@@ -344,6 +344,7 @@ export function bindDictation(
 
   const voice = createVoice(runtime, {
     consentMode: "auto",
+    language: options.language,
     ...(options.voiceConfig || options.engine ? { voiceConfig: { ...options.voiceConfig, ...(options.engine ? { asr: options.engine } : {}) } } : {}),
     partial(partial) {
       if (!disposed) options.onPartial?.(partial);
@@ -364,7 +365,6 @@ export function bindDictation(
       if (st.state === "error" && st.message) options.onError?.(st.message);
     },
   });
-  if (options.language) voice.language(options.language);
 
   const toggle = () => {
     if (disposed) return;

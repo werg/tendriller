@@ -1,5 +1,7 @@
 import { brand, configureBrand } from "./brand";
 import { teamReleaseRequest, renewReleases } from './team-releases';
+import { TeamLogs } from './release-log';
+import { saveBackup } from './release-backup';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { WS_FRAME_REQUESTS, recordDoUsage } from './do-quotas';
 import { isPublicBudget } from './capacity';
@@ -1905,7 +1907,15 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    if (this.ctx.id.name?.startsWith('team-releases/')) return renewReleases(this);
+    if (this.ctx.id.name?.startsWith('team-releases/')) {
+      await renewReleases(this);
+      // Votes that an interrupted write still owes. The day's alarm stands, or an earlier one if more is due
+      await this.ctx.blockConcurrencyWhile(async () => {
+        await new TeamLogs(this).settleAll();
+        if (this.db.get('backup-needed', false)) await saveBackup(this);
+      });
+      return;
+    }
     const finish = this.meterEvent(null);
     try { await this.runAlarm(); } finally { await this.syncSummaryChange(); finish(); }
   }

@@ -2,7 +2,7 @@ import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/browser';
 import type { RemoteLogApplication } from '@chronolog/peer-session/log-service';
 import type { ApplicationWorkerEndpoint, PagePeerHandle, RtcPeerConnection } from '@chronolog/peer-session/webrtc';
 import type { IcePolicyStatus } from './ice-policy.ts';
-import type { TypedPageExtensions } from './page-extensions-types.d.mts';
+import type { TypedPageExtensions } from './page-extensions.ts';
 
 export type { ApplicationWorkerEndpoint, PagePeerHandle, RtcPeerConnection };
 
@@ -21,8 +21,8 @@ export interface TabLogPeers {
   /**
    * Hold a direct link to one session of another member (its device key and `peerSession`: the
    * tab in the call, as its presence member names it) beside the mesh's own; resolves once this
-   * tab holds it. Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF` or a timeout, and the peer
-   * stays on the relay. Each `connect` is undone by one `release` with the same arguments.
+   * tab holds it. Rejects with `LOG_RTC_NOT_A_MEMBER`, `LOG_RTC_SELF`, `PEER_LINK_NOT_LISTED`
+   * (open in the Worker, never received here) or a timeout, and the peer stays on the relay, unheld. Each `connect` is undone by one `release` with the same arguments.
    */
   connect(peerId: string, peerSession: string): Promise<void>;
   release(peerId: string, peerSession: string): Promise<unknown>;
@@ -215,13 +215,17 @@ export function tabLogPeers(
   host: Pick<TabRtcHost, 'getPeer' | 'peers' | 'onPeer'>,
   session: { readonly extensions: TypedPageExtensions & Pick<RemoteLogApplication['extensions'], 'subscribe'> },
 ): TabLogPeers {
-  const whenListed = (peerId: string, peerSession: string, signal: AbortSignal): Promise<void> => new Promise<void>(resolve => {
+  const whenListed = (peerId: string, peerSession: string, signal: AbortSignal): Promise<void> => new Promise<void>((resolve, reject) => {
     if (host.getPeer(peerId, peerSession)) { resolve(); return; }
     const off = host.onPeer(({ type, peer }) => {
       if (type === 'connected' && peer.peerId === peerId && peer.peerSession === peerSession) { off(); resolve(); }
     });
-    signal.addEventListener('abort', () => { off(); resolve(); }, { once: true });
+    signal.addEventListener('abort', () => {
+      off();
+      reject(Object.assign(Error('The link to this participant opened, but this tab never received it'), { code: 'PEER_LINK_NOT_LISTED' }));
+    }, { once: true });
   });
+  const release = (peerId: string, peerSession: string) => session.extensions.call('peers.release', [peerId, peerSession]).catch(() => {});
   return Object.freeze({
     peers: () => host.peers(),
     getPeer: (peerId: string, peerSession: string) => host.getPeer(peerId, peerSession),
@@ -230,9 +234,11 @@ export function tabLogPeers(
       // The Worker's own attempt is bounded at 30 s
       await session.extensions.call('peers.connect', [peerId, peerSession]);
       // The Worker's answer and the tab's connection arrive over different channels
-      await whenListed(peerId, peerSession, AbortSignal.timeout(5_000));
+      try { await whenListed(peerId, peerSession, AbortSignal.timeout(5_000)); }
+      // The caller holds no link, so the Worker should not either
+      catch (error) { void release(peerId, peerSession); throw error; }
     },
-    release: (peerId: string, peerSession: string) => session.extensions.call('peers.release', [peerId, peerSession]).catch(() => {}),
+    release,
     ice: () => session.extensions.call('peers.ice', []),
     iceConfiguration: () => session.extensions.call('peers.iceConfiguration', []),
     onIce: (listener: (status: IcePolicyStatus) => void) => session.extensions.subscribe(notice => {

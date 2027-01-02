@@ -16,7 +16,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups } from '@tendriller/core/log-groups';
 import type { PageTopicBinding } from '../../../session/log-page.ts';
-import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
+import type { TypedPageExtensions } from '../../../session/page-extensions.ts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
 import { assertPageDomain } from './page-domain.ts';
 import { resolveEntryPath } from './page-config.ts';

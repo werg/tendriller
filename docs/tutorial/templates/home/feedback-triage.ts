@@ -7,6 +7,7 @@
  * and lets admins triage/resolve reports inline via `PATCH /api/admin/feedback/:id`.
  */
 
+import { errorMessage } from '@tendriller/kit/helpers/access-feedback';
 import type { FeedbackKind, FeedbackRecord, FeedbackSeverity, FeedbackStatus } from '@tendriller/core/feedback';
 
 /** A `chronolog-feedback/v1` report, as `/api/admin/feedback` lists it. */
@@ -37,12 +38,6 @@ export interface FeedbackTriagePanelOptions {
 
 const SEVERITY_RANK: Readonly<Record<string, number>> = Object.freeze({ blocker: 4, high: 3, medium: 2, low: 1 });
 const STATUS_ORDER = Object.freeze(['open', 'triaged', 'resolved', 'wontfix'] as const);
-
-function errorMessageOf(err: unknown): string | undefined {
-  if (!err || typeof err !== 'object') return undefined;
-  const msg = (err as { message?: unknown }).message;
-  return typeof msg === 'string' ? msg : undefined;
-}
 
 export function severityRank(sev: unknown): number {
   return SEVERITY_RANK[String(sev ?? '').toLowerCase()] ?? 0;
@@ -252,7 +247,7 @@ export function createFeedbackTriagePanel({
       toast(`Marked ${id} as ${nextStatus}`);
       render();
     } catch (err) {
-      toast(errorMessageOf(err) || 'Could not update feedback status', { tone: 'danger' });
+      toast(errorMessage(err) || 'Could not update feedback status', { tone: 'danger' });
     }
   }
 
@@ -374,7 +369,7 @@ export function createFeedbackTriagePanel({
       render();
       return true;
     } catch (err) {
-      statusNote.textContent = errorMessageOf(err) || 'Could not load agent feedback.';
+      statusNote.textContent = errorMessage(err) || 'Could not load agent feedback.';
       return false;
     } finally {
       busy = false;

@@ -1,7 +1,7 @@
 // Opening a private release reads what the page needs to start, not the whole app.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openPrivateRelease, privateReleaseTreeRoot, sha256Hex } from '../../session/private-publication.ts';
+import { openPrivateRelease, privateReleaseTreeRoot, sha256Hex } from '../../contract/private-publication.ts';
 import { fake } from './helpers/fake.ts';
 
 interface ReleaseFile {

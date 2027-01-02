@@ -19,10 +19,19 @@ import type { LogEntrance } from '@chronolog/peer-session/entrance';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.ts';
 import type { Caught, LogApplicationSession, LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
-import type { GuardianAnswers } from './log-home-guardians-types.d.mts';
 import type { HomeLinks } from './log-home.ts';
 
-export type { GuardianAnswers };
+/** What the host answers on each trusted-contact route (server/src/home-guardians.ts). */
+export interface GuardianAnswers {
+  'guardian-key': { readonly publicKeyHex?: string | null, readonly wrapKeyHex?: string | null };
+  'guardians': GuardianOverview;
+  'guardians/invite': { readonly contact: GuardianContact, readonly link: string };
+  'guardians/remove': { readonly removed: true };
+  'guardians/accept': { readonly accepted: true, readonly already?: true };
+  'guardians/decline': { readonly declined: true };
+  'guardians/leave': { readonly left: true };
+}
+
 
 /**
  * An invitation or a contact, as the host lists it to the Home's owner. Its keys are named once it

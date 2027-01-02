@@ -107,7 +107,8 @@ Pin a trusted release log with `releaseChannel: { logId, logUrl }` in the worksp
 `TENDRIL_RELEASE_CHANNEL_LOG_ID` and `TENDRIL_RELEASE_CHANNEL_URL` in the environment. The URL is the full
 HTTPS log RPC endpoint ending in `/_tendril/log`. Obtain the log ID independently. The environment takes precedence.
 With a pin, the standalone binary reports `verification: "release-channel"` and checks the archive against the
-signed `shell/tendril-cli/<platform>` digest. A failed verification stops the upgrade. Select a different
+signed `shell/tendril-cli/<platform>` digest. Only releases that the log's signers have made final count: until then
+the check ends with `RELEASE_CHANNEL_NOT_FINAL`. A failed verification stops the upgrade. Select a different
 stream with `tendril upgrade --channel staging --check` or `--channel dev`. Online status and the agent
 refresh signed advisories. Offline status can display cached advisories from the same source.
 

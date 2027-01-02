@@ -5,6 +5,7 @@ import type { JsonSchema, Role, ValidationIssue } from './index-types.d.mts';
 
 export { assertFilePath } from './paths.ts';
 export { RESOURCE_LIMITS } from './limits.ts';
+export { traceSpan } from './trace.ts';
 
 export type { WireContracts } from './wire.d.mts';
 export type {

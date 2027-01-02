@@ -46,7 +46,7 @@ import type {
   ExcalidrawShape,
   ExcalidrawElement,
 } from './sandbox-tools-types.d.mts';
-import type { SourceQueryAnswers, SourceSession } from './source-types.d.mts';
+import type { SourceRepo, SourceSession } from './source-types.d.mts';
 import type { StopSummary } from './page-stops.ts';
 import type { VfsWriteEntry } from './vfs-write-tree.ts';
 
@@ -485,7 +485,8 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
     const { composeSessionFiles } = await import('./source-upstreams.ts');
     sourceFiles = await composeSessionFiles(session, sourceFiles, { head: fromSource });
     sourceFiles = await withPageWorker(session, sourceFiles, { head: fromSource });
-    if (fromSource && sourceFiles) pageDir = '/mnt/src';
+    // `auto` and `/src` are no folders of the drive to write files to
+    if (sourceFiles && Object.keys(sourceFiles).length > 0 && /^(?:auto|\/src\/?)$/u.test(pageDir)) pageDir = '/mnt/src';
   }
   // A branch cannot branch again: a preview given one builds on it, and leaves it open
   const ownsBranch = preview && 'branch' in session;
@@ -497,7 +498,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
     }
 
     let resolvedPageDir = pageDir;
-    if (resolvedPageDir === 'auto' && (!sourceFiles || Object.keys(sourceFiles).length === 0)) {
+    if (resolvedPageDir === 'auto') {
       const probe = await execOsCmd(target, {
         topic: osTopic,
         cmd: 'if [ -f /src/tendril.json ]; then echo /src; elif [ -f /mnt/src/tendril.json ]; then echo /mnt/src; elif [ -f /mnt/shared/app/tendril.json ]; then echo /mnt/shared/app; else echo /mnt; fi',
@@ -2065,57 +2066,27 @@ const sourceUnreadable = (commitSha: string, why: string) => Object.assign(
   { code: 'source_ref_unreadable', commitSha },
 );
 
-/**
- * `ref`'s commit on `chronolog/source` and, with `withFiles`, every file of its tree. A tree or file
- * it cannot read refuses the check (`source_ref_unreadable`): checking part of a commit, or the
- * drive in its place, would report a result for code it did not check.
- */
-async function readSourceSnapshotForCheck(
-  session: SandboxReader,
-  ref: string | null,
-  { withFiles = true }: { withFiles?: boolean } = {},
-): Promise<{ commitSha: string | null; files: Record<string, Uint8Array> | null; defaultBranch?: string }> {
-  let commitSha = null;
-  let defaultBranch;
+/** The repository and the commit at `ref` (a branch, a full ref or a SHA; null for HEAD); null where the session has none. */
+async function sourceCommitAt(session: SandboxReader, ref: string | null): Promise<{ repo: SourceRepo; commitSha: string } | null> {
+  const { createSourceRepo } = await import('./source.ts');
+  const name = ref?.trim() || undefined;
   try {
-    const summary = (await session.query('source', { kind: 'summary' }) as SourceQueryAnswers['summary'] | null);
-    if (!summary || typeof summary !== 'object') return { commitSha: null, files: null };
-    defaultBranch = typeof summary.defaultBranch === 'string' ? summary.defaultBranch : 'main';
-    if (typeof ref === 'string' && ref.trim()) {
-      const clean = ref.trim();
-      if (/^[0-9a-f]{40}$/u.test(clean)) {
-        commitSha = clean;
-      } else {
-        const resolved = (await session.query('source', {
-          kind: 'resolve',
-          ref: clean.startsWith('refs/') ? clean : `refs/heads/${clean}`,
-          peel: true,
-        }) as SourceQueryAnswers['resolve'] | null);
-        commitSha = typeof resolved?.sha === 'string' ? resolved.sha : null;
-      }
-    } else if (typeof summary.head === 'string') {
-      commitSha = summary.head;
-    }
-  } catch {
-    return { commitSha: null, files: null };
-  }
-  if (!commitSha || !withFiles) return { commitSha, files: null, defaultBranch };
-  const files: Record<string, Uint8Array> = {};
-  try {
-    const { createSourceRepo } = await import('./source.ts');
-    const read = await createSourceRepo(session as unknown as SourceSession).readAllFiles(commitSha);
-    for (const [path, file] of read.files) files[path] = file.bytes;
-  } catch (cause) {
-    throw sourceUnreadable(commitSha, (cause as Error).message);
-  }
-  return { commitSha, files: Object.keys(files).length > 0 ? files : null, defaultBranch };
+    const repo = createSourceRepo(session as unknown as SourceSession);
+    const commit = await repo.getCommit(name === undefined || /^(?:refs\/.+|[0-9a-f]{40})$/u.test(name) ? name : `refs/heads/${name}`);
+    return commit ? { repo, commitSha: commit.sha } : null;
+  } catch { return null; }
 }
+
+/** A script that loads in the page log's sandbox by itself: all it imports is there. */
+const importsOnlyPrograms = (code: string): boolean =>
+  [...code.matchAll(/\b(?:from|import)\s*\(?\s*(['"`])([^'"`]+)\1/gu)].every(([, , spec]) => /^chronolog[:/]/u.test(spec ?? ''));
 
 /**
  * Deterministic in-log CI / pre-merge check (`tendriller-source-check/v1`).
  * Runs completely inside an isolated ephemeral `preview: true` branch (zero log writes):
  * 1. Resolves `ref` on `chronolog/source` (works on BOTH public and encrypted private repos)
- * 2. Lints `domain.ts` / `domain.mjs` via `tendril-build` + optional QuickJS dry-run of a `domain.mjs`
+ * 2. Lints `domain.ts` / `domain.mjs` via `tendril-build` + optional QuickJS dry-run of one that imports nothing
+ *    of the page (a `domain.ts` as the build compiled it)
  * 3. Compiles the full page with Oxc Wasm (`tendril-build.wasm`)
  * 4. Optionally executes a shell test command (`cmd`) inside the same isolated OS sandbox
  */
@@ -2135,35 +2106,21 @@ export async function runSourceCheck(session: SandboxSession, {
   let commitSha = null;
   let effectiveFiles = sourceFiles && typeof sourceFiles === 'object' ? sourceFiles : null;
   if (!effectiveFiles && ref) {
-    const snap = await readSourceSnapshotForCheck(session, ref);
-    commitSha = snap.commitSha;
-    effectiveFiles = snap.files;
-    if (!commitSha) {
-      throw Object.assign(new Error(`Source ref "${ref}" could not be resolved on chronolog/source.`), { code: 'source_ref_not_found' });
-    }
-    if (!effectiveFiles) throw sourceUnreadable(commitSha, 'empty tree');
+    const at = await sourceCommitAt(session, ref);
+    if (!at) throw Object.assign(new Error(`Source ref "${ref}" could not be resolved on chronolog/source.`), { code: 'source_ref_not_found' });
+    commitSha = at.commitSha;
+    // Checking part of a commit, or the drive in its place, would report a result for code it did not check
+    const { files } = await at.repo.readAllFiles(commitSha).catch((cause: unknown) => { throw sourceUnreadable(at.commitSha, errorText(cause)); });
+    if (files.size === 0) throw sourceUnreadable(commitSha, 'empty tree');
+    effectiveFiles = Object.fromEntries([...files].map(([path, file]) => [path, file.bytes]));
   } else if (!effectiveFiles) {
     // Only HEAD's name: the check builds the drive's source as it is
-    const snap = await readSourceSnapshotForCheck(session, null, { withFiles: false });
-    commitSha = snap.commitSha;
+    commitSha = (await sourceCommitAt(session, null))?.commitSha ?? null;
   }
   // The dry run and the tests see what the build compiles: the page's files over its upstreams'
   if (effectiveFiles) effectiveFiles = await (await import('./source-upstreams.ts')).composeSessionFiles(session, effectiveFiles);
 
-  let reducerDryRun = null;
-  if (typeof dryRunReducer === 'function') {
-    const domainBytes = effectiveFiles?.['domain.mjs'];
-    if (domainBytes) {
-      const domainSource = domainBytes instanceof Uint8Array ? new TextDecoder().decode(domainBytes) : String(domainBytes);
-      try {
-        await dryRunReducer('domain.mjs', domainSource);
-        reducerDryRun = { ok: true, path: 'domain.mjs' };
-      } catch (err) {
-        reducerDryRun = { ok: false, path: 'domain.mjs', error: errorText(err) };
-      }
-    }
-  }
-
+  let compiledDomain: Uint8Array | undefined;
   let buildSummary = null;
   let lintResult = null;
   let buildOk = true;
@@ -2184,6 +2141,7 @@ export async function runSourceCheck(session: SandboxSession, {
     });
     buildOk = built.ok === true;
     lintResult = built.lint ?? null;
+    compiledDomain = built.entries?.find(({ path }) => path === 'domain.mjs')?.bytes;
     buildSummary = {
       ok: built.ok === true,
       stage: built.stage ?? 'build',
@@ -2193,6 +2151,21 @@ export async function runSourceCheck(session: SandboxSession, {
       ...(built.stderr ? { stderr: built.stderr } : {}),
       ...(built.rejectionCode ? { rejectionCode: built.rejectionCode } : {}),
     };
+  }
+
+  let reducerDryRun = null;
+  const checkedFiles = effectiveFiles ?? {}, domain = DOMAIN_MODULES.find(name => Object.hasOwn(checkedFiles, name));
+  const domainCode = domain === 'domain.ts' ? compiledDomain : domain ? checkedFiles[domain] : undefined;
+  if (typeof dryRunReducer === 'function' && domain && domainCode) {
+    const code = typeof domainCode === 'string' ? domainCode : new TextDecoder().decode(domainCode);
+    if (importsOnlyPrograms(code)) {
+      try {
+        await dryRunReducer(domain, code);
+        reducerDryRun = { ok: true, path: domain };
+      } catch (err) {
+        reducerDryRun = { ok: false, path: domain, error: errorText(err) };
+      }
+    }
   }
 
   let tests = null;

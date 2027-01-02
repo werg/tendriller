@@ -185,8 +185,6 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'ide
   /** Public ancestor logs on this host whose immutable `cas/pub/` content this forked log reads through. */
   publicParents?: readonly PublicParentRef[];
 };
-/** Calls signed by whoever writes: the host judges their account, as it does a signed read's. */
-const SIGNED_WRITES = new Set(['submitEntries', 'submitTogether', 'selfAdmit', 'putContent', 'publishCheckpoint', 'storeLockboxes']);
 /** Calls that add entries to a log, after which a host that votes for the log owes a vote. */
 const WRITES = new Set(['openLog', 'submitEntries', 'submitTogether', 'selfAdmit', 'giveCopy', 'restoreLog']);
 /** `callFromHome`: a call through the owner's Home (`handleOwnerLogProxy`), the one way a held Home keyring still acts. */
@@ -209,8 +207,8 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     })),
   ];
   const origins = serviceOpts.origins ?? logServiceOriginRule(env);
-  const open = (store: BytesStore, suspendedAccount = opts.suspendedAccount) =>
-    openLogServiceHost({ ...serviceOpts, origins, ...(suspendedAccount ? { suspendedAccount } : {}), identity, store, autoVote: false, content, authorityCache });
+  const open = (store: BytesStore) =>
+    openLogServiceHost({ ...serviceOpts, origins, identity, store, autoVote: false, content, authorityCache });
   const front = open(createPureR2LogStore(env, tid));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[], fromHome = false): Promise<unknown> => {
@@ -218,9 +216,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
     let changed: [string, AuthorityChange][] = [];
     const { value, notify } = await transact(env, tid, async ({ store }) => {
       wrote = null; changed = [];
-      // Accounts an administrator removed, by the same copy of the log the call is judged by
-      let removal: ReturnType<typeof removalOf> | null = null;
-      const service = open(store, (logId, account) => removal?.refused(account) === true || opts.suspendedAccount?.(logId, account) === true).service;
+      const service = open(store).service;
       const notify: (() => void)[] = [];
       service.authorityListener = (...a) => {
         changed.push(a);
@@ -249,8 +245,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
           );
       } else if (opts.pageRpc && !['info', 'hasCasNode'].includes(method) && !(SHARED_CONTENT_METHODS.has(method as LogServiceMethod) && first === null) && (!id || state?.logId !== id))
         throw new Error(id && state?.deleted === id ? 'LOG_GONE: this log was deleted' : 'LOG_NOT_FOUND');
-      const proof = readProof(method, args), reader = proof?.principal ?? proof?.signer ?? null;
-      if (id && (proof || SIGNED_WRITES.has(method))) removal = removalOf(await service.authorityRegisters(id), method, args, reader, noSignIn);
+      const proof = readProof(method, args);
       const held = [...(state?.held ?? []), ...(state?.heldHome && !fromHome ? [state.heldHome] : [])];
       if (id && held.length) {
         const refused = refuseHeldDevice(held, await service.authorityRegisters(id), method, args);
@@ -260,7 +255,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       if (method === 'getLatestCheckpoint' && (await service.authorityRegisters(id!)).began.get(String(args[1]))?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
       if (method === 'fetchLockbox' && !proof) throw Error('LOCKBOX_FETCH_UNAUTHORIZED: a lockbox is asked for with a signed request');
       const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
-      const invoke = () => (removal ? removal.admit(apply) : apply(args));
+      const invoke = () => (id && noSignIn ? withoutEndedSignIns(noSignIn, method, args, apply) : apply(args));
       let value: unknown;
       const meter = id && (method === 'putContent' || (method === 'submitEntries' && (args[1] as { content?: unknown } | undefined)?.content !== undefined))
         ? await guestUploadMeter(env, tid, service, id, opts.now?.() ?? Date.now()) : null;
@@ -322,7 +317,7 @@ import { anchorDutyAfterWrite } from './log-anchors';
 import { ROOT } from '../../contract/topic-readers';
 import { type AuthorityRegisters, type Level, cachedGenesis, decodeAnyEntry, deviceSubjectOf, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, principalOfSubject, registersParanoid } from './log-authority';
 import { refuseHeldDevice } from './held-devices';
-import { removalOf } from './removed-accounts';
+import { withoutEndedSignIns } from './ended-sign-ins';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { MAY_USE } from './assistant-access';

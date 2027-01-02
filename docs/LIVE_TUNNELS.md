@@ -98,6 +98,19 @@ What happens automatically:
   }
   ```
 
+### Streams and limits
+
+- A response reaches the browser as the local server sends it: server-sent events, token streams and
+  long downloads work. The local server has 30 seconds to *start* its response
+  (`requestTimeoutMs`); after that it may go on for as long as the browser reads it. When the
+  browser stops reading, the request ends at the local server too.
+- `client.stream(request)` gives the body as a `ReadableStream`; `client.fetch(request)` waits for
+  the whole of it.
+- A response has at most 12 MiB (`maxResponseBytes`), a request 4 MiB (`maxRequestBytes`) and a
+  WebSocket message 12 MiB. An event stream that reaches the limit breaks off and the browser's
+  `EventSource` connects again. Raise `maxResponseBytes` on the host for larger downloads.
+- A device whose access ends gets no more of a stream or WebSocket it has open.
+
 ---
 
 ## 3. Security & isolation architecture
@@ -128,10 +141,10 @@ What happens automatically:
    - The authenticated wrapping context binds the application, tunnel, topic, sender, recipient,
      and both endpoint key fingerprints. Signed announcements publish the endpoint keys.
      Page members can see tunnel presence, while payloads remain private to the two endpoints.
-   - Payloads use 2048-byte chunks so the full ML-KEM-768 envelope, sender public key and signature
-     fit Chronolog's 16 KiB wire frame budget. Real signed-session tests cover the largest chunks
-     and reject a tampered signature before forwarding the valid frame.
-   - A future direct streaming optimization must preserve the same authenticated post-quantum
-     boundary. The current API has no raw application DataChannel payload path.
+   - A request, a response or a WebSocket message goes as a series of numbered slices. The first
+     carries up to 2048 bytes in its own ML-KEM-768 envelope, with an AES-256-GCM key for the later
+     ones of up to 6144 bytes, so each fits Chronolog's 16 KiB wire frame budget.
+   - With a direct connection between the two devices the same slices go over an authenticated WebRTC
+     DataChannel, up to 48 KiB each, and no relay sees them.
 5. **Presence:** `tendril tunnel list` requests a fresh announcement. Presence expires automatically
    and is removed immediately on clean shutdown.

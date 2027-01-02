@@ -100,14 +100,6 @@ export interface SandboxWireSubmission extends SandboxSubmission {
   abortToken?: string;
 }
 
-export interface SandboxBatch {
-  batchId: string;
-  updates: readonly SandboxUpdate[];
-  authorTimeMs?: number;
-  operationId?: string;
-  dependsOn?: readonly string[];
-}
-
 export interface SharedWindow {
   pid: string;
   kind: string;
