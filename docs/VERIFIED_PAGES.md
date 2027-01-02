@@ -20,10 +20,10 @@ its money are called:
 tendril page new club --template verified-money --param title="Our club" --param currency=points
 ```
 
-For an app of your own, write it in chronolog-ledger (`formal/ui/README.md` there) and make the folder:
+For an app of your own, write it in Lean with `@chronolog/ui` (its README says how) and make the folder:
 
 ```sh
-pnpm ui page Tasks <workspace>/pages/board
+npx chronolog-ui page Tasks <workspace>/pages/board
 tendril page new board --name "Tasks"
 tendril page publish board --init     # the first time; then without --init
 ```
@@ -71,9 +71,9 @@ code; the Guard's own sheet over the page says what it is, and only a hand on th
 
 ## What its owner does in the page
 
-`verified-board`, `verified-money` and every app with `Owner.beside` or `Keeper` in it (`formal/ui/README.md` in chronolog-ledger)
+`verified-board`, `verified-money` and every app with `Owner.beside` or `Keeper` in it (the README of `@chronolog/ui`)
 let the page's administrators do this in the app itself, each act on a sheet that says who and what. Nobody else sees any of it. An
-app without money says `"owner": true` in `"verified"` for it, and `pnpm ui page` writes that. On any other verified page these
+app without money says `"owner": true` in `"verified"` for it, and `chronolog-ui page` writes that. On any other verified page these
 acts are done with `tendril page invite`, `tendril page publish` and in Home.
 
 - **People.** Whoever may let others in sees who is on the page. They can make somebody an administrator, let them edit or only
@@ -91,7 +91,7 @@ acts are done with `tendril page invite`, `tendril page publish` and in Home.
 ## Money
 
 An app can have a ledger beside its topic (`Ui.Together` in chronolog-ledger; `formal/pay/Money.lean` is one that is ready to
-use). `pnpm ui page Money <workspace>/pages/money` makes it, with `"currency": "points"` in `"verified"`: what the page's own
+use, and `formal/pay/README.md` says how these are built). `pnpm ui page Money <workspace>/pages/money`, run in chronolog-ledger, makes it, with `"currency": "points"` in `"verified"`: what the page's own
 money is called. That name is part of what the money is, so choose it before the page is first published.
 
 - **Beginning.** The page's owner says in the page how much there is to be. It is all theirs at first, and stays that much.
