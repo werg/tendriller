@@ -19,7 +19,8 @@
     "0063_changing_includes_publishing.sql": "a3b2c1fc81d334cfcf0bb0334ac1abcc249fb5243ab50cf4e1da8ad6df0f086b",
     "0064_drop_unused.sql": "826e3da7563d0be55b7467753e6d0804a05989d362f4976b0784a36eff2cd96d",
     "0065_usage_terms.sql": "13b44b5e3d209847143fd3a41d275fc30637339b6f2dd425108334c59971a1b8",
-    "0066_relay_gateway.sql": "c65317d1e5f3b7c9d8ac76638861e8e5cf224f0522c0eea67e9e30f7f5914e25"
+    "0066_relay_gateway.sql": "c65317d1e5f3b7c9d8ac76638861e8e5cf224f0522c0eea67e9e30f7f5914e25",
+    "0067_drop_cloud_agent_requests.sql": "729580d0d1c9902fd107b9aff00d7a60ccbd2cf3c4db463c220058699f696104"
   },
   "dropped": {
     "0064_drop_unused.sql": "6d74599ca88f718c5cfb32ab3cb34af16f322756"
