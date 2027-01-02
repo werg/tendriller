@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
 import { rewriteRelativeToMjs } from '../../lib/package-types.ts';
 import { build } from '../../lib/esbuild.ts';
+import { coreSource } from '../helpers/core-from-source.ts';
 import { chromium } from '@playwright/test';
 import type { PrivateAppApi } from '../../../docs/tutorial/shared/helpers/private-app-loader.ts';
 import { ownedTempDir } from '../helpers/temp-dir.ts';
@@ -514,7 +515,7 @@ test('an encrypted page publishes its private release before the public shell th
     plugins: [{
       name: 'core',
       setup(builder) {
-        builder.onResolve({ filter: /^@tendriller\/core\// }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.ts' }));
+        builder.onResolve({ filter: /^@tendriller\/core\// }, args => ({ path: fileURLToPath(coreSource(args.path)) }));
       },
     }],
   })).outputFiles[0].text;

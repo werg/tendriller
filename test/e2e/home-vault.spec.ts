@@ -44,6 +44,7 @@ test('a second device gets the vault once both show the same code, and loses it 
   const right = Math.max(...await laptop.locator('.home-tab:visible').evaluateAll(tabs => tabs.map(tab => tab.getBoundingClientRect().right)));
   expect(right).toBeLessThanOrEqual((await laptop.locator('.home-nav-end').boundingBox())!.x); // no tab under what stands beside them
   await laptop.getByPlaceholder('Membership Roll log ID').fill('ab'.repeat(32));
+  await laptop.getByPlaceholder('Membership Roll signing key').fill('cd'.repeat(1952));
   await laptop.getByPlaceholder('Seat #').fill('3');
   await laptop.getByPlaceholder('Optional handle (without @)').fill('ada');
   await shoot(laptop, 'laptop-1-no-vault');
