@@ -28,8 +28,7 @@ version and never offers a fast-forward for one: the page builds its own files o
 
 A page that takes an upstream's releases, built and signed, names it in its published configuration
 (`params.upstream`): `url`, `logId` (the upstream log's id, obtained independently), `branch`, `baseCommitSha`,
-`baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`). An older
-`tendril.json` holds the same object in `upstream` (`templateUpstream`); its first source update lists the template.
+`baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`).
 
 `policy` is `prompt` (show the banner and wait for a click), `manual` (check only when asked),
 `auto-ff` or `auto` (apply a verified fast-forward without asking, for trusted official templates).

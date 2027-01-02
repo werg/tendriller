@@ -21,7 +21,7 @@ import { escapeTemplateText } from '../contract/page-template.ts';
 import type { ReleaseChannelSource } from '../contract/release-channel.ts';
 import type { SourceCommit, SourceRepo, SourceSession } from '../contract/source-types.d.mts';
 import type { UpstreamListing } from '../contract/source-upstreams-types.d.mts';
-import { parseManifest, templateUpstream, upstreamLayers } from '../contract/source-layers.ts';
+import { parseManifest, upstreamLayers } from '../contract/source-layers.ts';
 import { PAGE_MANIFEST_FILE, createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.ts';
 import type { Caught, LogApplicationSession } from './log-primitives.ts';
 import { logReleaseHistory, preparePublication, publicationFileHash, releaseFileRecord, uploadReleaseAssets } from './publication.ts';
@@ -385,9 +385,9 @@ export function normalizeUpstreamSpec(value: unknown): UpstreamSpec | null {
 }
 
 /**
- * The upstream this page is compared with: the template an older `tendril.json` names, else the release its
- * published configuration follows (`params.upstream`), else the page its `tendril.json` lists as its base
- * (`listed`), which also stands for the same page named in the configuration.
+ * The upstream this page is compared with: the release its published configuration follows
+ * (`params.upstream`), else the page its `tendril.json` lists as its base (`listed`), which also stands
+ * for the same page named in the configuration.
  */
 export async function resolveConfiguredUpstream(
   session: UpstreamReadSession | null | undefined,
@@ -406,16 +406,13 @@ export async function resolveConfiguredUpstream(
   if (upstream) return withDomCommit(normalizeUpstreamSpec(upstream));
   let listed: UpstreamSpec | null = null;
   if (session) {
-    let template = null;
     try {
       const manifest = parseManifest((await sourceRepo(session).read(null, PAGE_MANIFEST_FILE)).bytes);
-      template = templateUpstream(manifest);
       const base = upstreamLayers(manifest).find((entry) => !entry.as);
       listed = base ? normalizeUpstreamSpec({
         name: 'base', url: base.from, logId: base.log, branch: base.branch, baseCommitSha: base.pin, policy: base.update === 'auto' ? 'auto' : 'prompt', listed: true,
       }) : null;
     } catch { /* source topic optional */ }
-    if (template) return withDomCommit(normalizeUpstreamSpec(template));
   }
   const paramUpstream = configuration?.params?.upstream;
   if (paramUpstream) {
@@ -424,8 +421,7 @@ export async function resolveConfiguredUpstream(
     if (!samePage) return withDomCommit(spec);
   }
   if (listed) return listed;
-  // Hosted & self-hosted Homes without an explicit upstream still track the host's Home bundle manifest
-  // (including pre-upstream Homes once accountOverview supplies serviceOrigin).
+  // Hosted & self-hosted Homes without an explicit upstream track the host's Home bundle manifest
   const effectiveOrigin = serviceOrigin || configuration?.serviceOrigin || null;
   if (configuration?.params?.scope && effectiveOrigin) {
     const origin = String(effectiveOrigin).replace(/\/+$/u, '');

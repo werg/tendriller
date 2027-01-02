@@ -70,7 +70,7 @@ function pinnedFiles(workspace: Pick<Workspace, 'root'>, { repo, signal }: { rep
 }
 
 const usesLayers = (bytes: Uint8Array): boolean => {
-  try { return Array.isArray(JSON.parse(Buffer.from(bytes).toString('utf8')).upstream); } catch { return false; }
+  try { return JSON.parse(Buffer.from(bytes).toString('utf8')).upstream !== undefined; } catch { return false; }
 };
 
 /**

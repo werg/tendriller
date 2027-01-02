@@ -95,8 +95,8 @@ export function resolveEncryptedBranch({
     if (exact) return { ...exact, available };
   }
   const routeKeys: string[] = [];
-  if (selfAccountId) routeKeys.push(`account:${selfAccountId}`, `acct:${selfAccountId}`);
-  if (selfPublicKey) routeKeys.push(`pid:${selfPublicKey}`, `pk:${selfPublicKey}`);
+  if (selfAccountId) routeKeys.push(`account:${selfAccountId}`);
+  if (selfPublicKey) routeKeys.push(`pk:${selfPublicKey}`);
   const inviteIds = [...new Set([
     ...(Array.isArray(selfInviteIds) ? selfInviteIds : []),
     ...(selfInviteId ? [selfInviteId] : []),

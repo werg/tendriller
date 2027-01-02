@@ -39,7 +39,7 @@ import type { WireContracts } from '@tendriller/core/contract';
 import type * as broadcastsMod from '@tendriller/core/broadcasts';
 import type { BroadcastPayload, BroadcastPublicKey, ClientVersions, SignedBroadcast } from '@tendriller/core/broadcasts';
 import type { Workspace, detectWorkspaceVersions as detectWorkspaceVersionsFn, readBroadcastState as readBroadcastStateFn } from '@tendriller/tools/workspace';
-import { DEVICE_ID_RE as DEVICE, answeredBy, channelOf, roomOf, shouldAnswerEvent } from './queue-core.ts';
+import { AUTHOR_ID_RE, SIGNING_KEY_RE, answeredBy, channelOf, roomOf, shouldAnswerEvent } from './queue-core.ts';
 import type { AdmissionGate, Attached as AttachedBase, BaseBridgeSession, BridgePage as BridgePageBase, BroadcastSource, Checkpoint, MessageReference, OnState, PageRef, RequestSupport, Roster, ThrownErrorLike } from './queue-core.ts';
 
 export type { AdmissionGate, BroadcastSource, Checkpoint, MessageReference, OnState, PageRef, RequestSupport, Roster };
@@ -930,7 +930,7 @@ function requestFor(
   if (event.topic !== 'agent/message' || !selected.requestTopics.includes(channelOf(event))) return null;
   const key = digest([page.id, event.author, event.operationId]);
   if (!retained.has(key) && !shouldAnswerEvent(event, { selfPublicKey: session.identity.publicKey, roster })) return null;
-  if (!DEVICE.test(event.author ?? '') || !text(event.operationId, 512)) {
+  if (!AUTHOR_ID_RE.test(event.author ?? '') || !text(event.operationId, 512)) {
     throw fail('ANTIGRAVITY_REQUEST_INVALID', 'The selected message lacks its full authenticated identity.');
   }
   const request: MessageReference = {
@@ -1003,7 +1003,7 @@ function validPendingRequest(value: unknown): value is RequestRow {
   const row = value as RequestRow; // the checks below establish it
   const request = row?.request;
   if (!request || !text(request.pageId, 256) || !SLUG.test(request.page ?? '')
-    || !DEVICE.test(request.messageAuthor ?? '') || !text(request.messageOperationId, 512)
+    || !AUTHOR_ID_RE.test(request.messageAuthor ?? '') || !text(request.messageOperationId, 512)
     || !CHANNELS.has(request.channel) || row.key !== digest([request.pageId, request.messageAuthor, request.messageOperationId])
     || !['prepared', 'invoking', 'uncertain', 'sent', 'spawned', 'notified', 'headless-done', 'answered', 'delivered-earlier'].includes(row.status)) {
     return false;
@@ -2194,7 +2194,7 @@ export async function runAntigravityBridge({
       const attached = await attachWithRetry(page, { signal: lifetime, attachWaitMs, attachRetryMs, onState });
       attachments.push({ page, attached });
       opened.add(page.id);
-      if (!DEVICE.test(attached.session.identity.publicKey ?? '')) {
+      if (!SIGNING_KEY_RE.test(attached.session.identity.publicKey ?? '')) {
         throw fail('ANTIGRAVITY_SIGNER_INVALID', `Page "${page.slug}" attachment must identify its actual signer.`);
       }
       const check = await inspectPageRequestSupport(page, attached.session);

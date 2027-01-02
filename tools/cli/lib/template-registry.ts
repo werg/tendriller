@@ -67,7 +67,6 @@ export interface TemplateManifest {
   page?: PageDefaults;
   presets?: Record<string, TemplatePreset>;
   groups?: unknown;
-  upstream?: unknown;
 }
 
 /** A template resolved through `extends`: its manifest merged over its bases'. */
@@ -299,7 +298,6 @@ export function validateManifest(input: unknown, name: string): TemplateManifest
     ...(value.page !== undefined ? { page: page as PageDefaults } : {}),
     ...(value.presets !== undefined ? { presets: value.presets as Record<string, TemplatePreset> } : {}),
     ...(value.groups !== undefined ? { groups: value.groups } : {}),
-    ...(value.upstream !== undefined ? { upstream: value.upstream } : {}),
   };
   return manifest;
 }

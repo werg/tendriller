@@ -1553,19 +1553,11 @@ async function workspaceCommand(
       import('./source-git.ts'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { execFileSync } = await import('node:child_process');
     const pageDir = (upstreamVerb === undefined && maybeArg) || join(workspace.root, 'pages', slug);
-    const { templateUpstream } = await import('@tendriller/core/source-upstreams');
     const readUpstreamUrl = async () => {
       for (const candidate of [join(workspace.root, 'pages', slug, 'fork.json'), join(pageDir, 'fork.json')]) {
         try {
           const forkMeta = parseJsonObject(await readFile(candidate, 'utf8'));
           const url = typeof forkMeta.sourcePageUrl === 'string' ? forkMeta.sourcePageUrl : (typeof forkMeta.parentUrl === 'string' ? forkMeta.parentUrl : null);
-          if (url) return url;
-        } catch { /* optional */ }
-      }
-      for (const candidate of [join(pageDir, 'tendril.json'), join(workspace.root, 'pages', slug, 'tendril.json')]) {
-        try {
-          const manifest = parseJsonObject(await readFile(candidate, 'utf8'));
-          const url = templateUpstream(manifest)?.url;
           if (url) return url;
         } catch { /* optional */ }
       }

@@ -308,23 +308,20 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     // Worker-owned `/tmp` root (scoped to logId/fork, verified against branch CAS, cleared on reset/forkClose).
     const localTmpKey = win.isLocal ? `fork:${win.forkId ?? 'main'}` : null;
     let cachedLocalTmp: string | null = null;
-    let osPersistTmpUnsupported = false;
     const jobBaseTmp = new Map<string, string | null>();
     const readLocalTmp = async (): Promise<string | null> => {
       if (!win.isLocal || !branch) return null;
       try {
-        const res = await branch.tmp?.get?.();
-        cachedLocalTmp = typeof res?.tmpRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(res.tmpRoot) ? res.tmpRoot : null;
-      } catch { /* older Worker without sandbox.tmpGet keeps in-memory cachedLocalTmp */ }
+        const { tmpRoot } = await branch.tmp.get();
+        cachedLocalTmp = typeof tmpRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(tmpRoot) ? tmpRoot : null;
+      } catch { /* the last one read or saved stands */ }
       return cachedLocalTmp;
     };
     const saveLocalTmp = async (next: string | null | undefined, baseTmpRoot?: string | null): Promise<void> => {
       if (!win.isLocal || !branch) return;
       const valid = typeof next === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(next) ? next : null;
       try {
-        const res = await branch.tmp?.set?.(valid, baseTmpRoot);
-        if (res && typeof res.tmpRoot !== 'undefined') cachedLocalTmp = res.tmpRoot;
-        else cachedLocalTmp = valid;
+        cachedLocalTmp = (await branch.tmp.set(valid, baseTmpRoot)).tmpRoot;
       } catch {
         if (baseTmpRoot === undefined || cachedLocalTmp === baseTmpRoot) cachedLocalTmp = valid;
       }
@@ -367,9 +364,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const os = getOs();
       if (win.isLocal && localTmpKey) {
         return serializeLocalTmp(localTmpKey, async () => {
-          if (osPersistTmpUnsupported) {
-            return os.run(cmd, { ...options, branch: osBranch });
-          }
           const baseTmp = await readLocalTmp();
           let res: Awaited<ReturnType<DesktopOs['run']>>;
           try {
@@ -392,11 +386,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
             return res;
           }
           const reason = String(res.reason ?? '');
-          if (/os:invalid_exec/u.test(reason)) {
-            // Older pinned os-topic that rejects `persistTmp`/`tmpRoot`: fall back cleanly
-            osPersistTmpUnsupported = true;
-            return os.run(cmd, { ...options, branch: osBranch });
-          }
           if (baseTmp && /invalid_tmp_root|invalid_input/u.test(reason)) {
             // Stale /tmp root: drop it and retry once cleanly
             await saveLocalTmp(null, baseTmp);
@@ -1281,7 +1270,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const effect = sqliteOnce(classifyEffectCommand(line.trim(), getSnapshot().jobs ?? []));
       if (effect.mode !== 'job' || effect.argv?.length !== 1 || !effect.effects.includes('tty')) return;
       const argv = [...effect.argv], tty = jobTty(), dir = cwd;
-      const aheadTmp = win.isLocal && !osPersistTmpUnsupported ? await readLocalTmp() : null;
+      const aheadTmp = win.isLocal ? await readLocalTmp() : null;
       await aheadTrials(aheadKey(argv, tty), async () => {
         const pid = `ahead-${crypto.randomUUID()}`;
         const procTopic = processTreeTopic(pid);
@@ -1290,7 +1279,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           : roomProcessPermissions(await (admissionCache as NonNullable<typeof admissionCache>).guests());
         // The launch, tried and never sent: it finds what this computed
         await previewLaunch(win, launchUpdates({ name: OS_TOPIC.slice('os/'.length), argv, pid, tty, cwd: dir, procs: procTopic,
-          ...(win.isLocal && !osPersistTmpUnsupported ? { persistTmp: true, ...(aheadTmp ? { tmpRoot: aheadTmp } : {}) } : {}),
+          ...(win.isLocal ? { persistTmp: true, ...(aheadTmp ? { tmpRoot: aheadTmp } : {}) } : {}),
           ...(permissions && { permissions }) }), { topic: procTopic, pid });
       });
     }
@@ -1315,14 +1304,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const starting = performance.now();
       if (win.isLocal) {
         const launchLocal = async () => {
-          if (osPersistTmpUnsupported) {
-            try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); return; }
-            catch (error) {
-              const failed = error as Error & { outcome?: string };
-              if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
-              throw error;
-            }
-          }
           const baseTmp = await readLocalTmp();
           jobBaseTmp.set(pid, baseTmp);
           const localSpec = { ...jobSpec, persistTmp: true, ...(baseTmp ? { tmpRoot: baseTmp } : {}) };
@@ -1330,16 +1311,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           catch (error) {
             const failed = error as Error & { outcome?: string };
             const msg = String(failed?.message ?? error ?? '');
-            if (/os:invalid_exec|proc:invalid_staged_write/u.test(msg)) {
-              osPersistTmpUnsupported = true;
-              jobBaseTmp.delete(pid);
-              try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); return; }
-              catch (retryErr) {
-                const rf = retryErr as Error & { outcome?: string };
-                if (rf?.outcome === 'rejected') throw jobFailure(rf.message);
-                throw retryErr;
-              }
-            }
             if (baseTmp && /invalid_tmp_root|invalid_input|invalid_initial_root|MissingDependency|CONTENT_MISSING|BRANCH_EXPORT_MISSING/u.test(msg)) {
               await saveLocalTmp(null, baseTmp);
               jobBaseTmp.set(pid, null);

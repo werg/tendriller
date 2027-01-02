@@ -1,7 +1,7 @@
 import { brand, branded } from "../brand";
 import { parseJson } from "../../../contract/json.ts";
 import { recentAccountPages, starterAgentPrompt } from './home-start';
-import { authFormAction, usesPlainHttpLoopback } from './local-auth';
+import { authFormAction } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
 import { pageOriginForHost, publicBase } from '../urls';
 import type { Env } from '../env';
@@ -17,6 +17,8 @@ export type AccessMode = 'separate' | 'setting-up' | 'unified';
 type SetupMethod = 'hosted' | 'private' | 'contacts';
 const chooser = '/dashboard/access';
 const setupLifetimeSeconds = 86400;
+/** Home passes back no longer one (docs/tutorial/templates/home/first-run.ts). */
+const maxResumeLength = 6000;
 const resumeContext = (account: string, flow: string) => JSON.stringify(['home-setup-return/v1', account, flow]);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 
@@ -125,10 +127,8 @@ export async function afterSignIn(env: Env, account: string, mode: AccessMode | 
   return accessSetupUrl(next);
 }
 
-function redirect(location: string, cookie?: string) {
-  const headers = new Headers({Location: location, 'Cache-Control':'private, no-store', Vary:'Cookie', 'Referrer-Policy':'no-referrer'});
-  if (cookie) headers.set('Set-Cookie', cookie);
-  return new Response(null, {status:303, headers});
+function redirect(location: string) {
+  return new Response(null, {status:303, headers:{Location: location, 'Cache-Control':'private, no-store', Vary:'Cookie', 'Referrer-Policy':'no-referrer'}});
 }
 
 const ACCESS_CSS = `
@@ -348,32 +348,20 @@ export async function accountLanding(env: Env, account: string): Promise<string>
 }
 
 export async function accessPage(req: Request, env: Env, account: string, url: URL, checkOrigin: () => void, context?: Pick<ExecutionContext, 'waitUntil'>) {
-  const local = usesPlainHttpLoopback(env);
-  const cookiePrefix = local ? 'home_setup_local_' : '__Host-home-setup-';
-  const cookieFlags = 'Path=/; HttpOnly; SameSite=Lax' + (local ? '' : '; Secure');
   if (url.pathname === '/dashboard/pages' && req.method === 'GET') return separateDashboard(env, account, url.searchParams.get('cursor'));
   if (url.pathname === chooser + '/finish' && req.method === 'GET') {
     const flow = url.searchParams.get('flow') || '';
     if (!uuid.test(flow)) return redirect('/dashboard');
-    const name = cookiePrefix + flow;
-    const raw = req.headers.get('Cookie')?.split(/;\s*/u).find(part => part.startsWith(name + '='))?.slice(name.length + 1);
-    let next: string | null = null;
+    let next = '/dashboard';
     const resume = url.searchParams.get('resume');
-    if (resume?.startsWith('enc:v1:') && resume.length <= 6000) {
+    if (resume?.startsWith('enc:v1:') && resume.length <= maxResumeLength) {
       try {
         const parsed = parseJson(await unsealHostConfigSecret(env, resume, resumeContext(account, flow)));
         const [path, expiresAt] = Array.isArray(parsed) ? parsed : [];
         if (typeof path === 'string' && typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) next = safeReturn(path);
-      } catch { /* An unreadable or expired resume link falls back to the flow's service cookie. */ }
+      } catch { /* An unreadable resume link, or another account's, returns to the dashboard. */ }
     }
-    if (next === null && raw) {
-      try {
-        const parsed = parseJson(decodeURIComponent(raw));
-        const [owner, path] = Array.isArray(parsed) ? parsed : [];
-        if (owner === account && typeof path === 'string') next = safeReturn(path);
-      } catch { /* An expired or invalid continuation returns to the dashboard. */ }
-    }
-    return redirect(next ?? '/dashboard', name + '=; ' + cookieFlags + '; Max-Age=0');
+    return redirect(next);
   }
   if (url.pathname !== chooser) throw new HttpError(404, 'not_found');
   const mode = await accessMode(env, account);
@@ -400,8 +388,12 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
     context?.waitUntil(prepareHome(env, account).catch(error => console.error('home not prepared ahead', account, error)));
     return redirect(next);
   }
-  const saved = encodeURIComponent(JSON.stringify([account, next]));
-  if (saved.length > 3800) throw new HttpError(400, 'return_link_too_long');
+  // The trip to Home and back carries where the person was going: encrypted, since it may include a
+  // private link's key, short-lived, and for this account alone
+  const flow = crypto.randomUUID();
+  const resume = toHome ? null
+    : await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow));
+  if (resume && resume.length > maxResumeLength) throw new HttpError(400, 'return_link_too_long');
   if (mode !== 'setting-up') {
     const changed = await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'setting-up' WHERE id = ? AND access_mode IS ?").bind(account, mode).run();
     if (!changed.meta.changes) return redirect(chooser + '?next=' + encodeURIComponent(next));
@@ -410,26 +402,16 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if ('problem' in made) return choices(env, account, next, true, made.problem);
   const { home } = made;
   if (home.startsWith('/dashboard/recovery')) return redirect(home);
-  const flow = crypto.randomUUID();
   const destination = new URL(home, url);
-  if (toHome) {
+  if (resume === null) {
     const homeFragment = new URLSearchParams({'access-setup': 'home'});
     if (method) homeFragment.set('method', method);
     destination.hash = homeFragment.toString();
     return redirect(destination.href);
   }
   const label = (await destinationLabel(env, account, next)) ?? 'Home';
-  const fragment = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100)});
+  const fragment = new URLSearchParams({'access-setup':flow, to:label.slice(0, 100), resume});
   if (method) fragment.set('method', method);
-  // A cross-site trip to Home can lose the temporary service cookie. Pass only an
-  // encrypted, short-lived continuation; the target may include a private link key.
-  // The service cookie is kept for Personal Homes bootstrapped before 6b4b6f83 (2026-12-05): a Home
-  // runs the bundle published into its own log, and those first-run pages don't forward resume
-  // until their owner takes a Home update. Drop the cookie (and the cookie read above) once no
-  // Personal Home's published bundle predates 6b4b6f83.
-  if (env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY) {
-    fragment.set('resume', await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow)));
-  }
   destination.hash = fragment.toString();
-  return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=${setupLifetimeSeconds}`);
+  return redirect(destination.href);
 }

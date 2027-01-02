@@ -2,8 +2,10 @@
 // controls, with their complete read projection. People and agents write the same signed facts.
 export default `import { appendEvents, readFeed, collectEvents, contentResourceRoots } from 'tendriller/retained-feed';
 import { withDb } from 'chronolog/sqlite-helpers';
-const KEY = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u;
-const validRecipient = value => value === '*' || (typeof value === 'string' && KEY.test(value));
+const AUTHOR = /^[a-f0-9]{64}$/u;
+// A recipient may be named by its signing key, as the page's list of agents gives it
+const RECIPIENT = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u;
+const validRecipient = value => value === '*' || (typeof value === 'string' && RECIPIENT.test(value));
 const validHandle = value => value === '*' || (typeof value === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(value));
 const validRoom = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_:/-]{0,63}$/u.test(value);
 const REACTIONS = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'];
@@ -39,7 +41,7 @@ function validateMessage(input, state, tx, ctx) {
   if (input.room !== undefined && !validRoom(input.room)) fail('AGENT_MESSAGE_ROOM_INVALID');
   if (input.fromHandle !== undefined && !/^[a-z][a-z0-9_-]{1,31}$/u.test(input.fromHandle)) fail('AGENT_MESSAGE_FROM_HANDLE_INVALID');
   if (input.toHandles !== undefined && (!Array.isArray(input.toHandles) || input.toHandles.some(item => !validHandle(item)))) fail('AGENT_MESSAGE_TO_HANDLES_INVALID');
-  if (input.inReplyTo && !KEY.test(input.inReplyTo.author)) fail('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
+  if (input.inReplyTo && !AUTHOR.test(input.inReplyTo.author)) fail('AGENT_MESSAGE_REPLY_AUTHOR_INVALID');
   if (input.ask) {
     if (input.channel !== 'chat') fail('AGENT_ASK_CHANNEL_INVALID');
     const options = input.ask.options ?? (input.ask.kind === 'approval' ? ['approve', 'deny'] : []);
@@ -69,17 +71,17 @@ const commands = {
     return [{ topic: 'agent/message', payload: validateMessage(input, state, tx, ctx) }];
   },
   agentReceipt(input) {
-    if (!KEY.test(input.messageAuthor)) fail('AGENT_RECEIPT_AUTHOR_INVALID');
+    if (!AUTHOR.test(input.messageAuthor)) fail('AGENT_RECEIPT_AUTHOR_INVALID');
     return [{ topic: 'agent/receipt', payload: input }];
   },
   agentReaction(input) {
-    if (!KEY.test(input.messageAuthor)) fail('AGENT_REACTION_AUTHOR_INVALID');
+    if (!AUTHOR.test(input.messageAuthor)) fail('AGENT_REACTION_AUTHOR_INVALID');
     if (!REACTIONS.includes(input.emoji)) fail('AGENT_REACTION_EMOJI_INVALID');
     return [{ topic: 'agent/reaction', payload: input }];
   },
   agentDecide(input, state, tx, ctx) {
     if (isAgent(ctx, tx.author)) fail('AGENT_CANNOT_DECIDE');
-    if (!KEY.test(input.messageAuthor)) fail('AGENT_DECIDE_AUTHOR_INVALID');
+    if (!AUTHOR.test(input.messageAuthor)) fail('AGENT_DECIDE_AUTHOR_INVALID');
     const ask = askOf(state, input.messageAuthor, input.messageOperationId);
     if (!ask) fail('AGENT_DECIDE_UNKNOWN_ASK');
     // The earliest decision in log order wins; a later one is refused, never merged

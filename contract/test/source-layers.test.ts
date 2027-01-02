@@ -8,9 +8,7 @@ import {
   layersUnder,
   mergeText,
   normalizeUpstreamAddress,
-  copiedFields,
   planLayerUpdate,
-  templateUpstream,
   upstreamLayers,
 } from '../source-layers.ts';
 import { validatePageManifest } from '../source.ts';
@@ -234,15 +232,11 @@ test('a rule written in TypeScript counts, also where it is imported by the name
   assert.deepEqual(changedRules(await compose('1'), await compose('2')).files, ['rules/helper.ts']);
 });
 
-test('an older manifest names one template; the fields it copied from it are told from its own', () => {
-  const pin = 'a'.repeat(40);
-  const read = templateUpstream({ upstream: { url: 'https://u:p@a.test/x?k=1', baseCommitSha: pin, policy: 'always', logId: 'short' } });
-  assert.deepEqual(read, { name: 'upstream', url: 'https://a.test/x', branch: 'main', baseCommitSha: pin, baseReleaseRev: null, baseTreeRoot: null, policy: 'prompt' });
-  assert.equal(templateUpstream({ upstreamUrl: 'https://a.test/' })?.url, 'https://a.test/');
-  for (const none of [null, {}, { upstream: {} }, { upstream: [entry('a')], upstreamUrl: 'https://a.test/' }]) assert.equal(templateUpstream(none), null);
-  assert.deepEqual(upstreamLayers({ upstream: { url: 'https://a.test/' } }), []);
-
-  const theirs = { name: 'a', entry: 'page.mjs', worker: './worker.mjs', reducers: { a: 'x', b: 'y' }, groups: { g: {} }, configuration: { c: 1 } };
-  const own = { ...theirs, name: 'mine', reducers: { b: 'y', a: 'x' }, groups: { g: { agents: false } } };
-  assert.deepEqual(copiedFields(own, theirs), { same: ['entry', 'worker', 'reducers'], inherit: ['reducers'] });
+test('"upstream" is a list: anything else is refused, not built without it', async () => {
+  assert.deepEqual(upstreamLayers({}), []);
+  for (const upstream of [null, 'https://a.test/', { url: 'https://a.test/' }]) {
+    assert.throws(() => upstreamLayers({ upstream }), { code: 'upstream_entry_invalid' });
+    const own = tree({ 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'mine', upstream }) });
+    await assert.rejects(composeLayers(own, loader({})), { code: 'upstream_entry_invalid' });
+  }
 });

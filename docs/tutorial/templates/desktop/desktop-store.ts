@@ -137,19 +137,9 @@ function safeTopicKey(view: DesktopView, topic: string): string | null {
   }
 }
 
-// Older images return only names. Keep that public shape for command completion.
 function projectJobs(raw: unknown): JobNames {
-  const names: string[] = [];
-  const descriptors: Record<string, string> = Object.create(null);
-  for (const job of Array.isArray(raw) ? raw : []) {
-    if (typeof job === 'string') names.push(job);
-    else if (typeof (job as { name?: unknown })?.name === 'string') {
-      const typed = job as { name: string; descriptor?: unknown };
-      names.push(typed.name);
-      if (typeof typed.descriptor === 'string') descriptors[typed.name] = typed.descriptor;
-    }
-  }
-  return { names, descriptors };
+  const jobs = (raw ?? []) as readonly { name: string; descriptor: string }[];
+  return { names: jobs.map(job => job.name), descriptors: Object.fromEntries(jobs.map(job => [job.name, job.descriptor])) };
 }
 
 function treeSpec(topic: string): TopicQuerySpec {

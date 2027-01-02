@@ -90,8 +90,10 @@ export interface ThrownErrorLike {
   rpcMessage?: unknown;
 }
 
-/** Accepts a Chronolog 0.4+ 64-hex PrincipalId or a legacy 3,904-hex ML-DSA-65 public key. */
-export const DEVICE_ID_RE = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u;
+/** The id of a message's author: its Chronolog principal id. */
+export const AUTHOR_ID_RE = /^[a-f0-9]{64}$/u;
+/** The signing key a page session gives as its identity. */
+export const SIGNING_KEY_RE = /^[a-f0-9]{3904}$/u;
 
 /** Extract the payload of an `agent/message` retained event. */
 export const payloadOf = (event: { readonly payload?: unknown }): MessageEventPayload | null | undefined =>

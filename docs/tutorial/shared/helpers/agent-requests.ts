@@ -15,7 +15,8 @@ import type { AgentCard, AgentWorker, PresenceHolder } from './presence.ts';
 /** A bounded string schema, as the application schema language states it (`type` stays the literal). */
 const str = (minLength: number, maxLength: number): { readonly type: 'string'; readonly minLength: number; readonly maxLength: number } =>
   ({ type: 'string', minLength, maxLength });
-const signingKey = { anyOf: [{ type: 'string', minLength: 64, maxLength: 64 }, { type: 'string', minLength: 3904, maxLength: 3904 }] } as const satisfies ApplicationInputSchema;
+/** A message's author, as the log names it: its principal id. */
+const authorId = str(64, 64);
 const targetItem = { type: 'string', minLength: 1, maxLength: 3904 } as const satisfies ApplicationInputSchema;
 
 export const agentRequestTopics = Object.freeze(['agent/message'] as const);
@@ -71,7 +72,7 @@ export function sameAuthor(a: unknown, b: unknown): boolean {
 
 /** The reactions a message can carry (one per signer per emoji). */
 export const AGENT_REACTIONS = Object.freeze(['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀'] as const);
-const messageRef = { messageAuthor: signingKey, messageOperationId: str(1, 512) } as const;
+const messageRef = { messageAuthor: authorId, messageOperationId: str(1, 512) } as const;
 
 const agentMessageInput = {
   type: 'object',
@@ -100,7 +101,7 @@ const agentMessageInput = {
     },
     inReplyTo: {
       type: 'object',
-      properties: { author: signingKey, operationId: str(1, 512) },
+      properties: { author: authorId, operationId: str(1, 512) },
       required: ['author', 'operationId'],
       additionalProperties: false,
     },

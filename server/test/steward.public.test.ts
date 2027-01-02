@@ -42,11 +42,7 @@ describe('Personal Home', () => {
     const home = new URL(consent.headers.get('Location')!);
     expect(home.href).not.toContain('secret');
     expect(new URLSearchParams(home.hash.slice(1)).get('method')).toBe('private');
-    const finish = '/dashboard/access/finish?flow=' + new URLSearchParams(home.hash.slice(1)).get('access-setup');
-    const setupCookie = consent.headers.get('Set-Cookie')!.split(';')[0];
-    const returned = await req(finish,{headers:{Cookie:owner.cookie + '; ' + setupCookie}, redirect:'manual'});
-    expect(returned.headers.get('Location')).toBe(target);
-    expect(returned.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    expect(consent.headers.get('Set-Cookie')).toBeNull();
 
     const homeInfo = await (await req('/dashboard/home', { headers: { Cookie: owner.cookie } })).json() as {
       home: { account: { id: string } | null };
@@ -165,7 +161,7 @@ describe('Automatic opens the page first and makes Home afterwards', () => {
   });
 });
 
-it('resumes the requested Tendril if the setup cookie is unavailable on the way back from Home', async () => {
+it('resumes the requested Tendril on the way back from Home, for the account that set out', async () => {
   const owner = await createAccountSession('home-continuation@example.test');
   const target = '/auth/page?tendril=abcdefghijkl&key=synthetic-return-key';
   const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},
@@ -173,8 +169,7 @@ it('resumes the requested Tendril if the setup cookie is unavailable on the way 
   expect(consent.status).toBe(303);
   const home = new URL(consent.headers.get('Location')!);
   const setup = new URLSearchParams(home.hash.slice(1));
-  const continuation = new URLSearchParams({flow:setup.get('access-setup')!});
-  if (setup.has('resume')) continuation.set('resume', setup.get('resume')!);
+  const continuation = new URLSearchParams({flow:setup.get('access-setup')!, resume:setup.get('resume')!});
   expect(home.href).not.toContain('synthetic-return-key');
   const finish = '/dashboard/access/finish?' + continuation;
   const returned = await req(finish,{headers:{Cookie:owner.cookie},redirect:'manual'});

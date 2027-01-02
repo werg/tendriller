@@ -241,8 +241,8 @@ function checkedPageManifest(manifest: unknown): PageManifest {
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),
     ...(value.starter && typeof value.starter === 'object' ? { starter: value.starter } : {}),
-    // The pages this one builds on. An older manifest's object (`templateUpstream`) has no part in a build
-    ...(Array.isArray(value.upstream) ? { upstream: upstreamLayers(value) } : {}),
+    // The pages this one builds on
+    ...(value.upstream !== undefined ? { upstream: upstreamLayers(value) } : {}),
   });
 }
 

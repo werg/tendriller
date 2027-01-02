@@ -26,22 +26,6 @@ export interface UpstreamEntry {
   /** Files of it this page leaves out. */
   readonly omit: readonly string[];
 }
-/** A template as an older tendril.json names it (`templateUpstream` in source-layers.ts). */
-export interface TemplateUpstream {
-  readonly name: string;
-  readonly url: string;
-  readonly logId?: string;
-  readonly manifestHash?: string;
-  readonly kind?: 'home-bundle';
-  readonly releaseKey?: string;
-  readonly releaseChannel?: Record<string, unknown>;
-  readonly branch: string;
-  readonly baseCommitSha: string | null;
-  readonly baseReleaseRev: number | null;
-  readonly baseTreeRoot: string | null;
-  readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
-  readonly trustedSigners?: readonly string[];
-}
 export interface ComposedLayer extends UpstreamEntry {
   readonly files: number;
   /** Paths an upstream may not supply. */
@@ -90,8 +74,6 @@ export interface UpstreamListing {
   readonly commitSha: string | null;
   readonly upstreams: readonly UpstreamListed[];
   readonly problem?: UpstreamFailure;
-  /** Said where the manifest names its upstream in the older form, which an update turns into a list. */
-  readonly template?: string;
 }
 /** What an update did with one entry. */
 export interface UpstreamUpdate {
@@ -106,8 +88,6 @@ export interface UpstreamUpdates {
   readonly outcome?: string | null;
   readonly conflictRef?: string;
   readonly fetched?: readonly string[];
-  /** The older manifest named the upstream as a template; the commit lists it. */
-  readonly adopted?: true;
   readonly upstreams: readonly UpstreamUpdate[];
 }
 /** The commit an operation made. */

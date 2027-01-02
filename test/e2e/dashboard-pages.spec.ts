@@ -58,7 +58,7 @@ async function saveRecoveryCode(dialog: Locator) {
   await dialog.getByRole('button', {name:'I saved my code'}).click();
 }
 
-for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey', 'code'] as const) {
+for (const choice of ['home', 'home-after-private', 'separate', 'passkey', 'code'] as const) {
   test(`new account returns to its agent's Tendril after choosing ${choice} access`, async ({page}) => {
     test.setTimeout(150_000);
     const email = `first-${choice}@example.test`;
@@ -95,13 +95,10 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
           await expect(page.getByLabel('Home recovery code')).toHaveCount(0);
           await saveRecoveryCode(card);
         } else {
-          if (choice === 'home-without-setup-cookie') {
+          if (choice === 'home-after-private') {
             await page.getByRole('button', {name:'Only I hold the key'}).click();
             const card = page.locator('main.home-first-run');
             await expect(card.getByRole('button', {name:'Other options'})).toBeVisible({timeout:45_000});
-            const setupCookie = /^(__Host-home-setup-|home_setup_local_)/;
-            expect((await page.context().cookies(SERVICE)).some(cookie => setupCookie.test(cookie.name))).toBe(true);
-            await page.context().clearCookies({name:setupCookie});
             await card.getByRole('button', {name:'Other options'}).click();
             await card.getByRole('button', {name:'Automatic'}).click();
           } else {

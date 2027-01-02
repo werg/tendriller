@@ -79,7 +79,7 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
           apps: {},
         };
       }
-      if (topic === 'os/desktop') return input?.query === 'jobs' ? ['python'] : { packages: {} };
+      if (topic === 'os/desktop') return input?.query === 'jobs' ? [{ name: 'python', descriptor: 'd' }] : { packages: {} };
       if (topic === 'os/journals') return [];
       if (topic === 'proc-tree/p1') {
         return {
@@ -166,7 +166,8 @@ test('closed process trees invalidate once and stay idle until their window reop
     stateRoot, bindingsRoot: 'b', authorityRoot: 'a',
     topics: ['wm', 'os/desktop', 'os/journals', tree],
     topicLastOpId: topic => (topic === 'wm' ? wm : topic === tree ? stateRoot : 'fixed'),
-    async query(topic) {
+    async query(topic, input) {
+      if (input?.query === 'jobs') return [];
       if (topic === 'wm') return { list: visible ? [{ procTopic: tree }] : [] };
       if (topic === tree) {
         reads.push(stateRoot);
@@ -275,7 +276,7 @@ test('large rooms keep worker batches within the read-view limit', async () => {
     topicLastOpId: () => stateRoot,
     async queryMany(requests) {
       sizes.push(requests.length);
-      return requests.map(r => ({ ok: true, value: r.topic === 'wm' ? { list: windows, windows: {}, apps: {} } : {} }));
+      return requests.map(r => ({ ok: true, value: r.topic === 'wm' ? { list: windows, windows: {}, apps: {} } : r.input?.query === 'jobs' ? [] : {} }));
     },
     async query(topic) {
       return topic === 'wm' ? { list: windows, windows: {}, apps: {} } : {};

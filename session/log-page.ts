@@ -348,11 +348,7 @@ const textEncoder = new TextEncoder();
  */
 export async function deviceLogIdentity(store: BytesStore): Promise<LogPrincipalIdentity> {
   const stored = await store.get(IDENTITY_KEY);
-  if (stored) {
-    // A device that kept an account with its keys (an earlier build) keeps only the keys
-    const { id, publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey } = decodeLogWire(new TextDecoder().decode(stored)) as LogPrincipalIdentity;
-    return { id: id ?? principalOfSubject(deviceSubjectOf(publicKeyHex)), publicKey, publicKeyHex, signingSeed, wrapPublicKey, wrapSecretKey };
-  }
+  if (stored) return decodeLogWire(new TextDecoder().decode(stored)) as LogPrincipalIdentity;
   const identity = createLogIdentity();
   await store.put(IDENTITY_KEY, textEncoder.encode(encodeLogWire(identity)));
   return identity;

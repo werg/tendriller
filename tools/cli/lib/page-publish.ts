@@ -376,11 +376,10 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
     ...Object.values(declaredPublication.encryptedBlobs ?? {}),
   ]);
   const rawParams = source.params ?? {};
-  const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
   // A page that lists its base says so in its configuration, by which its update banner is shown (session/upstream.ts)
   const followed = base
     ? { name: 'base', url: base.from, logId: base.log, ...(base.branch ? { branch: base.branch } : {}), baseCommitSha: base.pin, policy: 'prompt', listed: true }
-    : Array.isArray(manifestUpstream) ? null : manifestUpstream;
+    : null;
   const params = followed && !rawParams.upstream ? { ...rawParams, upstream: followed } : rawParams;
   const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
   const manifestWorkerConfig = source.manifest?.worker && typeof source.manifest.worker === 'object' && !Array.isArray(source.manifest.worker)
@@ -645,7 +644,7 @@ async function initializePageSource(
     };
     return traceSpan('init:template-setup', () => setup.initializePage(page, setupOptions, publication));
   }
-  if (!domain && Array.isArray(manifest?.upstream)) {
+  if (!domain && manifest?.upstream !== undefined) {
     // An upstream's modules run in the page, never in this process
     throw failure('page_init_upstream', `pages/${slug} takes its app from another page. Publish it (\`tendril page publish ${slug} --bootstrap\`) and open it in the owner's browser once to create its log.`);
   }

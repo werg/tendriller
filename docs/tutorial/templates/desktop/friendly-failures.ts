@@ -9,7 +9,7 @@
 //   friendlyError(error)            { title, next, code } for a thrown error or refusal
 //   showFailure(error, { status })  a toast (desktop-design.ts) and the status line
 //   friendlyTerminal(block, append, context)  append a terminal block, explained when it needs it
-//   wheelhouseReader(run)           the image's wheel names, read once (`cat /pkg/wheels/wheelhouse.json`)
+//   wheelhouseReader(read)          the image's wheel names, read once (/pkg/wheels/wheelhouse.json)
 
 import { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames, MISSING_COMMAND_FALLBACK } from '@chronolog/wasm-os/friendly-errors';
 import type { TerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
@@ -304,21 +304,12 @@ export function friendlyTerminal(block: TerminalBlock, append: (block: TerminalB
   return append(block);
 }
 
-/**
- * The image's wheel names, read once: accepts either a direct text reader
- * `() => os.file('/pkg/wheels/wheelhouse.json').readText()` (zero Wasm spawn) or a legacy
- * shell runner `(cmd) => os.run(cmd)` returning `{ ok, stdout }`. Returns `[]` when unavailable.
- */
-export function wheelhouseReader(
-  read: (command: string) => string | { ok?: boolean; stdout?: unknown } | null | undefined | Promise<string | { ok?: boolean; stdout?: unknown } | null | undefined>,
-): () => Promise<string[]> {
+/** The image's wheel names, read once with `read`, which gives the text of `/pkg/wheels/wheelhouse.json`; `[]` when unavailable. */
+export function wheelhouseReader(read: () => Promise<string | null | undefined> | undefined): () => Promise<string[]> {
   let names: Promise<string[]> | null = null;
   return () => (names ??= Promise.resolve()
-    .then(() => read('cat /pkg/wheels/wheelhouse.json'))
-    .then(res => {
-      const raw = typeof res === 'string' ? res : (res?.ok && typeof res.stdout === 'string' ? res.stdout : null);
-      return raw ? wheelhouseNames(JSON.parse(raw)) : [];
-    })
+    .then(read)
+    .then(raw => raw ? wheelhouseNames(JSON.parse(raw)) : [])
     .catch(() => []));
 }
 

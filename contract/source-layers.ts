@@ -16,14 +16,13 @@
 // Everything here is pure: bytes in, bytes out. contract/source-upstreams.ts fetches, keeps and
 // updates the pinned copies.
 import { BRANCH_NAME } from './publication.ts';
-import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath, redactGitRemoteUrl } from './source.ts';
+import { PAGE_MANIFEST_FILE, isIgnoredSourcePath, normalizeSourcePath } from './source.ts';
 import type {
   Composed,
   ComposedLayer,
   LoadLayer,
   MergeConflict,
   SourceFiles,
-  TemplateUpstream,
   UpstreamEntry,
   UpstreamManifest,
 } from './source-upstreams-types.d.mts';
@@ -35,7 +34,6 @@ export type {
   MergeConflict,
   SourceFile,
   SourceFiles,
-  TemplateUpstream,
   UpstreamEntry,
   UpstreamManifest,
 } from './source-upstreams-types.d.mts';
@@ -187,13 +185,11 @@ function validateEntry(value: unknown, at: number): UpstreamEntry {
   });
 }
 
-/**
- * The upstream layers a manifest lists, validated: `[]` when it has none, also where `upstream` is the
- * older object (`templateUpstream`), which an update turns into a list.
- */
+/** The upstream layers a manifest lists, validated: `[]` when it has none. */
 export function upstreamLayers(manifest: { readonly upstream?: unknown } | null | undefined): readonly UpstreamEntry[] {
   const list = manifest?.upstream;
-  if (!Array.isArray(list)) return Object.freeze([]);
+  if (list === undefined) return Object.freeze([]);
+  if (!Array.isArray(list)) throw failure('upstream_entry_invalid', 'tendril.json "upstream" must be a list.');
   if (list.length > UPSTREAM_LIMITS.entries) throw failure('upstream_limit', `tendril.json lists more than ${UPSTREAM_LIMITS.entries} upstreams.`);
   const entries = list.map(validateEntry);
   const names = new Set<string>();
@@ -205,48 +201,9 @@ export function upstreamLayers(manifest: { readonly upstream?: unknown } | null 
   return Object.freeze(entries);
 }
 
-/**
- * The template an older manifest names: `"upstream": { "url": … }`, or `"upstreamUrl"` alone. Null where it
- * has a list. Nothing writes this form any more: an update puts the template in the list
- * (`updateUpstreams`), and until then the page compares releases with it (session/upstream.ts).
- */
-export function templateUpstream(manifest: UpstreamManifest | null | undefined): TemplateUpstream | null {
-  if (!manifest || Array.isArray(manifest.upstream)) return null;
-  const raw = isObject(manifest.upstream) ? manifest.upstream : {};
-  const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
-  const url = text(raw.url) ?? text(manifest.upstreamUrl);
-  if (!url) return null;
-  return {
-    name: text(raw.name) ?? 'upstream',
-    url: redactGitRemoteUrl(url),
-    ...(typeof raw.logId === 'string' && HEX64.test(raw.logId) ? { logId: raw.logId } : {}),
-    ...(raw.kind === 'home-bundle' ? { kind: 'home-bundle' as const } : {}),
-    ...(typeof raw.releaseKey === 'string' ? { releaseKey: raw.releaseKey } : {}),
-    ...(isObject(raw.releaseChannel) ? { releaseChannel: raw.releaseChannel } : {}),
-    ...(typeof raw.manifestHash === 'string' && HEX64.test(raw.manifestHash) ? { manifestHash: raw.manifestHash } : {}),
-    branch: text(raw.branch) ?? 'main',
-    baseCommitSha: typeof raw.baseCommitSha === 'string' && HEX40.test(raw.baseCommitSha) ? raw.baseCommitSha : null,
-    baseReleaseRev: typeof raw.baseReleaseRev === 'number' && Number.isInteger(raw.baseReleaseRev) ? raw.baseReleaseRev : null,
-    baseTreeRoot: typeof raw.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
-    policy: raw.policy === 'auto' || raw.policy === 'auto-ff' || raw.policy === 'manual' ? raw.policy : 'prompt',
-    ...(Array.isArray(raw.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter((s): s is string => typeof s === 'string') } : {}),
-  };
-}
-
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => (
   isObject(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item
 ));
-
-/**
- * The fields of `own` that say what `theirs`, the manifest it was copied from, says: `{ same, inherit }`, where
- * `inherit` are those of `same` that carry authority. Left out of `own`, and named in the entry's `inherit`, they
- * follow the upstream. `configuration` stays the page's: part of it is never taken from an upstream.
- */
-export function copiedFields(own: UpstreamManifest, theirs: UpstreamManifest): { same: string[]; inherit: string[] } {
-  const same = [...new Set([...BUILD_FIELDS, ...INHERITABLE_FIELDS])].filter(field =>
-    field !== 'configuration' && own[field] !== undefined && own[field] !== null && canonical(own[field]) === canonical(theirs[field]));
-  return { same, inherit: same.filter(field => isAuthority(field, own[field])) };
-}
 
 // ---- composition -------------------------------------------------------------------------------
 
@@ -417,7 +374,7 @@ export async function composeLayers(
 ): Promise<Composed> {
   const raw = own.get(PAGE_MANIFEST_FILE);
   const manifest = raw && raw.bytes.byteLength ? safeManifest(raw.bytes) : null;
-  if (!manifest || !Array.isArray(manifest.upstream)) return { files: own, manifest, layers: [] };
+  if (!manifest || manifest.upstream === undefined) return { files: own, manifest, layers: [] };
   if (!allowConflicts) {
     for (const [path, file] of own) {
       if (hasConflictMarkers(file.bytes)) {

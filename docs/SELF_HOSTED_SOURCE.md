@@ -286,17 +286,6 @@ call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
 
-An older page may name one template as an object in `upstream` (`{ "url": … }`) and hold a copy of all its files. The
-first `update` (or `add`) turns that into a list entry, in the same commit as the newer version:
-
-- The old version is the newest commit the page and the template share, or a later one in `baseCommitSha`. With
-  neither, record the template's commit the page was made from as `baseCommitSha` (`upstream_base_unknown`).
-- Files the page did not change leave its source and follow the template. Files it deleted go to `omit`. Build fields
-  and rules it copied unchanged follow the template too, with the rules named in `inherit`.
-- The template's build scripts, dot-files and lockfile are never taken: the page's own stay as they are.
-- A private template cannot be listed. Merge it in a checkout: `git pull upstream main`.
-- A Home release holds no source: update a changed Home in a checkout.
-
 To review an update before visitors get it, publish the updated source to a preview branch with `tendril source publish <slug>
 --ref main --branch upgrade-upstream`, and land it from the preview bar.
 

@@ -43,7 +43,7 @@ interface RecordedNotice {
 }
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
-const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
+const deviceId = '11'.repeat(1952), author = '22'.repeat(32);
 const roster = async () => ({ primary_agent_id: null, is_primary: false, agents: [] });
 const options = {
   threadId, cwd: '/workspace/project', requestTopics: ['chat'], remote: 'unix://',
@@ -156,7 +156,7 @@ test('bridge sends only addressed selected requests to one exact UUID without sh
   const state = await durable(t), calls: { binary: string; argv: string[]; execution: { shell: boolean; cwd: string } }[] = [], notices: RecordedNotice[] = [];
   const dangerousId = '$(touch /tmp/never) `echo never`';
   const events = [
-    request(dangerousId), request('other-author', { author: '33'.repeat(1952), operationId: dangerousId }),
+    request(dangerousId), request('other-author', { author: '33'.repeat(32), operationId: dangerousId }),
     request('foreign-recipient', { payload: { channel: 'chat', to: ['44'.repeat(1952)], text: 'x' } }),
     request('own-message', { author: deviceId }),
     request('other-channel', { payload: { channel: 'agents', to: [deviceId], text: 'x' } }), request('answered'),

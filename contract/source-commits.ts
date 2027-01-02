@@ -5,7 +5,7 @@
 // signed `source` pushes. The host keeps where each was pushed (its fact), learned by reading the
 // log's public domains once, a bounded step per request. It decides nothing: whoever asks checks the
 // object against the SHA it asked for, and a push the log's rules refuse is found the same way.
-import { decodeAnyEntry, readEntry } from '@chronolog/peer-session';
+import { decodeAnyEntry, readEntry, type StoredLogEntry } from '@chronolog/peer-session';
 import { base64ToBytes, bytesToBase64 } from './codec.ts';
 import { gitObjectSha } from './source.ts';
 import { upstreamCopyOf } from './source-upstreams.ts';
@@ -13,13 +13,8 @@ import { upstreamCopyOf } from './source-upstreams.ts';
 const PAGE = 100;
 const SHA = /^[0-9a-f]{40}$/u;
 
-/** A stored entry of a page log (0.4.0 StoredLogEntry or legacy StoredFact), as far as it is read here. */
-export interface StoredFact {
-  readonly id?: string;
-  readonly factId?: string;
-  readonly entry?: Uint8Array;
-  readonly publicFact?: unknown;
-}
+/** A stored entry of a page log, as far as it is read here. */
+type StoredEntry = Pick<StoredLogEntry, 'id' | 'entry'>;
 
 /** A signed `source` push inside a public entry: what a writer put there, so every field is checked. */
 type PushPart = { topic?: unknown; input?: { action?: unknown; commits?: unknown } | null } | null;
@@ -27,24 +22,14 @@ type PushPart = { topic?: unknown; input?: { action?: unknown; commits?: unknown
 const isRepository = (topic: unknown): boolean =>
   topic === 'source' || (typeof topic === 'string' && topic.startsWith('repo.'));
 
-/** Extract command parts from a stored public entry (v2 CBOR bytes or legacy JSON). */
-function partsOf(entry: StoredFact | undefined): readonly PushPart[] {
-  if (!entry) return [];
-  if (entry.entry instanceof Uint8Array) {
-    try {
-      const body = readEntry(decodeAnyEntry(entry.entry) as Parameters<typeof readEntry>[0]);
-      return (body.commands ?? []).map(c => ({
-        topic: c.topic,
-        input: c.input as { action?: unknown; commits?: unknown } | null,
-      }));
-    } catch { return []; }
-  }
-  const fact = entry.publicFact as { parts?: readonly PushPart[] } | null | undefined;
-  return fact?.parts ?? [];
+/** The commands of a stored public entry; none where its bytes are gone or unreadable. */
+function partsOf(stored: StoredEntry | undefined): readonly PushPart[] {
+  if (!stored?.entry) return [];
+  try { return (readEntry(decodeAnyEntry(stored.entry) as Parameters<typeof readEntry>[0]).commands ?? []) as readonly PushPart[]; } catch { return []; }
 }
 
 /** The commit objects a stored public entry carries, by the SHA each really has; a kept upstream copy counts under its pin. */
-function* commitsIn(entry: StoredFact | undefined): Generator<{ sha: string; raw: Uint8Array }> {
+function* commitsIn(entry: StoredEntry | undefined): Generator<{ sha: string; raw: Uint8Array }> {
   for (const part of partsOf(entry)) {
     if (!part || !isRepository(part.topic) || part.input?.action !== 'push' || !Array.isArray(part.input.commits)) continue;
     for (const { sha, raw: encoded } of part.input.commits as { sha?: unknown; raw?: unknown }[]) {
@@ -65,11 +50,11 @@ export interface FindSourceCommitOptions {
   readonly sha: string | null;
   readonly domains: readonly string[];
   readonly pull: (domain: string, cursor: string, limit: number) => Promise<{
-    readonly entries: readonly StoredFact[];
+    readonly entries: readonly StoredEntry[];
     readonly next: string;
     readonly more: boolean;
   }>;
-  readonly entry: (domain: string, factId: string) => Promise<StoredFact | undefined>;
+  readonly entry: (domain: string, factId: string) => Promise<StoredEntry | undefined>;
   readonly state: { get(key: string): unknown; set(key: string, value: unknown): unknown };
   readonly pages?: number;
 }
@@ -114,8 +99,7 @@ export async function findSourceCommit({
       const page = await pull(domain, cursor, PAGE);
       for (const fact of page.entries) {
         for (const commit of commitsIn(fact)) {
-          const id = fact.id ?? fact.factId;
-          if (id && !state.get(`source_commit:${commit.sha}`)) state.set(`source_commit:${commit.sha}`, [domain, id]);
+          if (!state.get(`source_commit:${commit.sha}`)) state.set(`source_commit:${commit.sha}`, [domain, fact.id]);
         }
       }
       if (page.next !== cursor) state.set(key, page.next);
