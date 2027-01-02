@@ -13,7 +13,7 @@ export { notebookKernels } from './notebook-host.ts';
 import * as procOperation from '@tendriller/kit/helpers/proc-operation';
 export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal } = procOperation;
 export { createAdmissionCache, createDesktopSnapshotReader } from './desktop-store.ts';
-export { joinWindowGroup, joinProcessGroup } from '@tendriller/kit/helpers/window-group';
+export { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 export { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 export { createAheadTrials } from './start-ahead.ts';
 export { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';

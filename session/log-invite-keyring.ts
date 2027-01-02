@@ -72,7 +72,7 @@ export async function attachInviteKeys(
   app: LogApplicationSession,
   invite: { readonly token: string; readonly inviteId: string },
 ): Promise<boolean> {
-  if (app.admissionMode === 'approval' || !app.can('admit') || !holdsCurrentKeys(app)) return false;
+  if (app.approvesNewcomers !== null || !app.can('admit') || !holdsCurrentKeys(app)) return false;
   const keyring = await inviteKeyringIdentity(invite.token, app.logId);
   try {
     await app.admitMember({

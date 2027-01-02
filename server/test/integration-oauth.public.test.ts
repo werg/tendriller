@@ -664,7 +664,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const applicationId = f.page.application.id;
   const notesModule = `export default {
     reduce(state, tx, ctx) {
-      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
       const notes = Array.isArray(state?.notes) ? state.notes : [];
       if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
       const note = tx.payload.arguments;
@@ -797,13 +797,13 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(leaked).toEqual([]);
 
   // A paranoid page log neither serves hosted MCP nor connects it (docs/design/PARANOID_MODE.md)
-  await hosted.owner.app.setAdmissionMode('approval');
+  await hosted.owner.app.approveNewcomers('unnamed');
   expect(failure(await call('query_application', { query: 'notes', input: null }))).toContain('paranoid_hosted_mcp');
   const reconnect = await request(f.page.page_url + '_tendril/mcp/connect', f.settings, {
     method: 'POST', headers: { ...hosted.pageOwner, 'Content-Type': 'application/json' }, body: JSON.stringify({ grantId: issued.grantId }) });
   expect(reconnect.status).toBe(403);
   expect(await reconnect.json()).toMatchObject({ error: { code: 'paranoid_hosted_mcp' } });
-  await hosted.owner.app.setAdmissionMode('attested');
+  await hosted.owner.app.approveNewcomers(null);
   expect(failure(await call('query_application', { query: 'notes', input: null }))).not.toContain('paranoid_hosted_mcp');
 
   // Disconnected: no call acts as it, and the owner's device removes it from the log
@@ -863,7 +863,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   // Choosing the default branch is an administrator's: a writer is refused
   const refused = await call('source_default_branch', { branch: 'main', operationId: 'hosted-default-1' });
   expect(refused.result.isError).toBe(true);
-  expect(failure(refused)).toContain('admin_required');
+  expect(failure(refused)).toContain('AUTHORITY_ASK:bind@topic:source');
 
   // It builds on another page of this service, read as any visitor reads it: public pages only
   const other = await create(), otherOwner = ownerHeaders(other.page_url), builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
@@ -1162,7 +1162,7 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
 
 const WAIT_NOTES_MODULE = `export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+    if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
     const notes = Array.isArray(state?.notes) ? state.notes : [];
     if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
     const note = tx.payload.arguments;
@@ -1791,7 +1791,7 @@ it('a wait on an owned page needs the scope that lists pages, and a cancel holds
   await w.ownerWrites();
   expect((await w.get(task, linked.access_token)).result.status).toBe('cancelled');
   // Paranoid mode turns hosted MCP off, this wait included
-  await w.hosted.owner.app.setAdmissionMode('approval');
+  await w.hosted.owner.app.approveNewcomers('unnamed');
   expect(JSON.stringify((await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page } }, options)).body)).toContain('paranoid_hosted_mcp');
 });
 

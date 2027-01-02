@@ -367,7 +367,7 @@ export function homeFacetsExtensions(
   const readFacets = () => readFacetsState(app.topic('access/facets'));
   /** The devices that hold the vault and still read Home; they alone manage it (`app/home-facets`). */
   const vaultHolders = (state: StoredHomeFacetsState) =>
-    Object.values(state.devices).filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && app.isReader(d.principalHex));
+    Object.values(state.devices).filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && app.can('read', { who: d.principalHex }));
   const nowMs = () => app.session.nowMs();
 
   /**
@@ -611,7 +611,7 @@ export function homeFacetsExtensions(
 
   /** Whether this device may start the vault: nobody else holds one, and it has none yet. */
   const canInitVault = (state: StoredHomeFacetsState, vault: StoredHomeVault | null): boolean =>
-    vault === null && app.can('admin') && vaultHolders(state).every(d => d.principalHex === app.id);
+    vault === null && app.can('govern') && vaultHolders(state).every(d => d.principalHex === app.id);
 
   async function status() {
     const self = await getSelfDevice();
@@ -694,7 +694,7 @@ export function homeFacetsExtensions(
     if (!HEX_PUB.test(input.rollSignerPublicKeyHex ?? '')) {
       throw refused('VAULT_INIT_INVALID', 'rollSignerPublicKeyHex is required: the public key the Membership Roll is signed with (3904 hex digits).');
     }
-    if (!app.can('admin')) throw refused('VAULT_ACCESS_REQUIRED', 'Use a Home administrator device to initialize the vault.');
+    if (!app.can('govern')) throw refused('VAULT_ACCESS_REQUIRED', 'Use a Home administrator device to initialize the vault.');
     if (!canInitVault(readFacets(), await readVault())) {
       throw refused('VAULT_ALREADY_INITIALIZED', 'This Home already has a vault. Use the device that holds it.');
     }

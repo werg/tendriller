@@ -13,6 +13,7 @@ import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 
 import { decodeAnyEntry, deviceSubjectOf, principalOfSubject } from './log-authority';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
 import type { StoredEntry } from './mcp-events';
@@ -159,7 +160,7 @@ export async function scanAuthors(
  */
 export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => boolean) | null> {
   const regs = await pageLogRegisters(t);
-  if (regs === null || regs.admissionMode === 'approval') return null;
+  if (regs === null || approvesNewcomers(regs) !== null) return null;
   const allowGuests = openAnonymousWrites(regs);
   return (key) => {
     const id = principalOfSubject(deviceSubjectOf(key));

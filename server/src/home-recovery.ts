@@ -3,6 +3,7 @@
 // `keyring:recovery`); every account or passkey copy of it is kept under its enrollment (the
 // keyring key's hash), so a new code leaves earlier copies unusable.
 import { deviceSubjectOf, principalOfSubject } from './log-authority';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { sealKeyBytes } from '../../contract/key-envelope.ts';
 import { recoveryEnrollmentId } from '../../contract/keyring.ts';
 import { forgetCentralChoice } from './central-access';
@@ -42,7 +43,7 @@ async function homeLog(t: Tendril, account: string): Promise<HomeLog | null> {
   }
   return {
     logId,
-    paranoid: regs.admissionMode === 'approval',
+    paranoid: approvesNewcomers(regs) !== null,
     recovery: key ? { key, enrollment: await recoveryEnrollmentId(key) } : null,
     deviceAccount: publicKey => { const id = principalOfSubject(deviceSubjectOf(publicKey)); return regs.revoked.has(id) ? null : regs.accounts.get(id) ?? null; },
     wrapKey: publicKey => regs.wrapKeys?.get(principalOfSubject(deviceSubjectOf(publicKey))) ?? null,

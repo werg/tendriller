@@ -30,7 +30,7 @@ interface WmResult {
 }
 
 interface WmCtx {
-  can(cap: string, who: string): boolean;
+  can(word: string, asking?: { readonly who?: string }): boolean;
   topic(name: string): unknown;
 }
 
@@ -79,11 +79,13 @@ async function loadWm(): Promise<WmReducer> {
   const source = imports['app/wm'].replace("import { open as openImage } from 'chronolog:pages';", '')
     .replace("import { sha256 } from 'chronolog:crypto';", '')
     .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
-  return ((await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`)) as { default: WmReducer }).default;
+  const wm = ((await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`)) as { default: WmReducer }).default;
+  // As on a log: `can` without `who` is about the author
+  return { ...wm, reduce: (state, tx, ctx) => wm.reduce(state, tx, { ...ctx, can: (word, asking) => ctx.can(word, { who: tx.author, ...asking }) }) };
 }
 
 const ADMIN = 'a'.repeat(64), GUEST = 'b'.repeat(64), OTHER = 'c'.repeat(64), MEMBER = 'd'.repeat(64);
-const ctx = (): WmCtx => ({ can: (cap, who) => cap === 'administrator' && who === ADMIN, topic: () => undefined });
+const ctx = (): WmCtx => ({ can: (word, { who } = {}) => word === 'bind' && who === ADMIN, topic: () => undefined });
 // A guest fact carries tx.guest (account null: anonymous); a member's does not
 // `log-admission.d.mts` does not declare it.
 const { withdrawSince } = admission;
@@ -552,7 +554,7 @@ test('room controls follow process input admission: guests type and fork, and en
   }
   for (const guests of [{ who: 'signed-in', topics: ['procs'] }, { who: 'anyone', topics: null }]) {
     assert.deepEqual(roomProcessPermissions(guests), { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' });
-    const restricted: import('@chronolog/wasm-os/shapes').ProcPermissions = { compute: 'admins', deliver: { principals: ['one'] }, signal: 'admins', fork: 'owner' };
+    const restricted: import('@chronolog/wasm-os/shapes').ProcPermissions = { compute: 'binders', deliver: { principals: ['one'] }, signal: 'binders', fork: 'owner' };
     assert.deepEqual(roomProcessPermissions(guests, restricted), restricted);
   }
 });

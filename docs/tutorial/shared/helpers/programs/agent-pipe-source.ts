@@ -18,7 +18,7 @@ function parseTimestamp(value) {
   return Number.isSafeInteger(result) ? result : null;
 }
 const fail = code => { throw Error(code); };
-const isAgent = (ctx, author) => typeof ctx?.can === 'function' && ctx.can('agent', author) === true;
+const isAgent = tx => tx.agent === true;
 
 // Events of one topic, in log order, read from the retained feed without the whole projection.
 function topicPayloads(state, topic, where = null, args = []) {
@@ -50,8 +50,8 @@ function validateMessage(input, state, tx, ctx) {
   }
   if (input.file && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\\.[a-zA-Z0-9]{1,10}$/u.test(input.file.name)) fail('AGENT_FILE_NAME_INVALID');
   // A relayed copy is a person's: an agent speaks for itself
-  if (input.relay && isAgent(ctx, tx.author)) fail('AGENT_RELAY_PEOPLE_ONLY');
-  if (input.channel === 'chat' && isAgent(ctx, tx.author) && hushedRoom(state, input.room ?? 'main')) fail('AGENT_ROOM_HUSHED');
+  if (input.relay && isAgent(tx)) fail('AGENT_RELAY_PEOPLE_ONLY');
+  if (input.channel === 'chat' && isAgent(tx) && hushedRoom(state, input.room ?? 'main')) fail('AGENT_ROOM_HUSHED');
   return input;
 }
 
@@ -80,7 +80,7 @@ const commands = {
     return [{ topic: 'agent/reaction', payload: input }];
   },
   agentDecide(input, state, tx, ctx) {
-    if (isAgent(ctx, tx.author)) fail('AGENT_CANNOT_DECIDE');
+    if (isAgent(tx)) fail('AGENT_CANNOT_DECIDE');
     if (!AUTHOR.test(input.messageAuthor)) fail('AGENT_DECIDE_AUTHOR_INVALID');
     const ask = askOf(state, input.messageAuthor, input.messageOperationId);
     if (!ask) fail('AGENT_DECIDE_UNKNOWN_ASK');
@@ -102,7 +102,7 @@ const commands = {
     return [{ topic: 'agent/decision', payload: decision }, { topic: 'agent/message', payload: reply }];
   },
   agentRoom(input, state, tx, ctx) {
-    if (isAgent(ctx, tx.author)) fail('AGENT_ROOM_PEOPLE_ONLY');
+    if (isAgent(tx)) fail('AGENT_ROOM_PEOPLE_ONLY');
     if (input.room !== ALL_ROOMS && !validRoom(input.room)) fail('AGENT_ROOM_INVALID');
     return [{ topic: 'agent/room', payload: input }];
   },

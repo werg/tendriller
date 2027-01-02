@@ -65,7 +65,7 @@ export async function syncCentralAccess(
   if (!groups?.size) return null;
   const current = centralKeyrings(app);
   const { keyring = '', wrapKey = '' } = offer ?? {};
-  const valid = offered(offer) && app.admissionMode !== 'approval';
+  const valid = offered(offer) && app.approvesNewcomers === null;
   const keyringId = valid ? principalOfSubject(deviceSubjectOf(keyring)) : '';
   let admitted = false;
   if (valid && !current.some(m => m.principalHex === keyringId)) {
@@ -116,7 +116,7 @@ export async function setCentralAccess(
   if (on) {
     const { offer } = await route('PUT');
     const keyring = offer?.keyring ?? '';
-    if (KEY.test(keyring) && app.can('admit') && app.admissionMode !== 'approval') {
+    if (KEY.test(keyring) && app.can('admit') && app.approvesNewcomers === null) {
       const keyringId = principalOfSubject(deviceSubjectOf(keyring));
       // On only once the host holds the keyring's keys: admitted (or already on the log from an
       // earlier attempt that stopped part way), its lockboxes delivered and checked

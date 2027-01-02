@@ -86,7 +86,7 @@ test('with the owner offline, a signed-in person joins with the host\'s attestat
   try {
     const { visitor, asked } = await writeAlone(host, 'acct:sam', 'hi from sam');
     assert.equal(visitor.app.isMember(), true, 'joined');
-    assert.equal(visitor.app.isWriter(), true);
+    assert.equal(visitor.app.can('write'), true);
     assert.equal(asked.filter(method => method === 'selfAdmit').length, 1, 'one join, decided by the host on the log\'s rules');
     assert.ok(asked.length <= SOLO_JOIN_LOG_REQUESTS.joined, `${asked.length} requests: ${asked.join(' ')}`);
     const later = await host.open({ account: null, imports, topics, privateLog: false });
@@ -106,7 +106,7 @@ test('on a private page with central access off no key reaches without a member:
     await owner.app.close();
 
     let sam = await host.open({ account: 'acct:sam', imports, topics, store: samStore });
-    assert.equal(sam.app.isWriter(), true, 'joined alone');
+    assert.equal(sam.app.can('write'), true, 'joined alone');
     assert.equal((await (await sam.app.write('book', 'sign', { text: 'from sam' })).materialized()).outcome, 'accepted');
     await sam.app.sync();
     let state = await admissionState(sam.app);

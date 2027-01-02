@@ -97,15 +97,15 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(open([{ ...follows[0], name: 'roster' }], { follows: { home } })).toBe('an agent opening a page log may not state source');
     for (const other of [{ role: 'owner' }, { subject: 'from:roster/owner' }, { subject: 'from:home/anyone' }]) expect(open([{ ...follows[1], ...other }], { follows: { home } })).toContain('may not state grant');
     // A declared group (session/log-groups.mjs): who holds its key, and nothing it inherits
-    expect(open([{ relation: 'target_policy', target: 'keys:notes', inherit: false }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
+    expect(open([{ relation: 'rule', at: 'keys notes', may: ['*'], ways: ['here', 'above'] }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');
-    expect(open([{ relation: 'target_policy', target: 'topic:/', inherit: false }])).toBe('an agent opening a page log may not state target_policy outside its key groups');
+    expect(open([{ relation: 'rule', at: '/', may: ['bind'], ways: [] }])).toBe('an agent opening a page log may not state rule outside its key groups');
     // The page's first release, from an agent that may publish it
     const release = { relation: 'release', branch: 'main', treeRoot: `cas:sha256-${'a'.repeat(64)}`, entry: 'index.html', files: {} };
     expect(open([release], { publish: true })).toBeNull();
     expect(open([release])).toBe('an agent opening a page log may not state release');
     expect(open([release, { relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }], { publish: true })).toBe('an agent opening a page log may not state grant outside its key groups');
-    expect(open([{ relation: 'quorum', quorum: null }])).toBe('an agent opening a page log may not state quorum');
+    expect(open([{ relation: 'end', id: 'x' }])).toBe('an agent opening a page log may not state end');
   });
 
   it("lets a Home's log start with its maker's device among signers, a person's", () => {

@@ -128,7 +128,7 @@ export async function homeDelegationCutTime(host: DelegationReader, homeLogId: s
 
 /** The devices that sign Home's authority roots are the owners'. */
 export const signsHomeList = (app: LogApplicationSession, device: LogApplicationSession['id'] = app.id): boolean =>
-  app.can('bind', device) && app.members().some(m => m.principalHex === device && m.role === 'owner');
+  app.can('bind', { who: device }) && app.members().some(m => m.principalHex === device && m.role === 'owner');
 
 /**
  * Home's own authority state is the source of truth (docs/SHOWN.md §1):
@@ -315,7 +315,7 @@ async function delegateTo(
   { sourceLogId, source, teamId = null, maxRole = FOLLOWED_MAX[alias], force = false }: DelegateOptions & { sourceLogId?: string | null; teamId?: string | null },
 ): Promise<DelegationOutcome | null> {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
-  if (!app.isMember?.() || !app.can('admin')) return null;
+  if (!app.isMember?.() || !app.can('govern')) return null;
   const declared = declaredSource(app, alias);
   const current = delegationOf(app, alias);
   const mapped = cappedRoles(maxRole);
@@ -383,7 +383,7 @@ function signedInMembers(app: LogApplicationSession) {
  * `keep`'s devices that held their role through it that role.
  */
 async function dropSignedInGrant(app: LogApplicationSession, { keep }: { readonly keep: boolean }): Promise<void> {
-  if (signedInRoleOf(registersOf(app)) === null || !app.can('admin')) return;
+  if (signedInRoleOf(registersOf(app)) === null || !app.can('govern')) return;
   await nameInvitedAccounts(app, { signInGives: null });
   if (keep) for (const m of signedInMembers(app)) await app.grant({ subject: m.principalHex, role: m.role, target: PAGE });
   await setGrant(app, SIGNED_IN, null);

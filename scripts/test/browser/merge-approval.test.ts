@@ -40,7 +40,7 @@ test('Chronolog 0.4.1 passkey approval guards main merges by verified Git object
   const head = proposed.sha;
   assert.equal(await repo.resolve('main'), null);
 
-  await app.setApproval({ origin, on: ['topic:source'] });
+  await app.askFirst('source', { origin });
 
   // Unapproved merge into main is refused by chronolog/source
   const unapproved = await (await app.submit({

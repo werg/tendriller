@@ -27,7 +27,7 @@ import type { Tendril } from './tendril';
 
 export const TEAM_RELEASE_REDUCER = `export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('administrator', tx.author)) return { ok: false, code: 'release:admin_required' };
+    if (!ctx.can('bind')) return { ok: false, code: 'release:admin_required' };
     const s = state && typeof state === 'object' ? state : { streams: {} };
     const p = tx.payload && typeof tx.payload === 'object' ? tx.payload : null;
     if (!p || typeof p.stream !== 'string' || !Array.isArray(p.entries)) return { ok: false, code: 'release:invalid_payload' };

@@ -105,7 +105,6 @@ export default defineReducer({
   initialState: { items: {} },
   commands: {
     put: {
-      requiredCapability: 'writer',
       input: {
         type: 'object',
         required: ['id', 'text'],
@@ -121,7 +120,6 @@ export default defineReducer({
       },
     },
     delete: {
-      requiredCapability: 'writer',
       run(state, input) {
         const items = { ...state.items };
         delete items[input.id];
@@ -144,7 +142,7 @@ import { applyRls, getOwnedTables, recordTableOwners } from 'chronolog/rls';
 
 export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) ctx.reject('writer_required');
+    if (!ctx.can('write')) ctx.reject('writer_required');
     const db = openDb(state?.dbRoot ?? null);
     try {
       const owned = getOwnedTables(db, tx.author);

@@ -114,7 +114,7 @@ export async function approveWithKeyring(app: LogApplicationSession, keyring: Lo
     : [{ relation: 'admit', principalHex: device }, { relation: 'grant', subject: deviceSubjectOf(device), role: 'owner', target: PAGE }];
   const res = await app.session.submitAuthorityAs(keyring, assertions);
   if (res.ok !== true) {
-    if (res.code === 'AUTHORITY_QUORUM_REQUIRED' && waiting && typeof app.approveJoinWith === 'function') {
+    if (res.code === 'AUTHORITY_RULE_ASKS' && waiting && typeof app.approveJoinWith === 'function') {
       try { return await tryApproveJoinWith(); } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
         if (unknownKeyring(code)) throw refused('RECOVERY_CODE_UNKNOWN', 'This code does not open this page.');
@@ -151,7 +151,7 @@ export async function confirmMemberKeys(app: LogApplicationSession, principalHex
   if (wanted.length === 0) return;
   let held = await app.session.lockboxPresence(wanted);
   const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
-  if (missing.length > 0 && (app.can('admit') || app.can('deliver_keys'))) {
+  if (missing.length > 0 && (app.can('admit') || app.can('courier'))) {
     const wrapPublicKey = hexBytes(wrapKeyHex);
     const boxes: Awaited<ReturnType<typeof sealGroupLockbox>>[] = [];
     for (const { group, epoch } of missing) {

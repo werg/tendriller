@@ -29,7 +29,7 @@ test('attachPageErrorCollector verifies admitted senders, persists bounded page-
   const push = (item: SignalMessage) => { queue.push(item); wakes.splice(0).forEach(fn => fn()); };
   const session = {
     identity: { publicKey: 'c'.repeat(3904) },
-    can(_cap: string, actor?: string) { return actor === admittedKey; },
+    can(_word: string, asking?: { readonly who?: string }) { return asking?.who === admittedKey; },
     signals: {
       subscribe({ signal }: { signal?: AbortSignal } = {}) {
         return {

@@ -40,7 +40,7 @@ function validUrlAndOrigin(url, origin) {
 function apply(db, input, tx, ctx) {
   const now = Number(tx.authorTimestampMs);
   const action = String(input?.action ?? '');
-  const isAdmin = ctx.can('administrator');
+  const isAdmin = ctx.can('bind');
 
   if (action === 'upsert_link' || action === 'connect_link') {
     const id = String(input?.id ?? '').trim();
@@ -144,7 +144,7 @@ function read(db, args) {
 }
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     try {
       return withDb(state?.dbRoot, db => {
         ensureSchema(db);
@@ -220,20 +220,20 @@ function propose(state, { logId, secret, inbox, asked }) {
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (ctx.can('agent')) return { ok: false, code: 'admin_required' };
+    if (tx.agent === true) return { ok: false, code: 'admin_required' };
     const {command, arguments:input} = tx.payload;
     const { links = {}, confirmed = {}, removals = {}, proposed = {} } = state ?? {}, held = { links, confirmed, removals, proposed };
     if (command === 'confirm') {
-      if (!ctx.can('writer')) return { ok: false, code: 'admin_required' };
+      if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'admin_required' };
       if (!Array.isArray(input?.devices) || input.devices.length > MAX_CONFIRMED || !input.devices.every(key => typeof key === 'string' && hex.test(key))) return { ok: false, code: 'invalid_devices' };
       const mine = [...new Set([...(confirmed[tx.author] ?? []), ...input.devices])].slice(-MAX_CONFIRMED);
       return { ok: true, state: { ...held, confirmed: { ...confirmed, [tx.author]: mine } } };
     }
-    if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
+    if (!ctx.can('bind')) return { ok: false, code: 'admin_required' };
     if (command === 'removal' || command === 'removal-step' || command === 'removal-done') {
       if (!input || typeof input.device !== 'string' || !deviceKey.test(input.device) || input.device === tx.author) return { ok: false, code: 'invalid_removal' };
       if (command === 'removal') return begin(held, input, Number(tx.authorTimestampMs));
-      if (command === 'removal-step') return step(held, input, !ctx.can('reader', input.device));
+      if (command === 'removal-step') return step(held, input, !ctx.can('read', { who: input.device, at: '/' }));
       const { [input.device]: _done, ...left } = removals;
       return { ok: true, state: { ...held, removals: left } };
     }
@@ -287,19 +287,19 @@ function validRecoveryProof(proof, boxes, ctx, author) {
   if (typeof publicKeyHex !== 'string' || !hexPub.test(publicKeyHex)) return false;
   if (typeof signatureHex !== 'string' || !hexSig.test(signatureHex)) return false;
   const id = sha256(hexBytes(ID_HEAD_HEX + publicKeyHex));
-  if (!boxes || !Object.hasOwn(boxes, 'recovery:' + id) || !ctx.can('reader', id)) return false;
+  if (!boxes || !Object.hasOwn(boxes, 'recovery:' + id) || !ctx.can('read', { who: id, at: '/' })) return false;
   return verifyMLDSA65(publicKeyHex, 'chronolog/home-vault-recovery/v1:' + ctx.logId + ':' + author, signatureHex);
 }
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (ctx.can('agent')) return { ok: false, code: 'agent_forbidden' };
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.agent === true) return { ok: false, code: 'agent_forbidden' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     const { command, arguments: input } = tx.payload ?? {};
     const now = Number(tx.authorTimestampMs);
-    const holding = (state?.holders ?? []).filter(device => ctx.can('reader', device));
+    const holding = (state?.holders ?? []).filter(device => ctx.can('read', { who: device, at: '/' }));
     const recovered = command === 'set' && validRecoveryProof(input?.recoveryProof, state?.boxes, ctx, tx.author);
     if (holding.length > 0 && !holding.includes(tx.author) && !recovered) return { ok: false, code: 'vault_prover_required' };
-    if (holding.length === 0 && !ctx.can('administrator')) return { ok: false, code: 'admin_required' };
+    if (holding.length === 0 && !ctx.can('bind')) return { ok: false, code: 'admin_required' };
     if (command === 'clear') return { ok: true, state: null };
     if (command !== 'set' || !input || typeof input !== 'object') {
       return { ok: false, code: 'invalid_home_vault' };
@@ -402,7 +402,7 @@ function validRecoveryProof(proof, recoveryKeyrings, ctx, author) {
   if (typeof publicKeyHex !== 'string' || !hexPub.test(publicKeyHex)) return false;
   if (typeof signatureHex !== 'string' || !hexSig.test(signatureHex)) return false;
   const id = sha256(hexBytes(ID_HEAD_HEX + publicKeyHex));
-  if (!Array.isArray(recoveryKeyrings) || !recoveryKeyrings.includes(id) || !ctx.can('reader', id)) return false;
+  if (!Array.isArray(recoveryKeyrings) || !recoveryKeyrings.includes(id) || !ctx.can('read', { who: id, at: '/' })) return false;
   return verifyMLDSA65(publicKeyHex, 'chronolog/home-vault-recovery/v1:' + ctx.logId + ':' + author, signatureHex);
 }
 
@@ -428,8 +428,8 @@ function emptyState() {
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (ctx.can('agent')) return { ok: false, code: 'agent_forbidden' };
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.agent === true) return { ok: false, code: 'agent_forbidden' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     const { command, arguments: input } = tx.payload ?? {};
     const now = Number(tx.authorTimestampMs);
     const cur = state && typeof state === 'object'
@@ -443,8 +443,8 @@ const applicationProgram = {
         }
       : emptyState();
     const listed = Object.values(cur.devices);
-    const provers = listed.filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && ctx.can('reader', d.principalHex));
-    const manages = provers.length > 0 ? provers.some(d => d.principalHex === tx.author) : ctx.can('administrator');
+    const provers = listed.filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && ctx.can('read', { who: d.principalHex, at: '/' }));
+    const manages = provers.length > 0 ? provers.some(d => d.principalHex === tx.author) : ctx.can('bind');
     const proverRequired = { ok: false, code: 'vault_prover_required' };
 
     if (command === 'set_recovery_keyrings') {

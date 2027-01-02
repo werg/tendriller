@@ -42,6 +42,7 @@ import { homeDelegationSource, rosterDelegationSource } from './log-home-delegat
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
 import { AGENTS_GROUP, confirmPublishers, publishingGrants } from './log-assistants.ts';
 import { givesPublishing, publishingRights } from '../contract/assistant-publishing.ts';
+import { administratorsAgreed } from '../contract/page-rules.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -664,7 +665,7 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
     }
     checkSuperseded = (specifier, ref) => older.has(`${specifier}\0${ref}`);
   }
-  const sealed = (topic: string): boolean => registers?.isSealed?.('bind', topic) === true;
+  const sealed = (topic: string): boolean => app.session.authority?.isBindSealed(topic) === true;
   const binds: PageBinding[] = [];
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // One that is bound later, by whoever brings its program
@@ -695,7 +696,7 @@ const HOSTED_ACCOUNT = /^mcp:/u;
  * the page (the host names the owner to the agent once someone claims it): it joins `grp:owners`.
  */
 export async function syncOwnerRole(app: LogApplicationSession, owner: string | null | undefined): Promise<boolean> {
-  if (typeof owner !== 'string' || !owner || !app.can('admin')) return false;
+  if (typeof owner !== 'string' || !owner || !app.can('govern')) return false;
   if (accountRoleOf(registersOf(app), owner) !== null && owner === app.genesis.creatorAccountId) return false;
   const before = JSON.stringify([...(registersOf(app)?.grants?.keys() ?? []), ...(registersOf(app)?.groupMembers.keys() ?? [])]);
   // The owner account holds the owner grant as a member of `grp:owners`
@@ -771,7 +772,7 @@ export async function syncAgentRoles(
   };
   const change = (changes: AuthorityAssertion[]): void => {
     if (changes.length === 0) return;
-    if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
+    if (administratorsAgreed(registersOf(app)) && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
     else assertions.push(...changes);
   };
   // One that may not publish any more, or is gone, or where several people confirm who administers the page by now
@@ -811,7 +812,7 @@ export async function syncAgentRoles(
   // Confirm already-joined devices of host-approved managing/courier agents when no admin quorum gates them,
   // so Chronolog's sign-in cap does not withhold `admit`/`bind`/`courier` after the owner grants access.
   const currentRegs = registersOf(app);
-  if (!app.quorum?.gated.includes('anchor')) {
+  if (!administratorsAgreed(registersOf(app))) {
     for (const member of app.members()) {
       if (!member.accountId || !AGENT_ACCOUNT.test(member.accountId)) continue;
       const wantRoles = want.get(member.accountId);
@@ -847,7 +848,7 @@ export function watchAccountRoles(
   const asked = new Set<string>();
   const confirmed = new Set<string>();
   const confirmAgents = async (): Promise<void> => {
-    if (stopped || !app.can('admit') || app.quorum?.gated.includes('anchor')) return;
+    if (stopped || !app.can('admit') || administratorsAgreed(registersOf(app))) return;
     const regs = registersOf(app);
     await confirmPublishers(app);
     for (const m of app.members()) {
@@ -1318,7 +1319,7 @@ export async function openLogPage({
     for (const { group, key } of createdKeys) app.session.setGroupKey(group, key);
     if (restoring) {
       // Only a device that governs the page may: an agent that gave it to its owner waits for one of theirs
-      if (app.status.canRestoreHost && app.isAdministrator()) {
+      if (app.status.canRestoreHost && app.can('govern')) {
         try {
           await app.addHost();
           restored = true;
@@ -1509,7 +1510,7 @@ export async function openLogPage({
     // An unowned transitory shared room opened without a fork seed (e.g. direct navigation on a
     // clean room) still needs open guest reads & writes on its public domains (normally already in
     // `initialAuthority` at genesis; this batched fallback covers resumed opens).
-    if (created && !seed && page.room?.transitory === true && app.can?.('admin')) {
+    if (created && !seed && page.room?.transitory === true && app.can?.('govern')) {
       const { publicAccessAssertions: pubAssertions } = await import('./log-forks.ts');
       const needed = pubAssertions({
         openRead: app.openRole === null,

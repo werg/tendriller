@@ -22,7 +22,7 @@ import type { DelegationOutcome } from './log-home-delegation.ts';
 import { HOME_SEAL_DOMAIN, homeKeyringIdentity, sealContext, sealHomeKeyring, WRAP_KEY, wipeKeyring } from '../contract/first-keyrings.ts';
 import type { HomeSeal, HomeSealRef } from '../contract/first-keyrings.ts';
 import type { HomePageRoutes } from './log-home.ts';
-import { registersOf } from './log-grants.ts';
+import { quorumOf, registersOf } from './log-grants.ts';
 
 /** A page's Home seal as the host names it: its keyring and the id of the inbox key it is sealed to. */
 export { firstHomeKeyring, HOME_SEAL_DOMAIN, homeKeyringIdentity, sealHomeKeyring } from '../contract/first-keyrings.ts';
@@ -141,7 +141,7 @@ async function linkKeyring(
 ): Promise<Pick<HomeLinkResult, 'linked' | 'removed' | 'pending'> | null> {
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
-  if (!groups?.size || app.admissionMode === 'approval') return null;
+  if (!groups?.size || app.approvesNewcomers !== null) return null;
   const inbox = await homeInboxId(homeInbox);
   const idOf = (k: string) => principalOfSubject(deviceSubjectOf(k));
   const sealedMember = (stored: HomeSealRef | null | undefined) =>
@@ -149,7 +149,7 @@ async function linkKeyring(
   // The host's hint names this Home's keyring, and it is the only one: nothing to do (check before
   // `can('admin')` so an unconfirmed owner device doesn't spin a 16-minute `linkLater` poll loop).
   if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)) return null;
-  if (!app.can('admin')) return expectAdmin ? { pending: true } : null;
+  if (!app.can('govern')) return expectAdmin ? { pending: true } : null;
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) {
     return { pending: true };
@@ -172,7 +172,7 @@ async function linkKeyring(
     }
     // Where several approve a new owner keyring, Home puts it to them (session/log-home-relink.ts): a
     // device of the page that made one here would only write its own seal over the one that waits
-    if (app.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor') && !renewable(app)) return null;
+    if (quorumOf(app) && !renewable(app)) return null;
     if (stored?.inbox === inbox && awaitingAdmission(app, stored.keyring)) return { pending: true };
     // None sealed, sealed to an earlier inbox, removed, or never admitted: replace it
     const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
@@ -202,7 +202,7 @@ function awaitingAdmission(app: LogApplicationSession, keyring: string): boolean
  * the page's quorum lets each person replace their own, and the keyring is this device's person's.
  */
 function renewable(app: LogApplicationSession): string | undefined {
-  if (app.quorum?.renewOwnKeyrings !== true) return undefined;
+  if (quorumOf(app)?.renewOwnKeyrings !== true) return undefined;
   const [only, ...more] = homeKeyrings(app);
   const account = registersOf(app)?.accounts.get(app.id);
   return only && !more.length && account !== undefined && only.keyringOwner?.accountId === account ? only.principalHex : undefined;
@@ -297,7 +297,7 @@ export async function renewHomeKeyring(
   let kept = false;
   try {
     const box = await sealHomeKeyring(homeInbox, secret, app.logId, keyring.publicKeyHex);
-    if (keep && app.quorum?.renewOwnKeyrings === true) {
+    if (keep && quorumOf(app)?.renewOwnKeyrings === true) {
       await keep(bytesToHex(secret));
       if (!(await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored) { await keep(null); return null; }
       const { sent } = await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false, ...inPlaceOf(app.id) });

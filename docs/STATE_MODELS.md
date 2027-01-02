@@ -19,7 +19,7 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 | Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or a join across pages | Bind multiple topics to `{ module: 'chronolog/sql' }`; to use another page's data, bring it in as a view or relation import at a settled position |
 | Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
-| Irreversible rule locks or frozen/append-only JSON subtrees | Frozen or append-only subtrees: none on the page log. A rule lock: only a protected repository's program binding and an effects program (`bindLogEffects`) are sealed ([protected merges](PROTECTED_MERGES.md)). Otherwise pin a rule by binding its topic to a module by content address (`tendril reducers inspect` shows the program hash and sealed actions); only a holder of `bind` changes it |
+| Irreversible rule locks or frozen/append-only JSON subtrees | Frozen or append-only subtrees: none on the page log. A rule lock: only a protected repository's program binding and an effects program (`bindLogEffects`) are sealed, until an owner of the page ends the rule ([protected merges](PROTECTED_MERGES.md)). Otherwise pin a rule by binding its topic to a module by content address (`tendril reducers inspect` shows the program hash and sealed actions); only a holder of `bind` changes it |
 | Multi-participant tasks, claims, fan-in | An ordinary reducer on the page log that records `tx.author` and `tx.opId` ([Multi-participant composition](MULTIPARTICIPANT.md)) |
 | Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (relayed by the page's log service to the log's readers) |
 
@@ -41,7 +41,7 @@ The standard `chronolog/sql` component below also exposes a low-level SQL interf
 
 ## Access governance
 
-Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.ts`): a gated change becomes a proposal until enough approvers endorse it.
+Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. Who decides what, and with whom, is the log's rules, each at a place (`app.rules()`, `app.whoDecides(word, at)`). An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.ts`): a held change becomes a proposal until enough approvers agree to it.
 
 The controller-endorsement program (`createLogGenesis({authority})`, `session.authority.endorse`, `authorityPolicyOf`) is not on the page log, and neither is the Home controller panel built on it. Messages between domains and logs go by a program's `outbox` ([between domains and logs](INFORMATION_SHARING.md#between-domains-and-logs)).
 
@@ -184,7 +184,7 @@ To compose this with an existing application, pass `programModule` and `module` 
 
 ### Deterministic guarantees
 Every SQLite invocation inside a page log's fold is 100% deterministic across browsers, Node, and Cloudflare Workers regardless of host OS or timezone:
-- **Introspection:** **`actor()`**, **`op_id()`**, **`operation_id()`**, **`op_time()`**, **`tx_visibility()`**, **`chronolog_can(cap[, actor])`**, **`chronolog_topic(name)`**, **`chronolog_topic_last_op(name)`**, **`chronolog_op(op_id)`**, **`chronolog_author_last_op([actor])`**, and **`chronolog_topic_query(topic, input_json)`** plus read-only virtual tables `chronolog_tx` and `chronolog_topics` are bound by the host kernel. Receipt and last-operation lookups read canonical execution state committed alongside topics. `chronolog_history` is available only as a local top-level query diagnostic; reductions, assumptions and nested queries see an empty table. Store any history needed by future transitions or durable UI feeds explicitly in topic state.
+- **Introspection:** **`actor()`**, **`op_id()`**, **`operation_id()`**, **`op_time()`**, **`tx_visibility()`**, **`chronolog_can(word[, actor[, place]])`**, **`chronolog_topic(name)`**, **`chronolog_topic_last_op(name)`**, **`chronolog_op(op_id)`**, **`chronolog_author_last_op([actor])`**, and **`chronolog_topic_query(topic, input_json)`** plus read-only virtual tables `chronolog_tx` and `chronolog_topics` are bound by the host kernel. Receipt and last-operation lookups read canonical execution state committed alongside topics. `chronolog_history` is available only as a local top-level query diagnostic; reductions, assumptions and nested queries see an empty table. Store any history needed by future transitions or durable UI feeds explicitly in topic state.
 - **`datetime('now')`** and **`'localtime'`** are pinned to the operation's UTC `authorTimestampMs`.
 - **`random()` / `randomblob()`** are disabled.
 - **One fuel budget:** genesis `limits.maxFuel` (filled with defaults when omitted) meters QuickJS, nested `ctx.query`, host bridges (per byte) and SQLite (VDBE ops and page reads) together; exhaustion rejects deterministically as `vm:fuel_exhausted`. QuickJS has a deterministic stack limit (`vm:stack_exhausted`). Consensus calls get a fresh runtime and no wall clock; the watchdog applies only to local reads (`local: true`).
@@ -197,7 +197,7 @@ Every SQLite invocation inside a page log's fold is 100% deterministic across br
 
 ## Model 2: Declarative ES Module reducers (`defineReducer`, `ctx.can`, `ctx.reject`)
 
-When you want domain-specific reducer logic, use **`defineReducer` (`chronolog/reducer`)** for automatic JSON-schema input validation, capability/scope checks, `ctx.reject(code, detail)` (distinguished cleanly from unexpected `reducer:crash`), and auto-generated `describe()` schemas for MCP and CLI tools:
+When you want domain-specific reducer logic, use **`defineReducer` (`chronolog/reducer`)** for automatic JSON-schema input validation, `needs` (the word of the log that a command asks for besides `write`), `ctx.reject(code, detail)` (distinguished cleanly from unexpected `reducer:crash`), and auto-generated `describe()` schemas for MCP and CLI tools:
 
 ```js
 export const NOTES_REDUCER_SOURCE = `
@@ -207,7 +207,6 @@ export default defineReducer({
   initialState: { notes: {} },
   commands: {
     putNote: {
-      requiredCapability: 'writer',
       input: {
         type: 'object',
         required: ['noteId', 'text'],
@@ -228,7 +227,6 @@ export default defineReducer({
       },
     },
     deleteNote: {
-      requiredCapability: 'writer',
       input: { type: 'object', properties: { noteId: { type: 'string' } }, required: ['noteId'] },
       run(state, input) {
         const notes = { ...state.notes };
@@ -255,7 +253,7 @@ import { withDb } from 'chronolog/sqlite-helpers';
 
 export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     if (tx.payload?.command !== 'putNote') return { ok: false, code: 'unknown_command' };
     const input = tx.payload.arguments;
     const dbRoot = withDb(state?.dbRoot ?? null, db => {
@@ -296,11 +294,11 @@ Custom SQL reducers can also import `{ openDb } from 'chronolog:sqlite'` and `{ 
 Neither Chronolog nor Tendriller forces a single governance model. On a page log, who may do what is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)):
 
 - **Roles and admission on the page log:** `owner`, `admin`, `writer` and `reader`; owners and admins hold `bind`. A device joins with the host's join attestation (the default), an invite, or an approval (`--paranoid`). `--owner-grant` sets the role of the owner account's devices, `--access read|write|write-anonymous` (and later `tendril page access`) opens the page to everyone: anyone reads, signed-in visitors write as guests at `write` (no join; programs see `tx.guest`), anyone writes as a guest at `write-anonymous`, and an optional M-of-N quorum (`governance.setQuorum`) gates access changes.
-- **Membership checks (`ctx.can`)**: reducers call `ctx.can('writer')` or `ctx.can('administrator', pk)`; SQL calls `chronolog_can(...)`.
+- **Membership checks (`ctx.can`)**: reducers ask for a grant word at a place: `ctx.can('write')` or `ctx.can('bind', { who: pk })` about the running topic, `{ at: '/' }` for the whole page. SQL calls `chronolog_can('write')`. A role's name is no word: `capability:unknown`. Guests whom the log lets write hold `write` too; `tx.guest !== undefined` tells them apart.
 - **Not on the page log:** admission presets and custom admission programs, history admission schedules, kernel-enforced path seals and per-topic trusted-authority upgrades. A binding names its module by content address and only a holder of `bind` changes it. Only a protected repository's program binding and an effects program (`bindLogEffects`) are sealed ([protected merges](PROTECTED_MERGES.md)).
 - **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ outcomes, states }` against live state without signing or writing to the log: for each update its `topic`, `command`, `outcome` (`accepted` or `rejected`), `reason` and `fuel`, and the resulting topic states. Run it before a destructive command (`tendril simulate` on the CLI).
 
-Personal Home governs its pages by roles and access: its own `access` program refuses agents with `ctx.can('agent')`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
+Personal Home governs its pages by roles and access: its own `access` program refuses agents by `tx.agent`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
 
 ## Pinned interpretation and portable blueprints
 

@@ -42,7 +42,7 @@ export interface StopSummary {
   readonly details: string | null;
 }
 
-/** `stopped`: where the page stands still now. `proposed`: the page's quorum decides, and this asked it. */
+/** `stopped`: where the page stands still now. `proposed`: several people decide here, and this asked them. */
 export interface TakenBack {
   readonly factId: string;
   readonly what: string | null;
@@ -131,15 +131,16 @@ function faults(session: StoppableSession): string[] {
   return Array.isArray(folds) ? folds.filter(stop => stop?.reason === 'host-fault').map(stop => `${stop.domain} ${stop.factId ?? ''}`) : [];
 }
 
-/** Take a command back on the session that holds the log; what a quorum decides becomes a proposal. */
+/** Take a command back on the session that holds the log; what several people decide becomes a proposal. */
 async function takeBackHere(app: StoppableSession, factId: string, { confirmed = false }: { readonly confirmed?: boolean } = {}): Promise<TakenBack> {
   const { stoppedCommands, takeBackCommand } = await loadWords();
   const what = stoppedCommands(osApp(app)).find(stop => stop.factId === factId)?.what ?? null;
   try {
     return await takeBackCommand(osApp(app), factId, { confirmed });
   } catch (error) {
-    const { code, assertions } = (error ?? {}) as { code?: string; assertions?: unknown };
-    if (code !== 'AUTHORITY_QUORUM_REQUIRED' || !assertions || !app.propose) throw error;
+    const { code, assertions, together } = (error ?? {}) as { code?: string; assertions?: unknown; together?: boolean };
+    // `together`: an approval window has to sign along, so there is nothing to vote on
+    if (code !== 'AUTHORITY_RULE_ASKS' || together || !assertions || !app.propose) throw error;
     const proposed = await app.propose(assertions);
     await app.sync?.();
     return { factId, what, stopped: stoppedCommands(osApp(app)), proposed };

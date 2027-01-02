@@ -3,12 +3,12 @@
 // the Worker's initial static module graph.
 
 import { ROOT } from '../contract/topic-readers.ts';
-import type { QuorumRequiredError } from '@chronolog/peer-session';
 import type {
   DomainLogGenesis,
   LogApplicationSession,
   LogOwnerAccess,
   LogPrincipalIdentity,
+  RuleAsksError,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes as decodeHex } from '../contract/codec.ts';
 import type { Caught } from '../contract/index-types.d.mts';
@@ -54,8 +54,9 @@ export function groupDomains(session: LogApplicationSession['session']): { reado
 export const topicsIn = (session: LogApplicationSession['session'], domain: string): string[] =>
   [...session.authority?.latest().registers.bindings.keys() ?? []].filter(topic => session.domainOf(topic) === domain).sort();
 
-export function isQuorumRequired(err: unknown): err is QuorumRequiredError {
-  return err instanceof Error && (err as Error & { code?: string }).code === 'AUTHORITY_QUORUM_REQUIRED';
+/** Whether `err` is a change that a rule of the log asks the agreement of others for (Chronolog's `asksRules`). */
+export function asksRules(err: unknown): err is RuleAsksError {
+  return err instanceof Error && (err as Error & { code?: string }).code === 'AUTHORITY_RULE_ASKS';
 }
 
 export { bytesToHex };

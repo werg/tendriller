@@ -30,6 +30,7 @@ import { homeOpensPage, pageOwner, type PageOwner } from './host-keys';
 import { requireWritesOpen } from './service-state';
 import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, sealKeysForJoin, storeKeyringLockboxes, warmKeyring, type GroupLockbox, type HostKeyring } from './log-service';
 import { SIGNED_IN, deviceSubjectOf, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, principalOfSubject, type AuthorityRegisters } from './log-authority';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import type { Tendril } from './tendril';
 
 /** The scope a central-access keyring is admitted under (`keyring:central` names its keyrings). */
@@ -81,7 +82,7 @@ async function eligibility(t: Tendril): Promise<{ logId: string; private: boolea
   const logId = pageLogId(t);
   if (logId === null) return null;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  return { logId, private: regs.groups.size > 0, paranoid: regs.admissionMode === 'approval', signInEnters: pageGrantsTo(regs, SIGNED_IN).length > 0 || orgGroupGrantsOf(regs).size > 0 };
+  return { logId, private: regs.groups.size > 0, paranoid: approvesNewcomers(regs) !== null, signInEnters: pageGrantsTo(regs, SIGNED_IN).length > 0 || orgGroupGrantsOf(regs).size > 0 };
 }
 
 /**
@@ -345,7 +346,7 @@ export function scheduleCentralDelivery(t: Tendril): void {
 }
 
 /** The central keyring as `regs` lets it act, or null: none kept, a paranoid page, or its role is gone. */
-function deliveringKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): HostKeyring | null {
+function deliveringKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'rules' | 'ruleAt'>): HostKeyring | null {
   const keyring = centralKeyring(t, regs);
   return keyring && !regs.revoked.has(principalOfSubject(deviceSubjectOf(record(t)!.keyring!))) ? keyring : null;
 }
@@ -382,7 +383,7 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
   const keyring = keyringOfRecord(current);
   if (!keyring || logId === null) return 0;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current!.keyring!, CENTRAL_KEYRING_ROLE)) return 0;
+  if (approvesNewcomers(regs) !== null || !holdsPageGrant(regs, current!.keyring!, CENTRAL_KEYRING_ROLE)) return 0;
   return (await sealKeyringKeys(t, keyring, regs)).length;
 }
 
@@ -391,11 +392,11 @@ export async function deliverCentralKeys(t: Tendril): Promise<number> {
  * registers), for the host to act as the keyring (home-delegation.ts moves a page to Home's latest
  * cut with it). Never leaves this object.
  */
-export function centralKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): HostKeyring | null {
+export function centralKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'rules' | 'ruleAt'>): HostKeyring | null {
   const current = record(t);
   const keyring = keyringOfRecord(current);
   if (!keyring || !current?.keyring) return null;
-  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring, CENTRAL_KEYRING_ROLE)) return null;
+  if (approvesNewcomers(regs) !== null || !holdsPageGrant(regs, current.keyring, CENTRAL_KEYRING_ROLE)) return null;
   return keyring;
 }
 

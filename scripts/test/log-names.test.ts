@@ -274,7 +274,7 @@ test('a guest whose account an administrator makes a writer joins while the page
     await new Promise<void>(r => setTimeout(r, 200));
   }
   assert.equal(guest.app.isMember(), true, 'joined without reopening');
-  assert.ok(guest.app.isWriter());
+  assert.ok(guest.app.can('write'));
   await (await guest.app.write('book', 'sign', { text: 'as a member' })).finalized();
   await owner.app.sync();
   assert.deepEqual((await bookEntries(owner.app)).map(e => e.by), ['acct:guest', 'member']);

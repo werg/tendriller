@@ -128,7 +128,6 @@ export interface PreparedProcTree {
 
 export interface ProcTreeOptions extends PrepareProcTreeOptions {
   topic?: string;
-  allowPublicWrite?: boolean;
   /** Descriptors already stored that processes may run, such as an OS's job builds. */
   extraDescriptors?: readonly string[];
   /** What `prepareProcTree` stored for these apps already. */
@@ -155,7 +154,6 @@ export interface SandboxSpec {
   apps?: readonly ProcApp[];
   tools?: readonly ToolRequest[];
   allowMinimalShell?: boolean;
-  allowPublicWrite?: boolean;
   installBuilder?: boolean;
   installSdk?: boolean;
   sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'];
@@ -578,20 +576,18 @@ function procTreeBinding({
   module,
   std,
   descriptors,
-  allowPublicWrite,
 }: {
   topic: string;
   module: string;
   std: Record<string, string>;
   descriptors: string[];
-  allowPublicWrite: boolean;
 }): BindTopicParams {
   return {
     topic, module, imports: std,
     config: {
       takesFrom: COMMAND_SENDERS,
       ...RUN_CLOCK,
-      ...(descriptors.length > 0 ? { allowPublicWrite, ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start', 'applyFrom'] } : {}), derive: { descriptors } } : {}),
+      ...(descriptors.length > 0 ? { ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start', 'applyFrom'] } : {}), derive: { descriptors } } : {}),
     },
   };
 }
@@ -608,7 +604,6 @@ export async function ensureProcTreeTopic(
     artifactsDir = null,
     wasmOsDir = null,
     allowMinimalShell = false,
-    allowPublicWrite = true,
     maxMemoryBytes = 4 * 1024 * 1024,
     maxFuel = 5_000_000,
     extraDescriptors = [],
@@ -620,7 +615,7 @@ export async function ensureProcTreeTopic(
   const descriptors = [...extraDescriptors, ...registeredApps.map(item => item.descriptorRef)];
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
-    const bound = await app.session.bindTopic(procTreeBinding({ topic, module, std, descriptors, allowPublicWrite }));
+    const bound = await app.session.bindTopic(procTreeBinding({ topic, module, std, descriptors }));
     if (bound.ok === false) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
   } else {
     const config = existing.config as BindingConfig | undefined;
@@ -643,7 +638,6 @@ export async function ensureProcTreeTopic(
           ...(config ?? {}),
           takesFrom: COMMAND_SENDERS,
           ...RUN_CLOCK,
-          allowPublicWrite,
           ...(topic === 'proc-tree/*' ? { instanceCommands: ['spawn', 'start', 'applyFrom'] } : {}),
           derive: { ...(config?.derive ?? {}), descriptors: merged },
         },
@@ -762,7 +756,6 @@ export async function provisionDeclarativeSandbox(
     apps,
     wasmOsDir,
     allowMinimalShell: Boolean(spec.allowMinimalShell),
-    allowPublicWrite: spec.allowPublicWrite !== false,
     ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits?.maxMemoryBytes } : {}),
     ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits?.maxFuel } : {}),
   };

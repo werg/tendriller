@@ -228,7 +228,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     profileId: 'test',
     publicKeyHex: ownerKey,
     genesis: { settings: {} },
-    session: { topicNames: () => [] },
+    session: { authority: null, topicNames: () => [] },
     status: { online: true, canAuthor: true, awaitingKeys: false, lastSyncAtMs: Date.now() },
     isMember: () => true,
     can: () => true,

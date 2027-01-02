@@ -11,12 +11,13 @@ import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.ts';
 import { stopExtensions } from '../contract/page-stops.ts';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.ts';
 import { bindingExtensions } from './log-bindings.ts';
-import { domainLabel, groupDomains, isQuorumRequired, ROOT, topicsIn } from './log-primitives.ts';
+import { domainLabel, groupDomains, asksRules, ROOT, topicsIn } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 import { declaredGroups, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.ts';
 import type { KeyGroupGrant, KeyGroupPolicy } from './log-groups.ts';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.ts';
-import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
+import { groupCut } from '../contract/page-rules.ts';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, quorumOf, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
 import type { TendrilOptions } from './log-tendril.ts';
 import type { UpstreamReach } from './log-upstreams.ts';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.ts';
@@ -237,7 +238,7 @@ export function declaredAudienceReaders(app: LogApplicationSession, groups: Decl
     const held = groupDomains(app.session).find(g => g.label === decl.label);
     if (!held) continue;
     const target = keysTarget(held.group);
-    if (!regs.cuts?.has(target)) continue;
+    if (!groupCut(regs, target)) continue;
     for (const g of logGroupPolicy(decl, { pageGrants }) ?? []) {
       if (audienceSubject(g.subject) && grantsTo(regs, g.subject, target).length === 0) out.push({ relation: 'grant', subject: g.subject, role: g.role, target });
     }
@@ -459,21 +460,21 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const late = member ? untilLate(app, now) : null, waitingForKeys = late !== null;
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
-  const paranoid = app.admissionMode === 'approval';
+  const paranoid = app.approvesNewcomers !== null;
   const requests = app.joinRequests?.() ?? [];
   // A removal is a settled revoke_device on the log's authority: the runtime wipes this
   // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
   const standing = app.status?.standing ?? null;
   const selfRemoved = !member && (app.session.authority?.latest().registers.revoked?.has(self) === true || standing?.removed === true);
   // Who lets devices in: administrators, and under a quorum its approvers
-  const admits = administrator || member && approves(app);
+  const admits = administrator || member && await approves(app);
   const ownAccount = members.find(m => m.principalHex === self)?.accountId ?? null;
   const waits = !member && (requests.some(r => r.principalHex === self) || standing?.waits === true);
   return {
     phase: member ? 'admitted' : selfRemoved ? 'removed' : waits ? 'waiting-approval' : 'waiting-admission',
     ...(selfRemoved ? { selfRemoved: true } : {}),
     /** While this device waits on a page where several approve: who has to confirm it still (`approvalNeeded`). */
-    approval: waits ? approvalNeeded(app) : null,
+    approval: waits ? await approvalNeeded(app) : null,
     logId: app.logId,
     principalId: self,
     publicKey: self,
@@ -535,7 +536,7 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
       carriesKeys: members.some(m => inviteOfKeyring(m.keyringScope) === i.inviteId),
     })),
     // Devices that signed in while the page requires approval, or that nothing on the page names
-    pending: admits ? requests.map(r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
+    pending: admits ? await Promise.all(requests.map(async r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
       principalId: r.principalHex,
       publicKey: r.principalHex,
       accountId: r.accountId,
@@ -543,7 +544,7 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
       // A new device of this person's own
       own: r.accountId === ownAccount,
       // Where only the approvers together let it in: how far that is (null: an administrator alone does)
-      approval: approvalNeeded(app, r.principalHex),
+      approval: await approvalNeeded(app, r.principalHex),
       // The name its join carried (null: it asked anonymously)
       displayName: r.displayName ?? null,
       // Paranoid mode holds every device back; a page that follows Home, accounts its list does not name
@@ -557,7 +558,7 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
       // The role it joins with when approved as is (null: nothing names its account; it needs one)
       role: VIEW_ROLE[r.role ?? accountRole ?? ''] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
-    }; }) : [],
+    }; })) : [],
     /** Agents waiting to be let into a private area of the page, and those declined (`groups.asks` lists them). */
     agentAsks: agentAskCounts(app),
     notices: [] as AdmissionNotice[],
@@ -573,9 +574,9 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
     /** For administrators of a page that asks for approval of each device: their own recovery code (`admission.recoveryCode.set`). */
     recoveryCode: paranoid && administrator ? recoveryCodeOf(app) : null,
     /** Several people approve a change of access here (a quorum): a recovery code is its person's confirmation, the others confirm too. */
-    severalApprove: Boolean(registersOf(app)?.quorum),
+    severalApprove: quorumOf(app) !== null,
     /** This device is an owner's: only an owner makes a recovery code. */
-    owner: app.can('admin'),
+    owner: app.can('govern'),
     /**
      * Trusted contacts (guardian recovery, session/log-recovery.ts): how many must help, the wait,
      * and pending requests with their match codes, so any live device of the account can cancel one
@@ -749,7 +750,7 @@ export function admissionExtensions(
    * public key; `proposed` where several people approve, until the others confirmed it.
    */
   async function enrollRecoveryCode(secret: string | Uint8Array) {
-    if (!app.can('admin')) throw refused('RECOVERY_CODE_OWNER', 'An owner of the page makes its recovery code: whoever has the code is an owner too.');
+    if (!app.can('govern')) throw refused('RECOVERY_CODE_OWNER', 'An owner of the page makes its recovery code: whoever has the code is an owner too.');
     const keyring = await keyringIdentity(app, secret);
     try {
       return await settingUpKeyring(app, keyring.id, async () => {
@@ -807,7 +808,7 @@ export function admissionExtensions(
       const { max = 0 } = binding, maxUses = binding.kind === 'public' ? (Number.isSafeInteger(max) && max > 0 ? max : 1000) : 1;
       const invite = await app.createInvite({ role: roleOf(role ?? 'writer'), maxUses, expiresAtMs: Date.now() + expiresInMs }).catch(error => {
         // An invite is a secret its maker hands out, so it cannot wait for others' approval
-        if (isQuorumRequired(error)) throw refused('ADMISSION_INVITE_QUORUM', 'Several people approve a new administrator here. Invite them as a writer first; making them an administrator then waits for the approvers.');
+        if (asksRules(error)) throw refused('ADMISSION_INVITE_QUORUM', 'Several people approve a new administrator here. Invite them as a writer first; making them an administrator then waits for the approvers.');
         throw error;
       });
       const fragment = `invite=${invite.token}`;
@@ -848,7 +849,7 @@ export function admissionExtensions(
         const signedIn = await inviteSignIn(), joining = !app.isMember();
         // One entry takes both only where signing in gives people a role; on a page that follows a
         // Home it gives none, so there the device is let in first and says whose it is after that
-        const together = app.admissionMode === 'approval' || signedInRoleOf(registersOf(app)) !== null;
+        const together = app.approvesNewcomers !== null || signedInRoleOf(registersOf(app)) !== null;
         if (joining) {
           // The join carries the name chosen on the invite screen (`name.choose` first), or none
           const displayName = await joinName();
@@ -886,7 +887,7 @@ export function admissionExtensions(
           catch (error) { await app.sync(); if (!together()) throw error; } // The page asks several approvers since
         }
         if (await confirmDevice(app, id, thisDevice(app))) return state();
-        return { proposed: { proposalId: approvalNeeded(app, id)?.proposalId ?? null, applied: false }, state: await state() };
+        return { proposed: { proposalId: (await approvalNeeded(app, id))?.proposalId ?? null, applied: false }, state: await state() };
       }
       if (request) await app.approveJoin(id, roleOf(role as RoleInput));
       else if (inherit) throw refused('ADMISSION_INHERIT_REQUEST', 'Only a signed-in device that asked to join can inherit its account\'s role; choose a role.');
@@ -905,24 +906,20 @@ export function admissionExtensions(
      * removes passkey keyrings (rotating the keys); turning it off needs an owner's device.
      */
     'admission.paranoid': async (on: boolean | null | undefined, { recoveryCode = null }: { recoveryCode?: string | Uint8Array | null } = {}) => {
-      if (on === undefined || on === null) return { paranoid: app.admissionMode === 'approval' };
+      if (on === undefined || on === null) return { paranoid: app.approvesNewcomers !== null };
       if (typeof on !== 'boolean') throw refused('PARANOID_INPUT_INVALID', 'Paranoid mode takes on or off.');
       // The code first: approval is never on while the person believes they have a code that is not there yet
       const code = on && recoveryCode !== null ? await enrollRecoveryCode(recoveryCode) : null;
       // One fact, so approvers under a quorum confirm it as one change. Hardened admission trusts no
       // host: the owner's own account waits for approval too
-      const mode: 'approval' | 'attested' = on ? 'approval' : 'attested';
-      const scope: 'every' | 'unnamed' = on ? 'every' : 'unnamed';
-      const changed = await governed(app, () => submitAssertions(app, [
-        ...(app.admissionMode !== mode ? [{ relation: 'admission_mode' as const, mode }] : []),
-        ...(app.approvalScope !== scope ? [{ relation: 'approval_scope' as const, scope }] : []),
-      ]));
-      if (changed.applied === false && !changed.proposed.applied) return { proposed: changed.proposed, state: await state() };
+      const which = on ? 'every' : null;
+      const proposed = app.approvesNewcomers === which ? null : await app.approveNewcomers(which);
+      if (proposed !== null && !proposed.applied) return { proposed, state: await state() };
       // What opens the page without an approval goes: the host's key, Home's, passkeys and invite
       // links, and an earlier recovery code (Home's may have been stored with the host). The code
       // just made and the trusted contacts' keyring stay: only the person, or their contacts, hold those.
       // An administrator who is no owner cannot remove an owner's code either
-      if (on) for (const m of app.keyrings()) if (m.principalHex !== code?.keyring && (app.can('admin') || !m.capabilities.includes('admin'))) await governed(app, () => takeKeyringBack(app, m.principalHex));
+      if (on) for (const m of app.keyrings()) if (m.principalHex !== code?.keyring && (app.can('govern') || !m.capabilities.includes('govern'))) await governed(app, () => takeKeyringBack(app, m.principalHex));
       return { paranoid: on, state: await state() };
     },
     /**
@@ -1133,7 +1130,7 @@ export function admissionExtensions(
      * that a window closed in between does not leave the page without any.
      */
     'admission.recoveryCode.set': async (secret: string | Uint8Array) => {
-      if (app.admissionMode !== 'approval') throw refused('RECOVERY_CODE_UNAVAILABLE', 'A page has a recovery code of its own only while it asks for approval of each device.');
+      if (app.approvesNewcomers === null) throw refused('RECOVERY_CODE_UNAVAILABLE', 'A page has a recovery code of its own only while it asks for approval of each device.');
       const code = await enrollRecoveryCode(secret);
       // Where several people approve, the earlier code stays until they confirmed this one
       if (code.proposed) return { proposed: code.proposed, state: await state() };

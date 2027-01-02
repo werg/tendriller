@@ -21,7 +21,7 @@ async function page(paranoid: boolean, preference: boolean): Promise<Handle> {
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   if (paranoid) {
     const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
-    try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
+    try { await app.approveNewcomers('unnamed'); } finally { await app.close(); }
   }
   await inDO(h.id, async t => {
     const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>hi</body></html>';

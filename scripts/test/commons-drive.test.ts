@@ -14,7 +14,7 @@ interface DriveTx {
 }
 
 interface DriveCtx {
-  can(capability: string, actor: string): boolean;
+  can(word: string, asking?: { readonly who?: string }): boolean;
   topic(name: string): unknown;
 }
 
@@ -49,7 +49,7 @@ async function loadDrive(): Promise<{ drive: CommonsDrive; reached: Record<strin
   const reached: Record<string, unknown>[] = [];
   g.__commonsVfs = {
     reduce(state, tx, ctx) {
-      if (!tx.guest && !ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
       reached.push(tx.payload);
       return { ok: true, state: { treeRoot: 'cas:x', nextIno: 2, ...(state ?? {}) }, events: [] };
     },
@@ -62,7 +62,12 @@ async function loadDrive(): Promise<{ drive: CommonsDrive; reached: Record<strin
     .replace("import { sha256 } from 'chronolog:crypto';", 'const sha256 = globalThis.__commonsSha256;');
   // A fresh module each time (imports of one URL are cached)
   const mod = (await import(`data:text/javascript,${encodeURIComponent(`${source}\n// load ${++loads}`)}`)) as { default: CommonsDrive };
-  return { drive: mod.default, reached };
+  // As on a log: `can` without `who` is about the author
+  const drive: CommonsDrive = {
+    ...mod.default,
+    reduce: (state, tx, ctx) => mod.default.reduce(state, tx, { ...ctx, can: (word, asking) => ctx.can(word, { who: tx.author, ...asking }) }),
+  };
+  return { drive, reached };
 }
 
 // The commons OS's users (principal -> { user, uid }), as `os/commons` keeps them
@@ -81,7 +86,8 @@ const ctxFor = ({
   topics?: Record<string, Record<string, unknown>>;
   users?: Record<string, { user: string; uid: number }> | null;
 } = {}): DriveCtx => ({
-  can: (capability, actor) => admins.includes(actor) || (capability === 'writer' && (actor.startsWith('phone-') || actor === 'k1')),
+  // The log lets everybody write here
+  can: (word, { who = '' } = {}) => admins.includes(who) || word === 'write',
   topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', ...(users ? { accounts: users } : {}), ...(topics[name] ?? {}) } : topics[name],
 });
 
@@ -182,7 +188,7 @@ test('non-admins cannot delete/move /shared or /home/<name> directly, and anonym
 test('svelte Wasm-native os/commons topic governs home ownership and staged applyFrom writes identically', async () => {
   const { drive, reached } = await loadDrive();
   const osCtx = (): DriveCtx => ({
-    can: () => false,
+    can: word => word === 'write',
     topic: name => name === 'os/commons' ? { format: 'chronolog-os/v1', accounts: USERS } : undefined,
   });
   const claim = drive.reduce(null, guest('ada', { action: 'claimHome', name: 'ada' }), osCtx());

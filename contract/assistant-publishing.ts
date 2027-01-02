@@ -4,6 +4,7 @@
 // - `PUBLISH`, a capability that the log declares, which the program of private releases asks for (private-publication.ts);
 // - on each branch that people are given, the role that publishes it and takes its release back.
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
+import { accessHeldBack, type RuleRegisters } from './page-rules.ts';
 
 const PAGE = 'page', BRANCH = 'branch:';
 export const PUBLISH = 'tendriller.publish';
@@ -50,8 +51,8 @@ export const publishingRole = (regs: Registers): AuthorityAssertion[] => [
  * Whether a page gives this right by itself: not where several people confirm who owns or administers it, and
  * not where the page has a role of its own by that name, which could let an assistant do anything.
  */
-export function givesPublishing(regs: { readonly quorum: { readonly gated: readonly string[] } | null; readonly roleDefs: Registers['roleDefs'] }): boolean {
-  if (regs.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor')) return false;
+export function givesPublishing(regs: RuleRegisters & Pick<Registers, 'roleDefs'>): boolean {
+  if (accessHeldBack(regs)) return false;
   const caps = regs.roleDefs.get(PUBLISHER)?.caps;
   return caps === undefined || (caps.length === 1 && caps[0] === PUBLISH);
 }

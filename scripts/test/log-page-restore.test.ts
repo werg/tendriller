@@ -24,7 +24,7 @@ const BASE = 'https://page.test/';
 const imports = {
   'app/notes': `export default {
     reduce(state, tx, ctx) {
-      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
       const notes = Array.isArray(state) ? state : [];
       if (tx.payload?.command !== 'add') return { ok: false, code: 'unknown_command' };
       return { ok: true, state: [...notes, { text: String(tx.payload.arguments.text) }] };
@@ -117,7 +117,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
   // A writer of another account joins and writes too
   const guest = await open('acct:guest', guestStore);
-  assert.ok(guest.app.isWriter() && !guest.app.isAdministrator());
+  assert.ok(guest.app.can('write') && !guest.app.can('govern'));
   await handKeys(first);
   await guest.app.sync();
   await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'by guest' } })).finalized();
@@ -299,12 +299,12 @@ test('public pages can seed a builder quorum, audit and re-open', async t => {
     assert.equal((await submit({ action: 'pardon', signer: keys[0] })).outcome, 'accepted');
     assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
     assert.deepEqual((await readPageBuilderPolicy(app)).trustedSigners, new Set(keys));
-    const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', quorum: 3 } }] });
+    const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', verdict: { need: 3 } } }] });
     assert.equal((await change.finalized()).outcome, 'accepted');
   } finally { await app.close(); }
   const reopened = await openLogPage(opts);
   try {
-    assert.equal((await reopened.app.query('$builders', {}) as { quorum: number }).quorum, 3);
+    assert.equal((await reopened.app.query('$builders', {}) as { verdict: { need: number } }).verdict.need, 3);
   } finally { await reopened.app.close(); }
 });
 
@@ -412,8 +412,8 @@ test('after handing the page to a person the creating agent keeps its copy and w
   await first.app.sync();
   await first.app.confirmDevice(owner.app.id);
   await giveAwayAgentCreation(first.app, 'acct:owner');
-  assert.equal(first.app.isAdministrator(), false);
-  assert.equal(first.app.can('administrator'), true);
+  assert.equal(first.app.can('govern'), false);
+  assert.equal(first.app.can('bind'), true);
   await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'after handover' } })).finalized();
   const id = host.logId;
   await handKeys(first);
@@ -445,11 +445,11 @@ test('deferHandover keeps creator governance across background housekeeping unti
   t.after(() => opened.app.close());
   await opened.background;
   // Background granted acct:owner the owner role, but deferred revoking the creating agent's own governance.
-  assert.equal(opened.app.isAdministrator(), true, 'creating agent retains govern while handover is deferred');
+  assert.equal(opened.app.can('govern'), true, 'creating agent retains govern while handover is deferred');
   await setGuestDeciders(opened.app, 'anyone');
   await present(opened.finishHandover)();
-  assert.equal(opened.app.isAdministrator(), false, 'finishHandover relinquishes creator owner role');
-  assert.equal(opened.app.can('administrator'), true, 'creating agent keeps admin role after handover');
+  assert.equal(opened.app.can('govern'), false, 'finishHandover relinquishes creator owner role');
+  assert.equal(opened.app.can('bind'), true, 'creating agent keeps admin role after handover');
 });
 
 test('an open page stops asking once its host says it was deleted, and keeps asking for a log the host only lost', { timeout: 120_000 }, async t => {

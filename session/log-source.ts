@@ -17,6 +17,7 @@ import type { ContentBatchItem } from '../contract/content-batch.ts';
 import { readSourceTreeText } from '../contract/source.ts';
 import type { SourceState } from '../contract/source-types.d.mts';
 import { readDriveListText } from '../contract/vfs-write-tree.ts';
+import { approvalAt } from '../contract/page-rules.ts';
 
 export type { SourceState };
 
@@ -34,20 +35,21 @@ export function sourceState(app: LogApplicationSession, topic: string = PAGE_SOU
   const binding = app.session.authority?.latest().registers.bindings?.get(topic);
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
   const label = domainLabel(app.session.domains.find(d => d.domain === app.session.domainOf(topic)));
-  const approval = app.approval?.() ?? null;
+  const registers = app.session.authority?.latest().registers, approval = approvalAt(registers, topic);
   return {
     log: true,
     topic,
     ...(label && label !== 'public' ? { group: label } : {}),
-    sealed: app.session.authority?.latest().registers.isSealed?.('bind', topic) === true,
+    sealed: app.session.authority?.isBindSealed(topic) === true,
     repositories: [...known].filter(t => t === PAGE_SOURCE_TOPIC || t.startsWith('repo.')).sort(),
     logId: app.genesis.logId,
     bound,
     privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.session.domains.some(d => domainLabel(d) !== 'public'),
-    paranoid: app.admissionMode === 'approval',
-    canPush: app.can('writer') && (bound || app.can('bind')),
+    paranoid: app.approvesNewcomers !== null,
+    canPush: app.can('write') && (bound || app.can('bind')),
     approval,
-    guarded: Boolean(approval && approval.on.includes(`topic:${topic}`)),
+    guarded: approval !== null,
+    sharedApproval: approvalAt(registers, '/', 'sources'),
   };
 }
 
@@ -121,11 +123,11 @@ export function sourceExtensions(app: LogApplicationSession) {
         const standard = await contentImports(app.cas, {});
         const binding = app.session.authority?.latest().registers.bindings.get(topic);
         if (!state.guarded || binding?.module !== standard[SOURCE_BINDING.module]) {
-          throw refused('source_seal_refused', 'Guard the repository with setApproval before sealing its program.');
+          throw refused('source_seal_refused', 'Guard the repository before sealing its program.');
         }
         if (!state.sealed) {
-          const result = await app.session.submitAuthority([{ relation: 'seal', action: 'bind', resource: topic }]);
-          if (result.ok !== true) throw refused(result.code, 'Could not seal the repository program.');
+          // No other program for this topic. Whoever governs the page can end the rule, and nobody else
+          await app.rule({ at: topic, may: ['rebind'], ways: [] });
         }
         return sourceState(app, topic).sealed;
       },

@@ -59,6 +59,7 @@ export interface CopyEditorState {
 
 interface CopyEditorTx {
   author: string;
+  guest?: unknown;
   opId: string;
   operationId: string;
   authorTimestampMs: number | string;
@@ -66,7 +67,7 @@ interface CopyEditorTx {
 }
 
 interface CopyEditorReduceContext {
-  can: (role: string, actor: string) => boolean;
+  can: (word: string) => boolean;
 }
 
 interface CopyEditorQueryContext {
@@ -77,7 +78,7 @@ const MAX_BATCHES = 200;
 
 export default {
   reduce(state: CopyEditorState | null | undefined, tx: CopyEditorTx, ctx: CopyEditorReduceContext) {
-    if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     if (!tx.payload || typeof tx.payload.command !== 'string' || !Object.hasOwn(tx.payload, 'arguments')) return { ok: false, code: 'invalid_command' };
     const input = { ...tx.payload.arguments, action: tx.payload.command } as Record<string, unknown>;
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, code: 'invalid_input' };

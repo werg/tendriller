@@ -571,7 +571,7 @@ export async function scaffoldRepoTool(
       `// Deterministic Chronolog reducer for topic "${topic}"`,
       'export default {',
       '  reduce(state, tx, ctx) {',
-      '    if (!ctx.can(\'writer\')) return { ok: false, code: \'writer_required\' };',
+      '    if (tx.guest !== undefined || !ctx.can(\'write\')) return { ok: false, code: \'writer_required\' };',
       '    const cur = state && typeof state === \'object\' ? state : { entries: [], kv: {} };',
       '    const input = tx.payload;',
       '    if (!input || typeof input !== \'object\') return { ok: false, code: \'invalid_input\' };',

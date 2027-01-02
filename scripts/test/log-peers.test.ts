@@ -41,7 +41,7 @@ async function twoMembers(t: TestContext, { gate }: { gate?: Gate } = {}) {
   const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
   const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, syncIntervalMs: 500, ...(gate ? { gate } : {}) });
   await host.syncAll();
-  await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
+  await until(() => owner.app.can('read', { who: agent.app.id }) && agent.app.can('read', { who: owner.app.id }), 'both members');
   t.after(() => host.close());
   return { host, owner, agent };
 }
@@ -79,7 +79,7 @@ test('a role another member gives over a link reaches this device\'s status at o
   const requests: string[] = [];
   const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate, requests });
   await host.syncAll();
-  await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
+  await until(() => owner.app.can('read', { who: agent.app.id }) && agent.app.can('read', { who: owner.app.id }), 'both members');
   await until(() => (owner.app.peers.list() as PeerInfo[]).some(info => info.peer === agent.app.id) && (agent.app.peers.list() as PeerInfo[]).some(info => info.peer === owner.app.id), 'the members link', 60_000);
   await until(() => agent.app.status.canAuthor === true, 'the agent writes');
   const heard: boolean[] = [];
@@ -95,7 +95,7 @@ test('a role another member gives over a link reaches this device\'s status at o
     { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
   ]);
   assert.equal(res.ok, true);
-  await until(() => !agent.app.isWriter() && agent.app.isReader(), 'the role reaches the agent over the link', 30_000);
+  await until(() => !agent.app.can('write') && agent.app.can('read'), 'the role reaches the agent over the link', 30_000);
   // Its status says so within moments, not at a sync ten minutes on
   await until(() => heard.includes(false), 'the agent\'s status drops canAuthor', 10_000);
   assert.equal(agent.app.status.canAuthor, false);

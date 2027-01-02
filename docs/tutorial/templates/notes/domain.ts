@@ -62,7 +62,7 @@ const implementation = {
   reduce(state, tx, ctx) {
     // A guest (a visitor of an open page, writing without joining: tx.guest) adds notes, and
     // changes or deletes only its own; members share every note
-    if (!ctx.can('writer') && tx.guest === undefined) return { ok: false, code: 'writer_required' };
+    if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
     const cur = state && typeof state === 'object' ? state : {};
     const input = tx.payload;
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };

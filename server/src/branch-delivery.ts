@@ -177,5 +177,5 @@ export function isLogAdministrator(t: Tendril, state: LogBranchState | null, pri
   const current = currentPrincipal(t, principal);
   if (!state || !current) return false;
   const accountId = current.kind === 'agent' ? `agent:${current.agentId}` : current.accountId;
-  return accountId ? state.accountKeys(accountId).some(key => state.admission.isAdministrator(key)) : false;
+  return accountId ? state.accountKeys(accountId).some(key => state.admission.binds(key)) : false;
 }

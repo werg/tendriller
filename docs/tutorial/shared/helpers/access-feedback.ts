@@ -17,7 +17,7 @@ export function accessFeedback(
   const thrown = error as { code?: unknown; message?: unknown } | null | undefined;
   const code = String(thrown?.code ?? thrown?.message ?? error ?? '');
   // Thrown with the reason in plain words (session/log-governance.ts, log-removal.mjs, log-home-removal.mjs, log-approval.mjs)
-  if (/^(?:AUTHORITY_QUORUM_LOCKOUT|AUTHORITY_DEVICE_RETURNED|HOME_REMOVAL_|QUORUM_|APPROVAL_)/.test(code) && typeof thrown?.message === 'string' && !thrown.message.startsWith(code)) return thrown.message;
+  if (/^(?:AUTHORITY_QUORUM_LOCKOUT|AUTHORITY_RULE_ASKS|AUTHORITY_DEVICE_RETURNED|HOME_REMOVAL_|QUORUM_|APPROVAL_)/.test(code) && typeof thrown?.message === 'string' && !thrown.message.startsWith(code)) return thrown.message;
   if (/cancel|not approved|declin/i.test(code)) return 'Request closed. Any approvals already saved are kept. You can try again when you are ready.';
   if (/window.*closed|HOME_WINDOW_CLOSED/i.test(code)) return 'The Home window was closed before approval finished. Choose Open Home to try again.';
   if (/popup|Allow a Home window|HOME_POPUP_BLOCKED/i.test(code)) return 'Your browser blocked the Home window. Allow pop-ups for this page, then choose Open Home again.';
@@ -26,7 +26,8 @@ export function accessFeedback(
   if (/HOME_MANAGER_REMOVAL/.test(code)) return 'This device is a manager. In Change who can approve access, remove it from the manager list and approve that change first. Then remove the device here.';
   if (/ADMISSION_SELF_REMOVAL/.test(code)) return 'Use another device that manages this Home to remove this device.';
   if (/CONTROLLER_CHANGED/i.test(code)) return 'Access settings changed while you were reviewing. Check the latest details and review the request again.';
-  if (/CONTROLLER|controller device|administrator|NOT_AUTHORIZED|permission/i.test(code)) return 'This device cannot approve this change. Open Home on a device you already use to manage access, or ask a manager to approve it.';
+  if (/^AUTHORITY_RULE_ASKS/.test(code)) return 'This change needs someone else’s approval first. Ask them to approve it in this page’s settings.';
+  if (/^AUTHORITY_ASK:|CONTROLLER|controller device|administrator|NOT_AUTHORIZED|permission/i.test(code)) return 'This device cannot approve this change. Open Home on a device you already use to manage access, or ask a manager to approve it.';
   if (/OBSERVATION_INPUTS_REQUIRED/.test(code)) return 'Your Home or linked page needs more history to confirm access. Open it on a connected device, let it sync, then request access again.';
   if (/HISTORY|DEPENDENC|pending|incomplete/i.test(code)) return 'This device is still checking recent changes. Keep it online, then try again. Your saved work is still here.';
   if (/ROOT|root|MISMATCH|INVALID|digest|verification|verify|SEALED|POLICY/i.test(code)) return 'This request could not be verified. Ask for a new invitation or reopen the page from your Home.';
@@ -78,14 +79,17 @@ export function rejectionFeedback(
   const code = String(raw ?? '').trim();
   if (!code) return fallback;
   if (Object.hasOwn(customMap, code) && code !== 'fallback') return customMap[code] ?? fallback;
+  // Refused by the log's authority for want of a word: `AUTHORITY_ASK:<word>@<place>`
+  const asked = /^AUTHORITY_ASK:([a-z][a-z0-9_.-]*)@/.exec(code)?.[1];
+  if (code.startsWith('AUTHORITY_RULE_ASKS')) return 'That change needs someone else’s approval first.';
   const lower = code.toLowerCase();
   if (lower.startsWith('rls_denied') || lower.includes('rls')) {
     return 'You do not have permission to change that record. Ask its owner or an administrator for access.';
   }
-  if (lower === 'admin_required' || lower === 'administrator_required') {
+  if (lower === 'admin_required' || lower === 'administrator_required' || (asked !== undefined && asked !== 'write')) {
     return 'Only a page administrator can make that change.';
   }
-  if (lower === 'writer_required') {
+  if (lower === 'writer_required' || asked === 'write') {
     return 'Only writers and administrators can edit this page.';
   }
   if (lower === 'stale' || lower === 'conflict') {

@@ -178,10 +178,10 @@ export const UNIFIED_EXECUTORS: Record<string, ChaosExecutor> = {
       const isolated = eveNotes.length === 0;
       sample(runtime, 'log.epochRewrap', Date.now() - started);
       return {
-        rewrapped: bobS.rewrappedTotal,
+        rewrapped: synced.rewrappedCount,
         converged,
         isolated,
-        violations: checkEpochRewrap({ slug: params.slug, rewrapped: bobS.rewrappedTotal, converged, isolated }),
+        violations: checkEpochRewrap({ slug: params.slug, rewrapped: synced.rewrappedCount, converged, isolated }),
       };
     } catch (err) {
       const message = String((err as Error)?.message ?? err);

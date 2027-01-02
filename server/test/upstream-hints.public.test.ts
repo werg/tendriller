@@ -161,7 +161,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
     const device = createLogIdentity();
     const genesis = await createLog(host, { creator: device, creatorAccountId: owner.accountId });
     const app = await LogApplicationSession.open({ genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
-    try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
+    try { await app.approveNewcomers('unnamed'); } finally { await app.close(); }
 
     const watchRes = await req(`${pageBase}_tendril/upstream/watch`, {
       method: 'POST',

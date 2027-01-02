@@ -509,9 +509,9 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   clock.now += 5_000;
   await until(async () => {
     await lostDevice.app.sync();
-    return lostDevice.app.can('admin');
+    return lostDevice.app.can('govern');
   }, 'guardian-recovered device settles into full owner/admin role');
-  assert.equal(lostDevice.app.can('admin'), true, 'guardian-recovered device settles into full owner/admin role');
+  assert.equal(lostDevice.app.can('govern'), true, 'guardian-recovered device settles into full owner/admin role');
   const recoveredStatus = await lostDevice.methods['homeFacets.status']();
   assert.equal(recoveredStatus.holdsVault, true, 'recovered device holds its own sealed vault box');
   assert.equal(recoveredStatus.tier, 'vault_prover', 'recovered device is promoted to vault_prover');

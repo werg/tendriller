@@ -41,7 +41,7 @@ export function summarizeAgentKeys({ status, admission, devices = {} }: Summariz
   const capabilities = self?.scopes ?? [];
   out.agent = self ? { key: short(self.principalId), role: self.role ?? null, accountId: self.accountId ?? null, capabilities, wrapKey: self.keyReady === true }
     : { key: null, inOwnView: false };
-  out.mayKey = capabilities.includes('admit') || capabilities.includes('deliver_keys');
+  out.mayKey = capabilities.includes('admit') || capabilities.includes('courier');
   out.memberCount = members.length;
   // Who Chronolog may seal page keys to: readers with a wrap key, other than the agent. Its own
   // gate also waits until each one's role and wrap key are settled (not visible from here).

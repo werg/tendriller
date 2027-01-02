@@ -284,7 +284,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                     { principalHex: meLaptop, role: 'owner', accountId: 'acct:owner', capabilities: ['read', 'write', 'administer'], wrapKey: true },
                     { principalHex: mePhone, role: 'owner', accountId: 'acct:owner', capabilities: ['read', 'write', 'administer'], wrapKey: true },
                     { principalHex: teammate, role: 'writer', accountId: 'acct:ada123', capabilities: ['read', 'write'], wrapKey: true },
-                    { principalHex: agentKey, role: 'writer', accountId: 'agent:claude', capabilities: ['read', 'write', 'agent'], wrapKey: true },
+                    { principalHex: agentKey, role: 'writer', accountId: 'agent:claude', agent: true, capabilities: ['read', 'write'], wrapKey: true },
                   ];
                 },
                 extensions: {
@@ -474,7 +474,7 @@ p{margin:0;color:#4f5954;font-size:17px}
                   serveLocalTunnel({
                     applicationId,
                     id: agentKey,
-                    can: async (capability, author) => author === meLaptop && ['read', 'write'].includes(capability),
+                    can: async (word, { who }) => who === meLaptop && ['read', 'write'].includes(word),
                     signals: {
                       subscribe: owner.signals.subscribe,
                       async send(topic, payload) {

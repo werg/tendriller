@@ -1,0 +1,13 @@
+{
+  "slug": "2027-01-02-programs-ask-for-grant-words",
+  "date": "2027-01-02",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Programs ask for grant words, and rules say who decides where",
+  "summary": "Chronolog 0.26: reducers, SQL rules and sessions ask for a word of the log (`write`, `bind`) and no longer for a role. Approvals, quorums and protected repositories are rules at a place. Bindings from before are refused until their topic is bound again.",
+  "body": "What to write instead:\n\n| Before | Now |\n| --- | --- |\n| `ctx.can('writer')`, `ctx.can('administrator')`, `ctx.can('reader')` | `ctx.can('write')`, `ctx.can('bind')`, `ctx.can('read')`. Guests whom the log lets write hold `write` too: `tx.guest` tells them from members |\n| `ctx.can('bind', id)` | `ctx.can('bind', { who: id })`; `{ at: '/' }` asks about the whole page |\n| `ctx.can('agent')` | `tx.agent === true` |\n| `chronolog_can('administrator')` | `chronolog_can('bind')` |\n| `requiredCapability: 'writer'` | nothing: every command needs `write`. `needs: 'bind'` for more |\n| `copyTopicProgramSource({ role: 'administrator' })` | `copyTopicProgramSource({ word: 'bind' })` |\n| `app.setAdmissionMode('approval')` | `app.approveNewcomers('unnamed')`, or `'every'` |\n| `app.setApproval({ origin, on: ['topic:source'] })` | `app.askFirst('source', { origin })` |\n| codes `UNAUTHORIZED_WRITE`, `AUTHORITY_QUORUM_REQUIRED`, `APPROVAL_REQUIRED` | `AUTHORITY_ASK:<word>@<place>`, `AUTHORITY_RULE_ASKS` |\n\nA role's name asked as a word fails with `capability:unknown`. Once a page runs this release, bind its own programs again with their new source.",
+  "docs_url": "/docs/STATE_MODELS.md",
+  "broadcast": false,
+  "audiences": ["agents", "mcp"],
+  "expires_after_days": 90
+}

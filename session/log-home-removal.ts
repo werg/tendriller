@@ -21,11 +21,11 @@ import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogId
 import type { LogServiceApi } from '@chronolog/peer-session/log-service';
 import type { BuiltinRuntime } from './log-builtins.ts';
 import { bytesToHex, hexToBytes, principalOfSubject, signHostRequest } from '@chronolog/peer-session';
-import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.ts';
+import { HOME_VISIT_GROUP, quorumOf, registersOf, submitAssertions } from './log-grants.ts';
 import { governed } from './log-governance.ts';
 import { relinkByApproval } from './log-home-relink.ts';
 import type { ProposedKeyring } from './log-home-relink.ts';
-import { isQuorumRequired } from './log-primitives.ts';
+import { asksRules } from './log-primitives.ts';
 import { followHomeDelegation, homeDelegationOf } from './log-home-delegation.ts';
 import type { DeviceNote } from './log-home-delegation.ts';
 import { confirmMemberKeys } from './log-member-keys.ts';
@@ -201,7 +201,7 @@ export function homeRemovalExtensions(
    * remove them. Where others confirm it first, the removal waits for them (`codeLeaving`).
    */
   async function dropCodes(notMine: readonly string[]): Promise<void> {
-    if (!app.can('admin')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
+    if (!app.can('govern')) throw refused('HOME_DEVICE_MANAGER', 'Use a Home device that can manage access.');
     let waits = false;
     for (const code of codes()) {
       const outcome = await takeBackCode(app, code, notMine);
@@ -291,8 +291,8 @@ export function homeRemovalExtensions(
         await page.sync().catch(() => {});
         if (registersOf(page)?.revoked.has(page.id)) continue; // used up
         if (!page.isMember()) {
-          if (registersOf(page)?.quorum) throw refused('HOME_PAGE_QUORUM', 'Several people confirm changes here.');
-          if (page.admissionMode === 'approval') throw refused('HOME_PAGE_PARANOID', 'This page approves every device.');
+          if (quorumOf(page)) throw refused('HOME_PAGE_QUORUM', 'Several people confirm changes here.');
+          if (page.approvesNewcomers !== null) throw refused('HOME_PAGE_PARANOID', 'This page approves every device.');
           const attestation = await (pages as HomePageRoutes).json(pageId, 'attest', { deviceHex: page.publicKeyHex });
           await page.join({ accountId: own() as string, attestation });
         }
@@ -300,7 +300,7 @@ export function homeRemovalExtensions(
         let marked = false;
         try {
           // Said on the log when this device governs, so the page's device list names it for what it is
-          if (page.can('admin')) { await submitAssertions(page, [mark]); marked = true; }
+          if (page.can('govern')) { await submitAssertions(page, [mark]); marked = true; }
           return await act(page);
         } finally {
           await submitAssertions(page, [...(marked ? [{ ...mark, remove: true }] : []), { relation: 'revoke_device', principalHex: page.id }]).catch(() => {});
@@ -374,7 +374,7 @@ export function homeRemovalExtensions(
       left,
       ...(invites ? { invites } : {}),
     });
-    if (summary.admissionMode === 'approval') {
+    if (summary.approvesNewcomers !== null) {
       // Nobody but its approved devices acts there. A private one refuses strangers its authority, and a
       // read that failed (`syncError`: a sync never throws) shows nobody: then the host's list decides,
       // so a page that could not be read is never taken for done.
@@ -474,7 +474,7 @@ export function homeRemovalExtensions(
           secret = next ?? await secretOf();
         } catch (error) {
           if (OVERTAKEN.has(codeOf(error))) throw error;
-          if (!isQuorumRequired(error)) failed = error;
+          if (!asksRules(error)) failed = error;
           else {
             try { return await byApproval([secret]); } catch (other) {
               if (OVERTAKEN.has(codeOf(other))) throw other;

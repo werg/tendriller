@@ -35,7 +35,7 @@ export interface CentralState {
 
 /** What `governance.state` answers (session/log-governance.ts). */
 export interface GovernanceState {
-  quorum: { readonly need?: number | readonly [number, number]; readonly threshold?: number; readonly renewOwnKeyrings?: true } | null;
+  quorum: { readonly need: number | null; readonly renewOwnKeyrings: boolean } | null;
   /** The quorum as `governance.setQuorum` takes it. */
   settings: unknown;
   coversAdministrators: boolean;
@@ -359,7 +359,7 @@ export function mountConnectedPageAccess(
         return;
       }
       const managed = access.managedByHome;
-      const paranoid = access.admissionMode === 'approval';
+      const paranoid = access.approvesNewcomers !== null;
       if (!managed && !paranoid) lookAgain();
       else if (again) void countKept();
       const nodes: (Node | string)[] = [];
@@ -575,7 +575,7 @@ export function mountGovernance(
     }
     if (closed) return;
     status.textContent = state.quorum
-      ? `${Array.isArray(state.quorum.need) ? `${state.quorum.need[0]}/${state.quorum.need[1]}` : (state.quorum.need ?? state.quorum.threshold)} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.quorum.renewOwnKeyrings ? ' Each person replaces their own key without the others.' : ''}${state.approver ? ' You are an approver.' : ''}`
+      ? `${state.quorum.need ?? 'Several'} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.quorum.renewOwnKeyrings ? ' Each person replaces their own key without the others.' : ''}${state.approver ? ' You are an approver.' : ''}`
       : organization
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';
@@ -602,14 +602,14 @@ export function mountGovernance(
         .map(m => m.accountId),
     )].sort();
     const picks = accounts.map(id => {
-      const box = h('input', { type: 'checkbox', value: id, checked: state.quorum ? state.approvers.includes(`account:${id}`) : true });
+      const box = h('input', { type: 'checkbox', value: id, checked: state.quorum ? state.approvers.includes(`acct:${id}`) : true });
       return { id, box, label: h('label', { style: 'display:block' }, box, ` ${id}`) };
     });
     const count = h('input.ds-input', {
       type: 'number',
       min: '1',
       max: String(Math.max(1, accounts.length)),
-      value: String(state.quorum?.threshold ?? Math.min(2, Math.max(1, accounts.length))),
+      value: String(state.quorum?.need ?? Math.min(2, Math.max(1, accounts.length))),
       'aria-label': 'Approvals needed',
     });
     const picked = () => picks.filter(p => p.box.checked).map(p => p.id);

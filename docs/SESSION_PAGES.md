@@ -273,7 +273,7 @@ refused. Chat and quick actions are ordinary `agentMessage` operations on the
 
 Who may write: any writer of the page may publish progress or tick a task done. Only a
 member that is **not an agent** may decide an approval or question: the reducer refuses
-`decide` from an agent (`ctx.can('agent')`), so an agent can never approve its own request.
+`decide` from an agent (`tx.agent`), so an agent can never approve its own request.
 The first decision in canonical order wins; a later one is rejected, not merged. A decision
 and the chat message that tells the agent about it are one operation.
 

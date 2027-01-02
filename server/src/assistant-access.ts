@@ -18,6 +18,7 @@
 // members, central access among them.
 import { givesPublishing, publishingRights } from '../../contract/assistant-publishing.ts';
 import { accountSubject, pageGrantsTo } from './log-authority';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { activeGrant, scopesOf } from './accounts/oauth-data';
 import { addActivity } from './activity';
 import { AGENT_HANDLE_RE, isGenericAgentHandle, notifyRosterChanged, pageAgents, reconcilePrimaryAgent } from './agent-grants';
@@ -361,7 +362,7 @@ export async function assistantLogAccounts(t: Tendril): Promise<AssistantAccount
  * A device of one that publishes has yet to be confirmed while only this host's word says whose it is (session/log-assistants.ts `confirmPublishers`). */
 export async function assistantsWaiting(t: Tendril): Promise<AssistantAccount[]> {
   const regs = await pageLogRegisters(t);
-  if (regs === null || regs.admissionMode === 'approval') return [];
+  if (regs === null || approvesNewcomers(regs) !== null) return [];
   const unconfirmed = new Set([...regs.accounts].flatMap(([device, account]) => regs.settledJoins.get(device) === false && !regs.revoked.has(device) ? [account] : []));
   return (await assistantLogAccounts(t)).filter(({ accountId, publishes }) => pageGrantsTo(regs, accountSubject(accountId)).length === 0
     || publishes && givesPublishing(regs) && (unconfirmed.has(accountId) || publishingRights(regs, accountSubject(accountId)).lacking.length > 0));

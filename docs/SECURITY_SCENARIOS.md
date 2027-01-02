@@ -78,7 +78,7 @@ The `writers`, `readers` and `open` signal-policy presets are not on the page lo
 
 One per-page switch turns off every optimization that trades security for speed:
 
-- no automatic admission: the log's `admission_mode` is `approval` and its `approval_scope` is `every`, so no host-signed join attestation admits a device. Signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval, the owner's own account included;
+- no automatic admission: a rule at `/` has every newcomer approved first, so no host-signed join attestation admits a device. Signed-in owner devices, attested agents, invite redemptions and org groups all wait for an administrator's approval, the owner's own account included;
 - passkey keyrings are removed and cannot be set up (a keyring admits devices by itself);
 - the owner saves a recovery code before it is switched on. It is the one keyring that stays: with it a device gets in as an owner with every other device off, once; then the owner makes the next code. Without a code or trusted contacts nobody can open the page once its approved devices are gone, the host included;
 - there is no central access and no Home keyring, so the host never delivers keys;
@@ -129,7 +129,7 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** There are no path seals (frozen or append-only JSON subtrees) and no seal on a page's own reducers. Two bindings are sealed: a protected repository's program ([protected merges](PROTECTED_MERGES.md)) and an effects program bound with `bindLogEffects`. After that nobody replaces that reducer. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash and any sealed action. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **Seals.** There are no path seals (frozen or append-only JSON subtrees) and no seal on a page's own reducers. Two bindings are sealed: a protected repository's program ([protected merges](PROTECTED_MERGES.md)) and an effects program bound with `bindLogEffects`. While its rule stands nobody replaces that reducer; an owner of the page can end the rule. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash and any sealed action. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
 - **History admission schedules.** There are none: a page log's writes become final through its settlement signers' anchor statements, so there is no separate signed frontier to close.
 - **Settlement consensus.** There is none on the page log. Replayable query witnesses are not on the page log either; sealed external effects are (see [state models](STATE_MODELS.md)).
 

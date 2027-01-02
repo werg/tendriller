@@ -44,6 +44,7 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/assistant-publishing.ts', new Set(['@chronolog/peer-session/log-service'])],
   // What a page log starts with, whoever makes it: its groups (types only) and its first keyrings
   ['contract/page-groups.ts', new Set(['@chronolog/peer-session/log-service'])],
+  ['contract/page-rules.ts', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/first-keyrings.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // Reducer dry runs load a module as the page log runs programs
   ['contract/source-tools.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],

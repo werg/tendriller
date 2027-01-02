@@ -62,11 +62,11 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
     return {
       id,
       signal: ac.signal,
-      // The page log's authority, as `session.can(capability, principal)` answers it
-      can(capability: string, author: string): boolean {
-        const entry = members[author];
+      // The page log's authority, as `session.can(word, { who })` answers it
+      can(word: string, { who = id }: { readonly who?: string } = {}): boolean {
+        const entry = members[who];
         if (!entry || entry.removed) return false;
-        return capability === 'write' ? Boolean(entry.writer || entry.administrator) : capability === 'read' ? Boolean(entry.reader || entry.writer) : false;
+        return word === 'write' ? Boolean(entry.writer || entry.administrator) : word === 'read' ? Boolean(entry.reader || entry.writer) : false;
       },
       signals: {
         async send(topic: string, payload: unknown, { ttlMs = 20_000, to }: { ttlMs?: number; to?: string } = {}): Promise<void> {

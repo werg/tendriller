@@ -25,7 +25,7 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock, type PaletteItem } from './dock.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
@@ -792,6 +792,7 @@ const boot = async () => {
   let createDesktopSnapshotReader!: Runtime['createDesktopSnapshotReader'];
   let joinWindowGroup!: Runtime['joinWindowGroup'];
   let joinProcessGroup!: Runtime['joinProcessGroup'];
+  let processGroupRoot!: Runtime['processGroupRoot'];
   let shellWarmer: ReturnType<typeof CreateShellWarmer> | null = null;
   let prefetchProcess: ReturnType<typeof CreateProcessPrefetcher> | null = null;
   let lastWelcomeVfsKey: string | null = null;
@@ -3779,7 +3780,7 @@ const boot = async () => {
       sessionRuntimePromise,
     ]);
     ({
-      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
+      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup, processGroupRoot,
       slimProcessRecord, localProcessBranch, localVfsAdapter,
       createProcessPrefetcher, createShellWarmer, createVmHubController,
       mountStoppedNotice, mountNameHome, mountProcessScrubber,

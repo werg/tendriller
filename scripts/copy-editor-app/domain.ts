@@ -46,13 +46,13 @@ interface CopyQueryView {
  * inside QuickJS-NG on every replica (browser, native agent, and opt-in hosted MCP).
  */
 const copyEditorProgramSource = `
-function isWriter(ctx, author) {
-  return ctx.can('writer', author);
+function isWriter(ctx, tx) {
+  return tx.guest === undefined && ctx.can('write');
 }
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (!isWriter(ctx, tx.author)) return { ok: false, code: 'writer_required' };
+    if (!isWriter(ctx, tx)) return { ok: false, code: 'writer_required' };
     if (!tx.payload || typeof tx.payload.command !== 'string' || !Object.hasOwn(tx.payload, 'arguments')) return { ok: false, code: 'invalid_command' };
     const input = { ...tx.payload.arguments, action: tx.payload.command };
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };

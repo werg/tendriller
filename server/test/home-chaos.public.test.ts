@@ -494,7 +494,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       expect((await backup({action:'open-hosted',enrollment,publicKey:ownerDevice.publicKeyHex})).status).toBe(404);
       expect(await (await req(api,{headers})).json()).toMatchObject({hosted:false,passkey:false});
       // An approval-required Home keeps its recovery private: no account or passkey copies
-      await app.setAdmissionMode('approval');
+      await app.approveNewcomers('unnamed');
       expect(await (await req(api,{headers})).json()).toMatchObject({accountStorage:false,passkeyStorage:false,hosted:false,passkey:false});
       expect((await backup({action:'save-hosted',enrollment,seed:bytesToHex(seed)})).status).toBe(403);
     } finally {seed.fill(0);kit.signingSeed.fill(0);kit.wrapSecretKey.fill(0);await app.close();}

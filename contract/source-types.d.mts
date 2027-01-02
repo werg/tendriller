@@ -1,6 +1,7 @@
-import type { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session';
+import type { Approver, GitIdentity } from '@chronolog/peer-session';
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { LogContent } from '@chronolog/peer-session/log-service';
+import type { PageApproval } from './page-rules.ts';
 import type { PrivateReleasesState } from './private-publication.ts';
 /**
  * A page log session as the repository uses it: the page's content, its topic queries and writes,
@@ -23,8 +24,7 @@ export interface SourceSession {
     readonly operationId?: string;
     materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
   }>;
-  approval?(): ApprovalRule | null | Promise<ApprovalRule | null>;
-  setApproval?(rule: ApprovalRule | null, options?: { readonly approved?: Approver }): Promise<void>;
+  askFirst?(at: string, ask: PageApproval | null, options?: { readonly approved?: Approver }): Promise<unknown>;
   approvalObject?(what: ApprovalObject): Promise<Uint8Array | null>;
   readonly operations?: { get?(operationId: string): Promise<{ materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }> } | null | undefined> };
   readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
@@ -57,8 +57,10 @@ export interface SourceState {
   readonly privateLog: boolean;
   readonly paranoid: boolean;
   readonly canPush: boolean;
-  readonly approval: ApprovalRule | null;
+  readonly approval: PageApproval | null;
   readonly guarded: boolean;
+  /** The rule beside them all: which log a name stands for, that a repository's program may follow. */
+  readonly sharedApproval: PageApproval | null;
 }
 /** The page log's public releases: its branches, their read policies, and who lands on which. */
 export interface SourceReleases {
@@ -186,16 +188,18 @@ export interface MergeReview {
   readonly treeHash: string;
 }
 export interface SourceApprovalStatus {
-  readonly rule: ApprovalRule | null;
+  readonly rule: PageApproval | null;
   readonly guarded: boolean;
+  /** What all protected repositories of the page share; changing it takes an approval too. */
+  readonly shared: PageApproval | null;
 }
 export interface SourceRepo {
   repositories(): Promise<readonly string[]>;
   repositoryInfo(): Promise<SourceState>;
   sealProgram(): Promise<boolean>;
   approval(): Promise<SourceApprovalStatus>;
-  protectMain(options: { readonly origin: string; readonly need?: 1 | 2; readonly approved?: Approver }): Promise<ApprovalRule | null>;
-  unprotectMain(options?: { readonly approved?: Approver }): Promise<ApprovalRule | null>;
+  protectMain(options: { readonly origin: string; readonly need?: 1 | 2; readonly approved?: Approver }): Promise<PageApproval | null>;
+  unprotectMain(options?: { readonly approved?: Approver }): Promise<PageApproval | null>;
   mergeReview(branch: string): Promise<MergeReview>;
   mergeMain(review: MergeReview, options?: { readonly approved?: Approver; readonly operationId?: string }): Promise<SourcePushResult>;
   approvalObject(what: ApprovalObject, review?: MergeReview): Promise<Uint8Array | null>;

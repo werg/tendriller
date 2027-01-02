@@ -122,7 +122,7 @@ test('private repositories bind separately and an approval guards only its named
   await assert.rejects(createSourceRepo(session, { topic: 'notes' }).init(), { code: 'source_topic_invalid' });
 
   // Chronolog 0.4 log-level approval guards repo.admin's default branch without affecting primary
-  await app.setApproval({ origin, on: ['topic:repo.admin'] }, { approved: approvedBy(passkey, origin) });
+  await app.askFirst('repo.admin', { origin }, { approved: approvedBy(passkey, origin) });
   const proposed = await admin.commit({ ref: 'review', files: { 'README.md': 'first' }, message: 'Propose' });
   assert.equal(proposed.outcome, 'updated');
   assert.equal(await admin.resolve('main'), null);

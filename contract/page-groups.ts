@@ -8,11 +8,12 @@
 //
 // A group is the topic of its label with everything below it (`journal`, `journal/drafts`): the
 // log's genesis seals that for the group's own key group (`settings.journal.readers`), and grants
-// on the key group (`keys:<group>`, below a cut of the page's inheritance) say who holds it. Names
+// on the key group (`keys:<group>`, where a rule lets nothing from the page in) say who holds it. Names
 // of topics and the grants are public metadata on the log; contents are not. The log's creator
 // governs it, so it reads and keys every group.
 
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
+import { onlyItsReaders } from './page-rules.ts';
 
 /** A grant on a key group. */
 export interface KeyGroupGrant {
@@ -83,7 +84,7 @@ export const keysTarget = (group: string): string => `keys:${group}`;
 
 /**
  * Who holds a declared group's keys, as the grants on its key group (Chronolog's authority model:
- * the page's inheritance is cut at `keys:<group>`, so only grants there, and governing the page,
+ * a rule at `keys <group>` (`onlyHere`) lets only grants there, and governing the page,
  * give `read`). `null`: no cut, so every member that reads the page reads the group.
  * - `owner`: the page's owners read it as governors, and its owner accounts (`grp:owners`) whatever
  *   the owner grant; their passkey keyrings, Home's keyring and the central access keyring are
@@ -125,7 +126,7 @@ export function logGroupPolicy(
 export function groupPolicyAssertions(group: string, policy: KeyGroupPolicy): AuthorityAssertion[] {
   if (policy === null) return [];
   const target = keysTarget(group);
-  return [{ relation: 'target_policy', target, inherit: false }, ...policy.map(g => ({ relation: 'grant' as const, subject: g.subject, role: g.role, target }))];
+  return [onlyItsReaders(group), ...policy.map(g => ({ relation: 'grant' as const, subject: g.subject, role: g.role, target }))];
 }
 
 /**

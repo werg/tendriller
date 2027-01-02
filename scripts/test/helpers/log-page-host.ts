@@ -224,7 +224,7 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
 export const imports = {
   'app/notes': `export default {
     reduce(state, tx, ctx) {
-      if (!ctx.can('writer', tx.author)) return { ok: false, code: 'writer_required' };
+      if (!ctx.can('write')) return { ok: false, code: 'writer_required' };
       const notes = Array.isArray(state) ? state : [];
       if (tx.payload?.command !== 'add') return { ok: false, code: 'unknown_command' };
       return { ok: true, state: [...notes, { text: String(tx.payload.arguments.text), by: tx.author.slice(0, 8) }] };

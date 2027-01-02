@@ -7,6 +7,7 @@
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import { authorityStateOf, can, lacksOf, principalOfSubject } from '@chronolog/peer-session';
+import { pageQuorum, type PageQuorum } from '../contract/page-rules.ts';
 import { ANYONE, PAGE, SIGNED_IN, accountSubject } from './log-primitives.ts';
 import type { AuthorityRegisters, LogApplicationSession } from './log-primitives.ts';
 
@@ -113,14 +114,17 @@ export function guestWritesOf(regs: Registers): { readonly who: 'anyone' | 'sign
   return { who, targets: [...new Set(below.filter(g => g.subject === (who === 'anyone' ? ANYONE : SIGNED_IN)).map(g => g.target))].sort() };
 }
 
+/** The page's quorum (`pageQuorum`): several people agree to who owns and administers it. Null: one does it alone. */
+export const quorumOf = (app: LogApplicationSession): PageQuorum | null => pageQuorum(registersOf(app));
+
 /**
- * Submit authority assertions as one fact. A refusal throws its code; under a quorum
- * (`AUTHORITY_QUORUM_REQUIRED`) the error carries the assertions, so `governed` proposes them whole.
+ * Submit authority assertions as one fact. A refusal throws its code; where a rule asks others to agree
+ * (`AUTHORITY_RULE_ASKS`) the error carries the assertions and the rules, so `governed` proposes them whole.
  */
 export async function submitAssertions(app: LogApplicationSession, assertions: readonly AuthorityAssertion[]): Promise<void> {
   if (assertions.length === 0) return;
   const res = await app.session.submitAuthority(assertions);
-  if (res.ok !== true) throw Object.assign(Error(`${res.code}: ${res.reason ?? ''}`), { code: res.code, ...(res.code === 'AUTHORITY_QUORUM_REQUIRED' ? { assertions } : {}) });
+  if (res.ok !== true) throw Object.assign(Error(`${res.code}: ${res.reason ?? ''}`), { code: res.code, ...(res.code === 'AUTHORITY_RULE_ASKS' ? { assertions, rules: res.rules ?? [], ...(res.together ? { together: true } : {}) } : {}) });
 }
 
 /**
@@ -260,7 +264,7 @@ export async function setOwnerGrant(app: LogApplicationSession, role: string): P
  */
 export async function nameInvitedAccounts(app: LogApplicationSession, { signInGives = signedInRoleOf(registersOf(app)) }: { readonly signInGives?: string | null } = {}): Promise<string[]> {
   const regs = registersOf(app);
-  if (!regs?.invites.size || !app.can('admit') || app.admissionMode === 'approval') return [];
+  if (!regs?.invites.size || !app.can('admit') || app.approvesNewcomers !== null) return [];
   const rank = (role: string): number => ROLE_ORDER.indexOf(role), given = app.can('bind') ? ['admin', 'writer', 'reader'] : ['writer', 'reader'];
   const members = new Map(app.members().map(m => [m.principalHex, m.accountId]));
   const roles = new Map<string, string>();

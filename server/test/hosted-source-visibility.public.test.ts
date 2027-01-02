@@ -10,7 +10,7 @@ const PRIVATE_APP = { '/': { readers: { group: GROUP } } };
 async function storedAs(settings: object, registeredGroups: string[] = []) {
   const stored: object[] = [];
   const session = hostedSourceSession({
-    genesis: { settings }, admissionMode: 'open', publicKeyHex: 'key', can: () => true,
+    genesis: { settings }, approvesNewcomers: null, publicKeyHex: 'key', can: () => true,
     session: {
       authority: { latest: () => ({ registers: { groups: new Map(registeredGroups.map(g => [g, {}])), bindings: new Map() } }) },
       publishContent: async () => {},

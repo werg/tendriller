@@ -108,10 +108,6 @@ import { applyRls } from 'chronolog/rls';
 const DIMS = ${d};
 const ALLOW_SHARED = ${allowSharedEdits ? 'true' : 'false'};
 
-function hasCap(ctx, cap, actor) {
-  return ctx.can(cap, actor);
-}
-
 function fnv1a32(str) {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
@@ -200,8 +196,8 @@ export default {
     const cur = state && typeof state === 'object' ? state : { dbRoot: null, initialized: false, dims: DIMS };
     const input = tx.payload;
     if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_input' };
-    const isAdmin = hasCap(ctx, 'administrator', tx.author);
-    const isWriter = isAdmin || hasCap(ctx, 'writer', tx.author);
+    const isAdmin = ctx.can('bind');
+    const isWriter = tx.guest === undefined && ctx.can('write');
 
     if (input.action === 'initialize') {
       if (!isAdmin && !isWriter) return { ok: false, code: 'writer_required' };

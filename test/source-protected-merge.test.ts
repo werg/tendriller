@@ -1,6 +1,6 @@
-// End-to-end verification of Tendriller's unified protected-merge source flow (`setApproval` +
+// End-to-end verification of Tendriller's unified protected-merge source flow (`askFirst` +
 // Chronolog approval window):
-//   1. `repo.protectMain({ origin })` sets a Chronolog `setApproval` rule guarding `topic:source`.
+//   1. `repo.protectMain({ origin })` sets a Chronolog `askFirst` rule at the `source` topic.
 //   2. Direct pushes to `main` are refused (`source:approval_required`), while proposal branches stay writable.
 //   3. `repo.mergeReview('review')` returns `{ base, baseRevision, head, treeHash }`.
 //   4. `testApprovalWindow({ origin, object: what => repo.approvalObject(what, review) })` runs
@@ -24,7 +24,7 @@ import { createSourceRepo, gitObjectSha } from '../contract/source.ts';
 import type { SourceSession } from '../contract/source-types.d.mts';
 import { sourceExtensions } from '../session/log-source.ts';
 
-test('protected source merges use Chronolog setApproval + approval window with verified Git objects', { timeout: 60_000 }, async t => {
+test('protected source merges use Chronolog askFirst + approval window with verified Git objects', { timeout: 60_000 }, async t => {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity();
@@ -52,8 +52,7 @@ test('protected source merges use Chronolog setApproval + approval window with v
     content: app.content,
     query: (topic, input) => app.query(topic, input),
     submit: params => app.submit(params),
-    approval: () => app.approval(),
-    setApproval: (rule, options) => app.setApproval(rule, options),
+    askFirst: (places, how, options) => app.askFirst(places, how, options),
     approvalObject: what => app.approvalObject(what),
     extensions: {
       call: async (name, args = []) => {
@@ -76,9 +75,9 @@ test('protected source merges use Chronolog setApproval + approval window with v
   });
   assert.ok(baseCommit.commitSha);
 
-  // Protect main via Chronolog setApproval
+  // Protect main via Chronolog askFirst
   const rule = await repo.protectMain({ origin });
-  assert.deepEqual(rule, { origin, on: ['topic:source'] });
+  assert.deepEqual(rule, { origin });
   assert.equal((await repo.approval()).guarded, true);
   assert.equal((await repo.repositoryInfo()).guarded, true);
 
@@ -149,7 +148,7 @@ test('protected source merges use Chronolog setApproval + approval window with v
   await assert.rejects(repo.mergeMain(review, { approved: staleWin.approver }), /source:review_changed/u);
 
   // Removing protection requires passkey approval
-  await assert.rejects(repo.unprotectMain(), { code: 'APPROVAL_REQUIRED' });
+  await assert.rejects(repo.unprotectMain(), { code: 'AUTHORITY_RULE_ASKS' });
   const unprotectWin = testApprovalWindow({
     origin,
     passkey: 1,

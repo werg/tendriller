@@ -16,8 +16,8 @@ export default {
   reduce(state, tx, ctx) {
     const input = tx.payload || {};
     const cur = state || { dbRoot: null, initialized: false };
-    const isAdmin = typeof ctx?.can === 'function' ? ctx.can('administrator', tx.author) : false;
-    const isWriter = isAdmin || (typeof ctx?.can === 'function' ? ctx.can('writer', tx.author) : true);
+    const isAdmin = typeof ctx?.can === 'function' ? ctx.can('bind') : false;
+    const isWriter = isAdmin || (typeof ctx?.can === 'function' ? ctx.can('write') : true);
 
     if (input.action === 'migrate') {
       if (!isAdmin) return { ok: false, code: 'admin_required' };

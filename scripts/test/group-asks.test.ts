@@ -2,6 +2,7 @@
 // answers: from Home, as the page's Home keyring with no device of the page open, or on the page.
 // The page is as an agent makes one for its owner: it administers the page, and holds neither the
 // `source` group (the page's source and what stands below it) nor the `private` one (`agents: false`).
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -102,7 +103,7 @@ async function ownersHome(t: TestContext, host: ReturnType<typeof pageHost>, bui
     const sub = url.pathname.split(`/_tendril/account/t/${PAGE_ID}/log/`)[1];
     if (sub === 'access') {
       const registers = await host.service.authorityRegisters(present(host.logId));
-      return Response.json({ logId: host.logId, admissionMode: registers.admissionMode, homeLinked: host.homeSeal !== null });
+      return Response.json({ logId: host.logId, approvesNewcomers: approvesNewcomers(registers), homeLinked: host.homeSeal !== null });
     }
     if (sub === 'home-seal') return Response.json({ seal: host.homeSeal });
     return pageFetch(new URL(`_tendril/log/${sub}${url.search}`, BASE), { method: init.method, headers: init.headers, body: init.body });

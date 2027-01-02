@@ -1,13 +1,15 @@
 // Removing one of the person's own devices from Home and from every page of theirs
 // (session/log-home-removal.ts): two devices of one account, several pages, a host that notes which
 // browser holds which key, and pages that do not answer.
+import { agreedTo } from '../../session/log-approval.ts';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LogApplicationSession, LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity,
   connectLogService, createLogServiceHandler, decodeLogValue, encodeLogWire,
 } from '@chronolog/peer-session/log-service';
-import { bytesToHex, deviceSubjectOf, hexToBytes, membersOf, pageRoleOf, principalOfSubject, type PrincipalId } from '@chronolog/peer-session';
+import { agree, approvedFirst, bytesToHex, deviceSubjectOf, hexToBytes, membersOf, pageRoleOf, principalOfSubject, ruleStatement, type PrincipalId } from '@chronolog/peer-session';
 import { HOME_INBOX_ENTRY, deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.ts';
 import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, retireHomeKeyrings } from '../../session/log-home-keyring.ts';
 import { accountSubject, registersOf } from '../../session/log-grants.ts';
@@ -84,7 +86,7 @@ function account({ central = false } = {}) {
       const keys = [...membersOf(genesis, regs)];
       const list = regs.sources?.get('home');
       return {
-        logId, private: regs.groups.size > 0, admissionMode: regs.admissionMode,
+        logId, private: regs.groups.size > 0, approvesNewcomers: approvesNewcomers(regs),
         homeLinked: Boolean(seal.seal && keys.includes(principalOfSubject(deviceSubjectOf(seal.seal.keyring)))),
         homeSeal: seal.hint(),
         homeDelegation: list ? { sourceLogId: (list.record as { logId?: string } | undefined)?.logId ?? null, cutTimeMs: Math.max(0, ...Object.values(list.lost ?? {})) } : null,
@@ -577,7 +579,7 @@ test('“no, only I have them” leaves the code as it is, and it opens Home aft
 test('a stranger who came in with the code leaves with it, one’s own device that did stays', { timeout: 200_000 }, async () => {
   const seed = 'c'.repeat(64), { world, laptop, phone } = await twoWithCode(seed, LAPTOP);
   // A Home that approves every device: signing in lets nobody in, the code does
-  assert.equal((await laptop.app.session.submitAuthority([{ relation: 'admission_mode', mode: 'approval' }, { relation: 'approval_scope', scope: 'every' }])).ok, true);
+  assert.equal((await laptop.app.session.submitAuthority([ruleStatement(approvedFirst('every'))])).ok, true);
   const [mine, theirs] = [await openHome(world, TABLET), await openHome(world, 'e'.repeat(32))];
   for (const device of [mine, theirs]) await device.methods['homeRecovery.open'](seed);
   await until(async () => { await laptop.app.sync(); return ((await laptop.methods['homeRemoval.code']()) as { through: unknown[] }).through.length === 2; }, 'both to be told of');
@@ -594,7 +596,7 @@ test('where several people approve, taking back one’s own compromised code sti
   const other = await openOn(world.pages.get(HOME_ID)!, { account: 'acct:partner', browser: null }, { identity: partner });
   await until(async () => { await phone.app.sync(); return phone.app.members().some(m => m.accountId === 'acct:partner'); }, 'the partner in Home');
   await phone.app.confirmDevice(other.app.id);
-  await phone.app.setQuorum({ gated: ['anchor', 'govern'], need: 2, approvers: 'holders:govern' });
+  await phone.app.rule(agreeOnAccess());
   await phone.app.sync();
   // Under Chronolog 0.4 (AUTHORITY_MODEL §3), revoking one's own recovery keyring and own device
   // requires no quorum capability, so a compromised code is stopped immediately and Home rotates secrets.
@@ -602,6 +604,9 @@ test('where several people approve, taking back one’s own compromised code sti
   assert.deepEqual([removed.done, removed.home.state, world.state.inbox === inbox], [true, 'done', false]);
   assert.equal(await backWith(world, seed), null);
 });
+
+/** Two people agree on who owns and administers the page, and on a new keyring for one's own unless `renew`. */
+const agreeOnAccess = ({ renew = false } = {}) => ({ at: '/', may: ['anchor', 'govern', ...(renew ? [] : ['renew'])], ways: [agree({ of: ['has:govern'], need: 2 })] });
 
 /**
  * Home and one private page where the owner and a partner have to agree on who governs (`need: 2`), with a page
@@ -626,7 +631,7 @@ async function quorumPage(more: string[] = [], { named = false, renew = false } 
   const partner = await openOn(page, { account: 'acct:partner', browser: null }, { identity: createLogIdentity(), privateLog: true });
   await until(async () => { await mine.app.sync(); return mine.app.members().some(m => m.accountId === 'acct:partner'); }, 'the partner on the page');
   await mine.app.confirmDevice(partner.app.id);
-  await mine.app.setQuorum({ gated: ['anchor', 'govern'], need: 2, approvers: 'holders:govern', ...(renew ? { renewOwnKeyrings: true as const } : {}) });
+  await mine.app.rule(agreeOnAccess({ renew }));
   await add(mine.app, 'before');
   await phone.app.sync();
   const logId = present(page.logId);
@@ -664,7 +669,7 @@ test('where several people approve, the old Home key goes at once and Home manag
 
   // One proposal, whose secret Home keeps, and whose yes of the owner counts already
   const proposals = await asked();
-  assert.deepEqual(proposals.map(p => [p.endorsements, describeAssertions(p.assertions)]), [[1, ['Let a new Home key manage this page as owner']]]);
+  assert.deepEqual(proposals.map(p => [agreedTo(p), describeAssertions(p.assertions)]), [[1, ['Let a new Home key manage this page as owner']]]);
   const waiting = present(present(directory().proposed)[logId]).secret;
   const seal = present(page.seal.seal);
   assert.notEqual(seal.keyring, oldKeyring);
@@ -679,7 +684,7 @@ test('where several people approve, the old Home key goes at once and Home manag
   assert.deepEqual([access.managedByHome, access.awaitsApproval], [true, true]);
   assert.ok(((await phone.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment, 'it acts before the new key has its rights');
 
-  assert.equal((await partner.app.endorse(proposals[0].proposalId)).applied, true);
+  assert.equal((await partner.app.voice(proposals[0].proposalId, 'yes')).applied, true);
   // The next opening of Home sees it by itself
   await phone.app.close();
   const reopened = await openHome(world, PHONE, phone.store);
@@ -716,7 +721,7 @@ test('where several people approve, a new Home key they do not confirm is report
   const [second, ...more] = await asked();
   const now = () => (reopened.app.topic('access') as { proposed?: Record<string, { secret: string }> }).proposed?.[logId]?.secret;
   assert.deepEqual([second && second.proposalId !== first.proposalId, more.length, now(), await reason()], [true, 0, kept, ['relink']]);
-  assert.equal((await partner.app.endorse(second.proposalId)).applied, true);
+  assert.equal((await partner.app.voice(second.proposalId, 'yes')).applied, true);
   await reopened.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
   assert.deepEqual(((await reopened.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, []);
 });
@@ -760,7 +765,7 @@ test('where several people approve, another removal while the new Home key waits
   assert.equal(after.length, 1, JSON.stringify({ before: before.proposalId, proposer, after: after.map(p => [p.proposalId, p.proposer, p.proposedAtMs]) }));
   assert.notEqual(after[0].proposalId, before.proposalId);
   assert.notEqual(present(directory().proposed)[logId].secret, kept);
-  assert.equal((await partner.app.endorse(after[0].proposalId)).applied, true);
+  assert.equal((await partner.app.voice(after[0].proposalId, 'yes')).applied, true);
   for (const device of [laptop, tablet.home]) {
     const removal = ((await phone.methods['homeRemoval.state']()) as { removals: Array<{ device: string }> }).removals.find(r => r.device === device.app.id);
     if (removal) await phone.methods['homeRemoval.continue'](device.app.publicKeyHex);
@@ -784,8 +789,8 @@ test('where several people approve, Home closed at any moment finishes with one 
     const again = await openHome(world, PHONE, phone.store);
     if (((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals.length) await again.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
     const [proposal, ...more] = await asked();
-    assert.deepEqual([proposal?.endorsements, more.length], [1, 0], `closed after ${last} requests`);
-    assert.equal((await partner.app.endorse(proposal.proposalId)).applied, true);
+    assert.deepEqual([proposal && agreedTo(proposal), more.length], [1, 0], `closed after ${last} requests`);
+    assert.equal((await partner.app.voice(proposal.proposalId, 'yes')).applied, true);
     await again.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
     assert.deepEqual(((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, [], `closed after ${last} requests`);
     const regs = await registers();

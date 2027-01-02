@@ -47,10 +47,10 @@ const KEY_RE = /^[A-Za-z0-9_-]{40,64}$/u;
 export default {
   reduce(
     state: PageConnectionsState | null | undefined,
-    tx: ReducerTx<CommandPayload | undefined>,
+    tx: ReducerTx<CommandPayload | undefined> & { readonly guest?: unknown },
     ctx: ReducerContext,
   ) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     if (tx.payload?.command !== 'setPageConnectionKey') return { ok: false, code: 'unknown_command' };
     const input = tx.payload.arguments;
     const checked = validate(schema, input);

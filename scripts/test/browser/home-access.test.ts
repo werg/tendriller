@@ -42,7 +42,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
         central: string;
         members: Array<Record<string, unknown>>;
         requests: Array<Record<string, unknown>>;
-        quorum: unknown;
+        quorum: { threshold: number; renewOwnKeyrings?: boolean } | null;
         covers?: boolean;
         follows: Record<string, unknown> | null;
       } = {
@@ -70,7 +70,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
             if (name === 'homeCentral.set') { state.central = args[0] ? 'on' : 'off'; return {}; }
             if (name === 'homePages.access') return {
               logId: 'f'.repeat(64),
-              admissionMode: 'attested',
+              approvesNewcomers: null,
               managedByHome: true,
               central: { state: state.central, onLog: true },
               requests: state.requests,
@@ -87,10 +87,10 @@ test('Home shows who holds access to each page, removes a device and switches ce
             if (name === 'homePages.central') { state.central = args[1] ? 'on' : 'off'; return {}; }
             if (name === 'homePages.approve' || name === 'homePages.decline') { state.requests = state.requests.filter(r => r.publicKey !== args[1]); return true; }
             if (name === 'governance.state') return {
-              quorum: state.quorum,
+              quorum: state.quorum && { need: state.quorum.threshold, renewOwnKeyrings: state.quorum.renewOwnKeyrings === true },
               settings: state.quorum,
               coversAdministrators: state.covers !== false,
-              approvers: state.quorum ? ['account:me@example.test', 'account:boss@example.test'] : [],
+              approvers: state.quorum ? ['acct:me@example.test', 'acct:boss@example.test'] : [],
               approver: true,
               canManage: true,
               proposals: [],
@@ -102,7 +102,7 @@ test('Home shows who holds access to each page, removes a device and switches ce
                 { accountId: 'agent:x', subject: 'agent', administrator: true },
               ],
             };
-            if (name === 'governance.setQuorum') { state.quorum = args[0]; state.covers = win.coversNext ?? true; return { proposed: null }; }
+            if (name === 'governance.setQuorum') { state.quorum = args[0] as typeof state.quorum; state.covers = win.coversNext ?? true; return { proposed: null }; }
             throw Error(`unexpected ${name}`);
           },
         },
@@ -297,7 +297,7 @@ test('an agent asks to publish and read a page: Home says what it would read, ke
           call: async (name: string, args: unknown[]) => {
             win.calls.push([name, ...args]);
             if (name === 'homeDevices.roster') return { accounts: [], pages: [] };
-            if (name === 'homePages.access') return { logId: 'f'.repeat(64), admissionMode: 'attested', managedByHome: true, central: { state: 'off' }, requests: [], members: [] };
+            if (name === 'homePages.access') return { logId: 'f'.repeat(64), approvesNewcomers: null, managedByHome: true, central: { state: 'off' }, requests: [], members: [] };
             if (name === 'homePages.asks') return asks;
             if (name === 'homePages.answerAsk') {
               attempts += 1;

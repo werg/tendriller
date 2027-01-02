@@ -184,7 +184,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
     description: 'Set who reads and writes a published UI branch (the `branch_policy` register of the page log; administrators). `read.groups` restricts reads to verified org groups (`github-org:<org>`, `github-team:<org>/<team>`, `google-domain:<domain>`), which the host attests per member and refreshes when membership changes.',
     inputSchema: object({
       branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
-      policy: { type: 'object', description: '{ kind?, owner?, label?, description?, read?: { mode: all|members|restricted, keys?, accounts?, links?, groups?, hidden? }, write?: { mode: admins|publishers|restricted, keys?, scopes?, allowOwnerAccount? } }' },
+      policy: { type: 'object', description: '{ kind?, owner?, label?, description?, read?: { mode: all|members|restricted, keys?, accounts?, links?, groups?, hidden? }, write?: { mode: bind|restricted } }' },
       operationId,
     }, ['branch', 'policy', 'operationId']),
     run: (repo, args) => {

@@ -39,6 +39,8 @@ export {
   type AuthorityRegisters,
 } from '@chronolog/peer-session';
 
+import { approvesNewcomers, type RuleRegisters } from '../../contract/page-rules.ts';
+
 type Grants = Pick<AuthorityRegisters, 'grants' | 'timeMs'>;
 
 /** Whether a grant still holds at the registers' authority time. */
@@ -128,8 +130,8 @@ export function accountPageRole(regs: Pick<AuthorityRegisters, 'grants' | 'timeM
  * the request of a signed-in device names its account and not the invitation's role, so only an
  * invitation to write, which is what an approval gives, is joined that way.
  */
-export function inviteSignsIn(genesis: Pick<DomainLogGenesis, 'grants'>, regs: Grants & Pick<AuthorityRegisters, 'admissionMode'>, inviteRole: string): boolean {
-  if (regs.admissionMode === 'approval') return inviteRole === 'writer';
+export function inviteSignsIn(genesis: Pick<DomainLogGenesis, 'grants'>, regs: Grants & RuleRegisters, inviteRole: string): boolean {
+  if (approvesNewcomers(regs) !== null) return inviteRole === 'writer';
   const base = strongestRole(pageGrantsTo(regs, SIGNED_IN)) ?? genesis.grants.find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null;
   return base === null || (inviteRole === base || inviteRole === 'owner' || inviteRole === 'admin' || base === 'reader');
 }
@@ -171,8 +173,8 @@ export function pageMembers(genesis: DomainLogGenesis, regs: AuthorityRegisters)
   return out;
 }
 
-/** Paranoid mode on the page log: signed-in devices wait for approval (`admission_mode` `approval`). */
-export const registersParanoid = (regs: Pick<AuthorityRegisters, 'admissionMode'>): boolean => regs.admissionMode === 'approval';
+/** Paranoid mode on the page log: signed-in devices wait for approval (`approvesNewcomers`). */
+export const registersParanoid = (regs: RuleRegisters): boolean => approvesNewcomers(regs) !== null;
 
 /** The browser accounts taking part in the page (members holding a page role), for "Shared with you". */
 export function memberAccountIds(genesis: DomainLogGenesis, regs: AuthorityRegisters): Set<string> {

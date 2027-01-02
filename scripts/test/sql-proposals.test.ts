@@ -68,7 +68,7 @@ function topicSession(session: ReturnType<typeof pageClient>): TopicSession {
 async function fixture(t: TestContext, requiredApprovals = 1) {
   const review = sqlProposals({ workflowConfig: { definition: {
     initialState: 'proposed', states: ['proposed', 'approved', 'rejected'],
-    transitions: [{ name: 'approve', from: 'proposed', to: 'approved', roles: ['administrator'], requiredApprovals }],
+    transitions: [{ name: 'approve', from: 'proposed', to: 'approved', roles: ['govern'], requiredApprovals }],
   } } });
   const host = pageLogHost();
   t.after(() => host.close());

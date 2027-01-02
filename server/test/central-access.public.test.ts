@@ -143,7 +143,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect((on.body.offer as { keyring: string }).keyring).not.toBe(offer.keyring);
 
       // Paranoid pages keep no key at the host
-      await owner.setAdmissionMode('approval');
+      await owner.approveNewcomers('unnamed');
       expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
       expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'paranoid' });
     } finally {
@@ -343,7 +343,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       const access = await home('access');
       expect(access.status).toBe(200);
       const summary = JSON.parse(access.body);
-      expect(summary).toMatchObject({ logId: app.logId, private: true, admissionMode: 'attested', homeLinked: false, central: { state: 'on' } });
+      expect(summary).toMatchObject({ logId: app.logId, private: true, approvesNewcomers: null, homeLinked: false, central: { state: 'on' } });
       expect(summary.members).toEqual([expect.objectContaining({ publicKey: app.id, role: 'owner', creator: true })]);
       expect((await home('access', {}, crypto.randomUUID())).status).not.toBe(200);
       expect((await home('openLog', { method: 'POST', body: '[]' })).status).toBe(404);

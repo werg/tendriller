@@ -60,7 +60,7 @@ test('an agent the owner admits holds the page key before the owner leaves; rest
   await owner.app.confirmDevice(agent.app.id);
   await owner.app.close();
   await agent.app.sync();
-  assert.ok(agent.app.can('deliver_keys'), 'the agent keys new devices');
+  assert.ok(agent.app.can('courier'), 'the agent keys new devices');
   assert.equal(pageStatus(agent.app).keyState, 'ready', 'the owner sealed the key without waiting for the admission to settle');
   await agent.app.close();
 

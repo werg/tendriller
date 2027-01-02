@@ -9,7 +9,7 @@
  * export to sync edits back into source code.
  *
  * Authority is always enforced in the Chronolog reducer (e.g. `/system/*` `vfs:admin_only` or
- * `copyTopicProgramSource({ role: 'administrator' })`), never merely by hiding UI controls.
+ * `copyTopicProgramSource({ word: 'bind' })`), never merely by hiding UI controls.
  */
 
 export const INLINE_COPY_FORMAT = 'tendriller-inline-copy/v1';
@@ -120,19 +120,19 @@ export function extractRawCopy(el: (Node & Partial<Element>) | null | undefined)
 
 /**
  * Deterministic Chronolog ES Module reducer source for a standalone copy-overrides topic.
- * Enforces `ctx.can(role, tx.author)` (default `'administrator'`) on every write, while any
+ * Asks `ctx.can(word)` (default `'bind'`, which administrators hold) on every write, while any
  * reader of the page can query the current copy map via `copy`.
  */
 export function copyTopicProgramSource({
-  role = 'administrator',
+  word = 'bind',
   maxKeys = MAX_COPY_KEYS,
   maxValueLength = MAX_COPY_VALUE_CHARS,
-}: { role?: string; maxKeys?: number; maxValueLength?: number } = {}): string {
+}: { word?: string; maxKeys?: number; maxValueLength?: number } = {}): string {
   return `
 const KEY_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_KEYS = ${Number(maxKeys) || MAX_COPY_KEYS};
 const MAX_LEN = ${Number(maxValueLength) || MAX_COPY_VALUE_CHARS};
-const REQUIRED_ROLE = ${JSON.stringify(String(role || 'administrator'))};
+const WORD = ${JSON.stringify(String(word || 'bind'))};
 
 function validKey(key) {
   return typeof key === 'string' && KEY_RE.test(key) && key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
@@ -140,7 +140,7 @@ function validKey(key) {
 
 const applicationProgram = {
   reduce(state, tx, ctx) {
-    if (!ctx || typeof ctx.can !== 'function' || !ctx.can(REQUIRED_ROLE, tx.author)) {
+    if (!ctx || typeof ctx.can !== 'function' || !ctx.can(WORD)) {
       return { ok: false, code: 'copy:admin_only' };
     }
     const payload = tx.payload;

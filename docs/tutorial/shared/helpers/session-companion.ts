@@ -265,7 +265,7 @@ const ROWS = {
 
 const implementation = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     const input = tx.payload;
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, code: 'invalid_input' };
     const run = Object.prototype.hasOwnProperty.call(actions, input.action) ? actions[input.action] : null;
@@ -326,7 +326,7 @@ const applicationProgram = {
     }
     const payload = { ...request.arguments, action: request.command };
     if (payload.action === 'sessionControl') {
-      if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+      if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
       const action = request.arguments.action;
       const text = { pause: 'Please pause after the current step and wait for me.', resume: 'Please resume the work.', stop: 'Please stop: finish the current step safely, then end the work.', status: 'What are you doing right now?' }[action];
       if (!text) return { ok: false, code: 'invalid_control' };

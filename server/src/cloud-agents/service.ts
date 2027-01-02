@@ -19,6 +19,7 @@ import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
 import { randomB32, sha256Hex, TENDRIL_ID_RE } from "../ids";
 import { accountPageRole, administers, openReads, openRolesOf, openWrites } from "../log-authority";
+import { approvesNewcomers } from "../../../contract/page-rules.ts";
 import { logServiceHost, pageLogId, pageLogParanoid, pageLogRegisters } from "../log-service";
 import { bytesToHex } from "../mcp-crypto";
 import { computeHostedAiUnits } from "../page-ai/pricing";
@@ -904,7 +905,7 @@ async function inspectPublicDemoPage(t: Tendril): Promise<PublicDemoPage | null>
   if (
     pageLogId(t) !== logId ||
     owner !== t.db.get<string | null>("owner_account", null) ||
-    authority.admissionMode === "approval" ||
+    approvesNewcomers(authority) !== null ||
     !openReads(openRolesOf(authority)) ||
     !authority.began.records.every(domain => domain.privacy.content === "public")
   ) {

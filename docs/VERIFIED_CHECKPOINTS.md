@@ -37,7 +37,7 @@ the state independently opens with `checkpoints: { trust: 'none' }`.
 
 ## Paranoid pages replay
 
-On a Paranoid page (`approval_scope: 'every'`), no checkpoints are used:
+On a Paranoid page (`approvesNewcomers: 'every'`), no checkpoints are used:
 - the service offers none;
 - owner and admin devices publish none;
 - a reader refuses one whose registers say `every`.

@@ -3,9 +3,10 @@
 // and grants `from:home/<audience>` (capped at `maxRole`, with no `@signed-in` default join role).
 // Members of Home join pages with a cryptographic seat from Home (`seatOf`); when Home removes them
 // and the page hears a newer Home root (`hearFrom`), they lose their role on the page with no host stopgap.
-// A page's own removal wins; a paranoid page (`approvalScope: 'every'`) still approves each device first;
+// A page's own removal wins; a paranoid page (`approvesNewcomers: 'every'`) still approves each device first;
 // an organization Home and its team pages follow the host's roster log (`from:roster/*`); pages an
 // agent opens follow Home before the owner's browser opens them.
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -200,7 +201,7 @@ test('a linked page follows Home\'s list: seated Home members join with Home\'s 
           role: r.role ?? accountRoleOf(regs, r.accountId) ?? signedInRoleOf(regs),
         }));
         return Response.json({
-          logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: signedInRoleOf(regs),
+          logId, approvesNewcomers: approvesNewcomers(regs), members, requests, homeLinked: true, defaultJoinRole: signedInRoleOf(regs),
           homeDelegation: src ? { sourceLogId: (src.record as { logId?: string } | undefined)?.logId ?? null, maxRole: 'admin', cutTimeMs: Math.max(0, ...Object.values(src.lost ?? {})), grants: 0 } : null,
         });
       }
@@ -304,11 +305,10 @@ test('a paranoid page follows Home through its members, with no host moving it',
   const laptop = await openPage('acct:owner', laptopStore);
   const admission = admissionExtensions(laptop.app).methods;
   await admission['admission.paranoid'](true);
-  await laptop.app.setApprovalScope('every');
-  assert.equal(laptop.app.admissionMode, 'approval');
+  assert.equal(laptop.app.approvesNewcomers, 'every');
   assert.equal(homeFollowing(laptop.app).following, true);
 
-  // Under approvalScope 'every', even a seated Home member waits for approval before taking its seat
+  // Where every newcomer is approved, even a seated Home member waits for approval before taking its seat
   const friendPage = await joinBySeat(pageHost, friendHome.app, homeDevice.app, { alias: 'home', audience: 'writer', identity: friendHome.identity });
   assert.equal(friendPage.isMember(), false);
   await laptop.app.sync();

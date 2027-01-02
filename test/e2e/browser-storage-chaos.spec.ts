@@ -138,7 +138,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const sync = await session.syncWithHost();
         return {
           pushed: sync.pushedCount,
-          rewrapped: session.rewrappedTotal,
+          rewrapped: sync.rewrappedCount,
           notes: (session.getEngine('/').getTopicState('notes') as { text: string }[]).map(n => n.text).sort(),
         };
       });

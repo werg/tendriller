@@ -6,11 +6,11 @@
 // The packages are installed into a folder of their own, so nothing here has to depend on them. The app with money is not
 // in either package: its Lean sources come out of the ledger's history at the commit of that release. Needs `elan` and `cargo`.
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
 const { values } = parseArgs({ options: { ledger: { type: 'string' }, ui: { type: 'string' }, 'ledger-repo': { type: 'string' }, 'ledger-ref': { type: 'string' } } });
 const { ledger, ui, 'ledger-repo': repo, 'ledger-ref': ref } = values;
@@ -30,7 +30,7 @@ const BY_HAND = ['money.d.ts', 'approve.d.ts', 'owner.d.ts'] as const;
 const run = async (command: string, args: readonly string[], cwd: string): Promise<string> =>
   (await promisify(execFile)(command, args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout;
 
-const work = await mkdtemp(join(tmpdir(), 'vendor-verified-'));
+const work = ownedTempDir('tendriller-vendor-verified-');
 try {
   await writeFile(join(work, 'package.json'), '{"type":"module","private":true}');
   await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', `@chronolog/ledger@${ledger}`, `@chronolog/ui@${ui}`, `@chronolog/peer-session@${ui}`, 'esbuild'], work);

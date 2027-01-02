@@ -79,7 +79,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   const first = await openLogPage({ base: BASE, store: ownerStore, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.equal(first.created, true);
   assert.ok(host.logId);
-  assert.ok(first.app.isAdministrator());
+  assert.ok(first.app.can('govern'));
   assert.deepEqual(first.app.topic('notes'), []);
   const op = await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } });
   assert.equal((await op.materialized()).outcome, 'accepted');
@@ -97,8 +97,8 @@ test('the owner creates the page log, a second device of the account joins, a vi
   // Another signed-in account joins with the log's default role (writer)
   const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 });
   assert.equal(guest.joined, true);
-  assert.ok(guest.app.isWriter());
-  assert.ok(!guest.app.isAdministrator());
+  assert.ok(guest.app.can('write'));
+  assert.ok(!guest.app.can('govern'));
   await handKeys(first);
   await guest.app.caughtUp();
   await (await guest.app.write('notes', 'add', { command: 'add', arguments: { text: 'from guest' } })).finalized();
@@ -117,7 +117,7 @@ test('the owner creates the page log, a second device of the account joins, a vi
   assert.equal(listed.invites.find(i => i.inviteId === invite.inviteId)?.role, 'reader');
   const joinedState = await visitorAdmission.methods['admission.redeem'](invite.fragment);
   assert.equal(joinedState.phase, 'admitted');
-  assert.ok(visitor.app.isReader() && !visitor.app.isWriter());
+  assert.ok(visitor.app.can('read') && !visitor.app.can('write'));
   // The devices view's role words map to the log's: an administrator invite admits an admin
   const adminInvite = await ownerAdmission.methods['admission.invite']({ role: 'administrator', binding: { kind: 'open' } });
   assert.equal(adminInvite.role, 'administrator');
@@ -190,7 +190,7 @@ test('an email invite from the page: the host binds the address, and the invited
   assert.equal(boss.app.isMember(), false);
   const joined = await admissionExtensions(boss.app, { onJoined: boss.bindTopics }).methods['admission.redeem'](invite.fragment);
   assert.equal(joined.phase, 'admitted');
-  assert.ok(boss.app.isReader() && !boss.app.isWriter(), 'the invite\'s role, not the default writer role of a signed-in account');
+  assert.ok(boss.app.can('read') && !boss.app.can('write'), 'the invite\'s role, not the default writer role of a signed-in account');
   for (const s of [boss, owner]) await s.app.close();
 });
 
@@ -358,7 +358,7 @@ test('an agent granted host:manage is an admin on the log and delivers the page 
   await roles.app.sync();
   await handKeys(owner);
   await agent.app.caughtUp();
-  assert.ok(agent.app.can('admit') && !agent.app.isAdministrator()); // admits and binds; owning the page stays the owner's
+  assert.ok(agent.app.can('admit') && !agent.app.can('govern')); // admits and binds; owning the page stays the owner's
   assert.deepEqual((agent.app.topic('notes') as NoteItem[]).map(n => n.text), ['before the agent']);
   // The owner's devices go away; a guest's new device joins and gets the key from the agent
   await owner.app.close();
@@ -395,13 +395,13 @@ test('an agent prepares the page log before anyone claims it, and gives the clai
   }
   await handKeys(agent);
   await owner.app.caughtUp();
-  assert.ok(owner.app.isAdministrator(), 'the claiming account is the owner');
+  assert.ok(owner.app.can('govern'), 'the claiming account is the owner');
   assert.deepEqual((owner.app.topic('notes') as NoteItem[]).map(n => n.text), ['prepared by the agent']);
   // Given away, the agent administers the page (host:manage) without owning it: it sets who reads
   // a branch (the log asks `bind`), and only the owner routes participants (`admin`)
   await agent.app.sync();
-  assert.equal(agent.app.can('admin'), false, 'the owner governs');
-  assert.equal(agent.app.can('administrator'), true, 'the agent administers');
+  assert.equal(agent.app.can('govern'), false, 'the owner governs');
+  assert.equal(agent.app.can('bind'), true, 'the agent administers');
   const agentBranches = branchExtensions(agent.app).methods;
   await agentBranches['branches.setPolicy']('supervisor', { read: { mode: 'restricted', accounts: ['acct:claimer'], hidden: true } });
   await assert.rejects(agentBranches['branches.route']('default', 'supervisor'), { code: 'branch_admin_required' });
@@ -588,7 +588,7 @@ test('paranoid mode: a signed-in device waits until an administrator approves it
   assert.deepEqual(grant.ownerGrant, { reader: true, writer: true, administrator: false, publisher: false });
   const laptop = await open();
   assert.equal(laptop.joined, true);
-  assert.equal(laptop.app.isWriter(), true);
+  assert.equal(laptop.app.can('write'), true);
   assert.equal(laptop.app.can('admit'), false);
   for (const s of [first, phone, guest, laptop]) await s.app.close();
 });
@@ -607,7 +607,7 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
   await handKeys(owner);
   await agent.app.sync();
   assert.deepEqual([grantsTo(registersOf(owner.app), 'acct:agent:courier'), grantsTo(registersOf(roles.app), 'acct:agent:courier')].find(held => held.length > 0)?.sort(), ['courier', 'writer']);
-  assert.ok(agent.app.can('write') && agent.app.can('deliver_keys'));
+  assert.ok(agent.app.can('write') && agent.app.can('courier'));
   assert.ok(!agent.app.can('admit') && !agent.app.can('bind'));
   for (const s of [agent, owner, roles]) await s.app.close();
 });

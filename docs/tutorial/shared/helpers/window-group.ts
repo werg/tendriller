@@ -5,10 +5,21 @@
 // available) for disposable drafts, cursors, and previews. Hiding or closing leaves both.
 import { createOrderedSignalLane, createTopicGroup } from '@chronolog/peer-session/browser';
 import type { CreateTopicGroupOptions, TopicGroupSession, TopicGroupSignals } from '@chronolog/peer-session/browser';
-import { processGroupRoot, processTreeTopic } from '@chronolog/wasm-os/jobs';
+import { processTreeRoot, processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { presenceViewers } from './presence.ts';
 
-export { processGroupRoot };
+/** The root of a process's group: what a `proc-tree/<root>` topic names, else the first of its parents in `procs`. */
+export function processGroupRoot(pid: string, procs?: Readonly<Record<string, { parentPid?: string | null }>> | null, topic?: string | null): string {
+  const named = processTreeRoot(topic);
+  if (named !== null) return named;
+  const seen = new Set<string>();
+  let current = pid;
+  for (let parent: string | null | undefined; (parent = Object.hasOwn(procs ?? {}, current) ? procs?.[current]?.parentPid : null); current = parent) {
+    if (seen.has(current)) throw new TypeError('Cyclic process ancestry');
+    seen.add(current);
+  }
+  return current;
+}
 
 export type WindowSession = TopicGroupSession & {
   readonly peers?: { list?(): unknown };

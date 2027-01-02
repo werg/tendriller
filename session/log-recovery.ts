@@ -149,7 +149,7 @@ export async function completeRecoveryWithKeyring(
   const result = await complete.call(app, {
     onKeyring: async (keyring: LogPrincipalIdentity) => {
       if (typeof app.holdsGroup === 'function') await app.caughtUp().catch(() => {});
-      if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
+      if (!app.can('govern')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
       extra = await onKeyring(keyring);
     },
   });

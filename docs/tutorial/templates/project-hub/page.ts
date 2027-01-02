@@ -402,7 +402,7 @@ function setOpenStatus(title: string, { sub = '', tone = 'syncing', steady = fal
 
 async function refreshAdmissionMembers() {
   try {
-    // The page log's members: devices of accounts, and agent devices (the `agent` capability)
+    // The page log's members: devices of accounts, and agent devices (`agent`)
     const members = typeof session?.members === 'function' ? await session.members() : null;
     if (!Array.isArray(members)) return;
     const next = new Map<string, AdmittedMember>();
@@ -411,7 +411,7 @@ async function refreshAdmissionMembers() {
       const pk = String(member?.principalHex ?? '').toLowerCase();
       if (!pk) continue;
       const accountId = member.accountId ?? null;
-      const subject = member.capabilities?.includes('agent') || accountId?.startsWith('agent:') ? 'agent' : 'device';
+      const subject = member.agent === true || accountId?.startsWith('agent:') ? 'agent' : 'device';
       // The name the member chose on the log (`display_name`), else anonymous: an alias of its key
       const label = memberLabel(member);
       next.set(pk, { subject, accountId, label });

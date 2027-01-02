@@ -51,7 +51,7 @@ test('a device that kept the page opens without the log service and catches up i
   assert.equal(again.created, false);
   assert.equal(again.joined, false);
   assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept'], 'it shows what it kept at once');
-  assert.ok(again.app.isAdministrator());
+  assert.ok(again.app.can('govern'));
   // Its catch-up sync is in flight, held at the service, until the service answers. It asks once its
   // request is signed, which the open does not wait for
   for (const until = Date.now() + 10_000; held.requests.length === 0 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
@@ -141,7 +141,7 @@ test('a new device syncs and joins before the open returns', { timeout: 120_000 
   held.open();
   const guest = await opening;
   assert.equal(guest.joined, true);
-  assert.ok(guest.app.isWriter());
+  assert.ok(guest.app.can('write'));
   assert.deepEqual(await guest.background, { failures: [] });
   for (const s of [guest, first]) await s.app.close();
 });
@@ -250,7 +250,7 @@ test('a new device gets in though the answer to any one question on the way is l
       return seen.length > 1 ? answer : new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
     };
     const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: lossy, builtins, syncIntervalMs: 0 });
-    assert.ok(guest.app.isWriter(), route);
+    assert.ok(guest.app.can('write'), route);
     await guest.background;
     assert.ok(seen.length > 1, `${route} was asked again (asked ${seen.length} times)`);
     await guest.app.close();
@@ -276,7 +276,7 @@ test('a device whose join reached the service too late to count for the others j
     return asGuest(input, init);
   };
   const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: slow, builtins, settlement });
-  assert.ok(guest.app.isWriter(), 'the service took the join');
+  assert.ok(guest.app.can('write'), 'the service took the join');
   const seen = () => first.app.session.authority.latest().registers.wrapKeys.has(guest.app.identity.id);
   const texts = () => ((guest.app.topic('notes') ?? []) as NoteItem[]).map(n => n.text);
   await handKeys(first);

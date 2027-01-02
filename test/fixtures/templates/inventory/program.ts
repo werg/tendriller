@@ -112,9 +112,9 @@ initialize: () => ({
           auditTables: ['inventory'],
           policies: {
             bin_grants: {
-              insert: "chronolog_can('administrator')",
-              update: "chronolog_can('administrator')",
-              delete: "chronolog_can('administrator')",
+              insert: "chronolog_can('bind')",
+              update: "chronolog_can('bind')",
+              delete: "chronolog_can('bind')",
             },
             inventory: {
               insert: 'NEW.owner = actor()',

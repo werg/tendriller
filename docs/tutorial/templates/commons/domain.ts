@@ -54,7 +54,7 @@ function machineUsers(ctx) {
   return rt && typeof rt === 'object' && rt.accounts && typeof rt.accounts === 'object' ? rt.accounts : null;
 }
 
-const isAdmin = (ctx, tx) => ctx.can('administrator', tx.author);
+const isAdmin = ctx => ctx.can('bind');
 
 function mayWrite({ path, action }, who, homes, users) {
   if (path === null || who === null) return false;
@@ -135,13 +135,13 @@ const driveComponent = {
     if (input.action === 'releaseHome') {
       const name = typeof input.name === 'string' ? input.name : '';
       if (!Object.hasOwn(homes, name)) return { ok: false, code: 'unknown_home' };
-      if (!isOwner(name, who, homes, users) && !isAdmin(ctx, tx)) return { ok: false, code: 'not_your_home' };
+      if (!isOwner(name, who, homes, users) && !isAdmin(ctx)) return { ok: false, code: 'not_your_home' };
       delete homes[name];
       const gone = vfsComponent.reduce(state, { ...tx, payload: { action: 'delete', path: '/home/' + name } }, ctx);
       return gone.ok ? keep(gone, homes) : { ok: true, state: { ...state, homes } };
     }
 
-    if (!isAdmin(ctx, tx)) {
+    if (!isAdmin(ctx)) {
       const paths = pathsOf(input, tx, ctx);
       if (paths === null) return { ok: false, code: 'commons:admin_only', detail: String(input.action) };
       for (const { path: raw, action } of paths) {
@@ -215,7 +215,7 @@ const implementation = {
     if (input.action === 'removePost') {
       const index = posts.findIndex(p => p.id === input.id);
       if (index < 0) return { ok: false, code: 'unknown_post' };
-      if (posts[index].by !== who && !ctx.can('administrator', tx.author)) return { ok: false, code: 'not_yours' };
+      if (posts[index].by !== who && !isAdmin(ctx)) return { ok: false, code: 'not_yours' };
       posts.splice(index, 1);
       return { ok: true, state: { ...cur, posts } };
     }
@@ -349,7 +349,6 @@ export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
   // The drive; shared machines (`os/<name>`) are bound at setup
   vfs: Object.freeze({ module: 'app/drive', config: {
-    allowPublicWrite: true,
     takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'],
     clockBehindMs: 86_400_000,
     policy: {

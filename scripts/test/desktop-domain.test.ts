@@ -118,7 +118,7 @@ async function loadWm(): Promise<WmReducer> {
 }
 
 const ctx = ({ admin = false, topics: ctxTopics = {} }: { admin?: boolean; topics?: Record<string, unknown> } = {}) => ({
-  can: (cap: string) => (cap === 'administrator' ? admin : false),
+  can: (cap: string) => (cap === 'bind' ? admin : false),
   topic: (name: string) => ctxTopics[name],
 });
 
@@ -138,7 +138,7 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
   assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'pi', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
 
   // A member takes a free name and keeps it; a guest takes none, and an administrator any
-  const writer = { ...ctx(), can: (cap: string) => cap === 'writer' }, app = (n: string) => ({ name: 'tool', descriptorRef: 'cas:sha256-' + n.repeat(64) });
+  const writer = { ...ctx(), can: (cap: string) => cap === 'write' }, app = (n: string) => ({ name: 'tool', descriptorRef: 'cas:sha256-' + n.repeat(64) });
   const taken = wm.reduce(state, tx('bob', 'registerApp', app('a')), writer);
   assert.equal((taken.state as unknown as { apps: Record<string, { by?: string }> }).apps.tool?.by, 'bob');
   assert.equal(wm.reduce(taken.state, tx('bob', 'registerApp', app('b')), writer).ok, true);

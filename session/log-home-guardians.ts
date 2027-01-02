@@ -265,7 +265,7 @@ export function homeGuardianExtensions(
        */
       'homeGuardians.setup': async ({ ids = null, threshold, delayMs }: { ids?: readonly string[] | null; threshold?: number; delayMs?: number } = {}) => {
         requireRoute();
-        if (!app.can('admin')) throw refused('HOME_GUARDIANS_MANAGER', 'Use a Home device that can manage access.');
+        if (!app.can('govern')) throw refused('HOME_GUARDIANS_MANAGER', 'Use a Home device that can manage access.');
         const accepted = await acceptedContacts();
         const chosen = ids ? accepted.filter(c => ids.includes(c.id)) : accepted;
         if (chosen.length === 0) throw refused('RECOVERY_GUARDIANS_REQUIRED', 'Choose at least one trusted contact who has accepted.');
@@ -277,7 +277,7 @@ export function homeGuardianExtensions(
       },
       /** Stop recovery through trusted contacts: the keyring leaves (Home's keys rotate). */
       'homeGuardians.clear': async () => {
-        if (!app.can('admin')) throw refused('HOME_GUARDIANS_MANAGER', 'Use a Home device that can manage access.');
+        if (!app.can('govern')) throw refused('HOME_GUARDIANS_MANAGER', 'Use a Home device that can manage access.');
         await app.setGuardians(null);
         return recoveryStatus(app);
       },

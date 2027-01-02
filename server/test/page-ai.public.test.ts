@@ -354,7 +354,7 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       })).toEqual([[25, "25"], [25, "50"]]);
 
       // Paranoid mode immediately disables Page AI Compute
-      await app.setAdmissionMode("approval");
+      await app.approveNewcomers("unnamed");
       expect(await kit.status()).toMatchObject({ available: false, reason: "paranoid_mode" });
       const paranoidPost = await req(`${base}_tendril/ai/chat`, {
         method: "POST",

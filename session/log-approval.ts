@@ -4,7 +4,7 @@
 import { bytesToHex, principalOfSubject } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion, LogPrincipalIdentity } from '@chronolog/peer-session/log-service';
-import { accountRoleOf, outranks, registersOf } from './log-grants.ts';
+import { accountRoleOf, outranks, quorumOf, registersOf } from './log-grants.ts';
 import { approvalRole } from './log-home-delegation.ts';
 import { accountSubject } from './log-primitives.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
@@ -47,6 +47,9 @@ function approvalOf(app: LogApplicationSession, request: JoinRequest): { readonl
   return { relation: 'approve_join', principalHex: request.principalHex, ...(role === 'inherit' ? {} : { role }) };
 }
 
+/** How many agreed to a proposal; where several rules ask, in the one that lacks most. */
+export const agreedTo = (proposal: LogProposal): number => proposal.ballots.length === 0 ? 0 : Math.min(...proposal.ballots.map(ballot => ballot.yes));
+
 /**
  * The open requests to let a waiting device in, most confirmed first: those that ask for just that,
  * as it asked, by somebody who may (`mayAsk`). Whoever confirms the device agrees to nothing else.
@@ -54,7 +57,7 @@ function approvalOf(app: LogApplicationSession, request: JoinRequest): { readonl
 function openRequests(app: LogApplicationSession, request: JoinRequest): LogProposal[] {
   const { principalHex, role } = approvalOf(app, request);
   return app.proposals().filter(({ assertions: [a, ...more], proposer }) => more.length === 0 && a?.relation === 'approve_join' && a.principalHex === principalHex
-    && (a.role === undefined || a.role === role) && request.accountId !== undefined && mayAsk(app, proposer, request.accountId)).sort((a, b) => b.endorsements - a.endorsements);
+    && (a.role === undefined || a.role === role) && request.accountId !== undefined && mayAsk(app, proposer, request.accountId)).sort((a, b) => agreedTo(b) - agreedTo(a));
 }
 
 const requestOf = (app: LogApplicationSession, publicKey: string) => (app.joinRequests?.() ?? []).find(r => r.principalHex === publicKey);
@@ -62,7 +65,7 @@ const requestOf = (app: LogApplicationSession, publicKey: string) => (app.joinRe
 /**
  * Who has to confirm a waiting device (this one by default), or null where an administrator alone lets it in.
  */
-export function approvalNeeded(app: LogApplicationSession, publicKey: string = app.id): ApprovalNeeded | null {
+export async function approvalNeeded(app: LogApplicationSession, publicKey: string = app.id): Promise<ApprovalNeeded | null> {
   const keyId = principalOfSubject(deviceSubjectOf(publicKey));
   const needed = app.approvalByProposal(keyId), request = requestOf(app, keyId);
   if (needed === null || request === undefined) {
@@ -78,10 +81,10 @@ export function approvalNeeded(app: LogApplicationSession, publicKey: string = a
       ownerFirst: false,
     };
   }
-  const open = openRequests(app, request), { accountId, threshold } = needed;
+  const people = await approversOf(app), open = openRequests(app, request), { accountId, threshold } = needed;
   return {
-    proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, (threshold ?? 0) - (open[0]?.endorsements ?? 0)), threshold: threshold ?? 0,
-    own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : app.quorumApprovers().includes(`acct:${accountId}`) ? 'device' : null,
+    proposalId: open[0]?.proposalId ?? null, missing: Math.max(0, (threshold ?? 0) - (open[0] ? agreedTo(open[0]) : 0)), threshold: threshold ?? 0,
+    own: open.some(p => Object.values(p.voices ?? {}).some(v => v.says === 'yes' && v.by.some(key => personOf(app, key) === accountId))) ? 'confirmed' : people.includes(`acct:${accountId}`) ? 'device' : null,
     code: accountId !== null && app.keyrings({ scope: RECOVERY_SCOPE, accountId }).length > 0,
     confirmed: open.length > 0 && open.every(p => confirmedBy(app, p, app.id)),
     ownerFirst: open.length === 0 && keyId !== app.id && accountId !== null && !mayAsk(app, app.id, accountId),
@@ -180,10 +183,18 @@ export function codeForWaiting(app: LogApplicationSession): boolean {
   return app.status?.standing?.waits === true;
 }
 
+/** Who approves access changes under the page's quorum (`acct:<id>`, or `pid:<id>` for a device of nobody the page knows); nobody where one person changes access alone. */
+export async function approversOf(app: LogApplicationSession): Promise<readonly string[]> {
+  const quorum = quorumOf(app);
+  if (!quorum) return [];
+  const { rules } = await app.whoDecides(quorum.may.includes('govern') ? 'govern' : 'anchor');
+  return rules.find(({ id }) => id === quorum.rule)?.ways.flatMap(way => way.way === 'agree' ? way.people : []) ?? [];
+}
+
 /** Whether this device approves access changes under the page's quorum. */
-export function approves(app: LogApplicationSession): boolean {
-  if (!app.quorum) return false;
-  const account = registersOf(app)?.accounts.get(app.id), approvers = app.quorumApprovers();
+export async function approves(app: LogApplicationSession): Promise<boolean> {
+  const approvers = await approversOf(app);
+  const account = registersOf(app)?.accounts.get(app.id);
   return (account !== undefined && approvers.includes(`acct:${account}`)) || approvers.includes(`pid:${app.id}`);
 }
 

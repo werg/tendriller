@@ -5,9 +5,9 @@
 // and delivers the answer as a signed step, so every peer sees the same response
 // Only the owner's device releases its own processes' requests; nothing goes through the host.
 //
-// Two kinds of programs ask: Node, npm and what runs on them open /dev/http and read an answer
-// as it streams (`createOutside`, @chronolog/wasm-os/outside); the others wait with one whole
-// request (`createEgressGateway`, @chronolog/wasm-os/http). A program that watches files is
+// Programs ask in two ways: over /dev/http, where an answer is read as it streams
+// (`createOutside`, @chronolog/wasm-os/outside), or with a request file on the drive
+// (`createEgressGateway`, @chronolog/wasm-os/http). A program that watches files is
 // woken here too when somebody else changes them (`createDriveWatch`).
 //
 // Keys and tokens stay on this device (@chronolog/wasm-os/vault). A program and the page's log
@@ -303,8 +303,7 @@ export function mountEgress({
     }
     if (kind === 'watch') return createDriveWatch(app, { mine: proc => startedHere(proc), procTopic: topic, ...(onError ? { onError } : {}) });
     return createEgressGateway(app, {
-      owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', journal, contentOptions,
-      watchFiles: procTopic !== 'proc-tree', programOf: programLabel, onError, onReceipt, ...gatewayOptions,
+      owner: effectiveOwner, approve, driveTopic: 'vfs', journal, contentOptions, onError, onReceipt, ...gatewayOptions,
     });
   };
   function reconcile() {

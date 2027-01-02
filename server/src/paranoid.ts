@@ -1,10 +1,11 @@
 /**
- * Paranoid mode on the host (docs/design/PARANOID_MODE.md). The page's mode is its log's
- * `admission_mode` (`approval`: a signed-in device's attestation only asks to join); every rule
+ * Paranoid mode on the host (docs/design/PARANOID_MODE.md). The page's mode is a rule
+ * of its log (`approvesNewcomers`: a signed-in device's attestation only asks to join); every rule
  * about who may set or lift it runs in Chronolog. This module holds the host-side rules that read it.
  */
 import { HttpError } from './http';
 import { pageLogRegisters } from './log-service';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 import type { Tendril } from './tendril';
 import { TtlCache } from './isolate-cache';
 
@@ -28,7 +29,7 @@ export async function requireParanoidFor(t: Tendril, accountId: string | null, p
  */
 async function paranoidTrades(t: Tendril): Promise<string[] | null> {
   const regs = await pageLogRegisters(t);
-  if (regs === null || regs.admissionMode === 'approval') return null;
+  if (regs === null || approvesNewcomers(regs) !== null) return null;
   const out = ['auto-admits-devices'];
   if (regs.keyringScopes.size > 0) out.push('keyrings');
   if (t.db.one('SELECT 1 AS x FROM mcp_connections LIMIT 1')) out.push('hosted-mcp');

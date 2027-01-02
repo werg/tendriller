@@ -112,9 +112,9 @@ export function hostedSourceSession(app: LogApplicationSession) {
       log: true,
       bound,
       privateLog: (registers()?.groups.size ?? 0) > 0 || !allPublic(app.genesis),
-      paranoid: app.admissionMode === 'approval',
+      paranoid: app.approvesNewcomers !== null,
       // Writers push; the first push binds the topic, which needs `bind`
-      canPush: app.can('writer') && (bound || app.can('bind')),
+      canPush: app.can('write') && (bound || app.can('bind')),
     };
   };
   const branches = () => {

@@ -102,7 +102,7 @@ test('a popup unlock answers with the keys and says when the device is confirmed
   const mine = homeExtensions(phone.app, { identity: phone.identity, backup: fake(backup) });
   assert.equal((await mine.methods['homeRecovery.open'](code, true)).recovered, true);
   await mine.methods['homeRecovery.settled']();
-  assert.equal(phone.app.can('admin'), true);
+  assert.equal(phone.app.can('govern'), true);
   await phone.app.close();
 });
 
@@ -183,7 +183,7 @@ test('Home recovery on an approval-required Home: the private code approves its 
   const recovered = await mine.methods['homeRecovery.open'](code);
   assert.equal(recovered.recovered, true);
   assert.equal(phone.app.isMember(), true);
-  assert.ok(phone.app.can('admin'), 'The owner account device joins with its role');
+  assert.ok(phone.app.can('govern'), 'The owner account device joins with its role');
   assert.deepEqual((phone.app.topic('access/vault') as NoteItem[]).map(n => n.text), ['bank login']);
   await (await phone.app.write('access/vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
   // Another account's device on the same Home is not the code's to approve
@@ -218,7 +218,7 @@ async function approvingHome(people: string[], threshold: number | null, othersR
     devices.push(device);
   }
   await first.methods['admission.paranoid'](true);
-  for (const [i, device] of devices.entries()) { await device.app.sync(); if (device.app.can('admin')) await device.home['homeRecovery.enable'](CODES[i], {}); await first.app.sync(); }
+  for (const [i, device] of devices.entries()) { await device.app.sync(); if (device.app.can('govern')) await device.home['homeRecovery.enable'](CODES[i], {}); await first.app.sync(); }
   if (threshold !== null) await first.methods['governance.setQuorum']({ threshold, roles: [], accounts: people });
   for (const device of devices) await device.app.sync();
   return { open, devices };
@@ -239,12 +239,12 @@ test('a sole owner of an approving page lets their second device in from the fir
     const answer = await laptop.methods['admission.approve'](phone.app.publicKeyHex);
     assert.equal('proposed' in answer, false, 'nobody else has to confirm');
     assert.equal((await phone.state()).phase, 'admitted');
-    assert.equal(phone.app.can('admin'), true);
+    assert.equal(phone.app.can('govern'), true);
     await laptop.app.close(); await phone.app.close();
 
     const next = await open(OWNER);
     assert.equal((await next.home['homeRecovery.open'](CODES[0])).recovered, true);
-    assert.deepEqual([(await next.state()).phase, next.app.can('admin')], ['admitted', true]);
+    assert.deepEqual([(await next.state()).phase, next.app.can('govern')], ['admitted', true]);
     await next.app.close();
   }
 });
@@ -263,7 +263,7 @@ test('with a quorum of two, a new device of one owner is in once both confirmed 
   // The same button confirms what is asked already
   assert.equal('proposed' in await partner.methods['admission.approve'](key), false);
   assert.equal((await phone.state()).phase, 'admitted');
-  assert.equal(phone.app.can('admin'), true);
+  assert.equal(phone.app.can('govern'), true);
   assert.equal((partner.app.proposals() as ProposalEntry[]).length, 0);
   for (const s of [laptop, partner, phone]) await s.app.close();
 });
@@ -311,7 +311,7 @@ test('where an administrator confirms last, a device that used its code opens Ho
   let state = await phone.state();
   for (let i = 0; i < 40 && state.waitingForKeys; i++) { await new Promise(done => setTimeout(done, 50)); state = await phone.state(); }
   assert.deepEqual([state.phase, state.waitingForKeys], ['admitted', false]);
-  assert.equal(phone.app.can('admin'), true);
+  assert.equal(phone.app.can('govern'), true);
   // Signing Home's list comes last
   const listed = async () => { await phone.home['homeDelegation.publish'](); return (await phone.home['homeDelegation.failure']()) === null; };
   for (let i = 0; i < 40 && !await listed(); i++) await new Promise(done => setTimeout(done, 50));
@@ -623,7 +623,7 @@ test('Home has one keyring per page: an agent and the owner\'s browser linking a
   await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before Home' } })).finalized();
   const laptop = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
   for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await handKeys(agent); await laptop.app.sync(); }
-  assert.equal(laptop.app.can('admin'), true);
+  assert.equal(laptop.app.can('govern'), true);
   assert.equal(laptop.app.status.awaitingKeys, false, 'both devices hold the page keys');
   // Home appears: both administrators link at the same moment, the browser twice (open and a role refresh)
   host.setHomeInbox((await createWrapKeyPair()).publicKey);
@@ -661,7 +661,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   const sealed = principalOfSubject(deviceSubjectOf(host.homeSeal.keyring));
   const keyrings = (app: TestPage['app']): string[] => (app.members() as LogMember[]).filter(m => m.keyringScope === 'home').map(m => m.principalHex).sort();
   assert.deepEqual(keyrings(agent.app), [sealed]);
-  assert.equal(agent.app.can('admin'), false, 'the agent handed the page to its owner');
+  assert.equal(agent.app.can('govern'), false, 'the agent handed the page to its owner');
   // Each open of the owner's laptop links the page to Home as its housekeeping, once it holds the keys
   const laptopStore = new MemoryBytesStore(), laptopIdentity = createLogIdentity();
   const openLaptop = async (): Promise<TestPage> => {
@@ -672,7 +672,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   };
   let laptop = await openLaptop();
   for (let i = 0; i < 20 && laptop.app.status.awaitingKeys; i++) { await handKeys(agent); await laptop.app.sync(); await new Promise(r => setTimeout(r, 200)); }
-  assert.equal(laptop.app.can('admin'), true);
+  assert.equal(laptop.app.can('govern'), true);
   // Two keyrings no seal names, as concurrent links left them before linking converged
   const strays: PrincipalId[] = [];
   for (const fill of ['11', '22']) {

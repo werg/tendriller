@@ -5,7 +5,7 @@ import { resolveBranchDeliveryForAnonymous, type LogBranchState } from '../src/b
 const stateWith = (read: 'all' | 'members'): LogBranchState => ({
   kind: 'log',
   pub: { defaultBranch: 'main', branches: { main: { policy: { kind: 'shared', read: { mode: read } } } }, routes: {} },
-  admission: { isAdministrator: () => false, member: () => undefined, visit: () => {} } as unknown as LogBranchState['admission'],
+  admission: { binds: () => false, member: () => undefined, visit: () => {} } as unknown as LogBranchState['admission'],
   accountKeys: () => [],
 });
 

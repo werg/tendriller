@@ -17,6 +17,32 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2027-01-02-programs-ask-for-grant-words"></a>
+
+### 2027-01-02 · [Breaking] Programs ask for grant words, and rules say who decides where
+
+Core `0.3.0-rc.17` · Slug `2027-01-02-programs-ask-for-grant-words` · Changelog only
+
+Chronolog 0.26: reducers, SQL rules and sessions ask for a word of the log (`write`, `bind`) and no longer for a role. Approvals, quorums and protected repositories are rules at a place. Bindings from before are refused until their topic is bound again.
+
+What to write instead:
+
+| Before | Now |
+| --- | --- |
+| `ctx.can('writer')`, `ctx.can('administrator')`, `ctx.can('reader')` | `ctx.can('write')`, `ctx.can('bind')`, `ctx.can('read')`. Guests whom the log lets write hold `write` too: `tx.guest` tells them from members |
+| `ctx.can('bind', id)` | `ctx.can('bind', { who: id })`; `{ at: '/' }` asks about the whole page |
+| `ctx.can('agent')` | `tx.agent === true` |
+| `chronolog_can('administrator')` | `chronolog_can('bind')` |
+| `requiredCapability: 'writer'` | nothing: every command needs `write`. `needs: 'bind'` for more |
+| `copyTopicProgramSource({ role: 'administrator' })` | `copyTopicProgramSource({ word: 'bind' })` |
+| `app.setAdmissionMode('approval')` | `app.approveNewcomers('unnamed')`, or `'every'` |
+| `app.setApproval({ origin, on: ['topic:source'] })` | `app.askFirst('source', { origin })` |
+| codes `UNAUTHORIZED_WRITE`, `AUTHORITY_QUORUM_REQUIRED`, `APPROVAL_REQUIRED` | `AUTHORITY_ASK:<word>@<place>`, `AUTHORITY_RULE_ASKS` |
+
+A role's name asked as a word fails with `capability:unknown`. Once a page runs this release, bind its own programs again with their new source.
+
+Reference: [/docs/STATE_MODELS.md](https://tendriller.dev/docs/STATE_MODELS.md)
+
 <a id="2027-01-01-one-command-for-members-files-and-apps"></a>
 
 ### 2027-01-01 · [Breaking] One CLI command each for members, files and window apps
@@ -37,7 +63,7 @@ What to write instead:
 | `os fs list`, `read`, `write`, `delete` | `file list`, `read`, `write`, `remove`; `file write PATH - < local` for a file of this computer |
 | `os app install ./clock.wasm`, `os app remove NAME` | `os install ./clock.wasm`, `os install NAME --remove` |
 
-`admission name` and `admission recovery-*` stay. `tendril source upstreams SLUG update` also works again for a page that follows one template page and has changes of its own: it merges the template’s newer source and lists the template in `tendril.json`, like any other upstream.
+`admission name` and `admission recovery-*` stay. `tendril source upstream update SLUG` also works again for a page that follows one template page and has changes of its own: it merges the template’s newer source and lists the template in `tendril.json`, like any other upstream.
 
 Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
 

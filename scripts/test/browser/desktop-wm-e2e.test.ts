@@ -315,7 +315,7 @@ async function world(directory: string): Promise<WorldState> {
 
         window.fixtureFile=async path=>{const view=await session.readView();try{return await view.query('vfs',{query:'readRange',arguments:{path,encoding:'utf8'}})}finally{view.release?.()}};
         window.fixtureAdmit = principalHex => session.admitMember({principalHex,role:'writer'});
-        window.fixtureReader = () => session.isReader();
+        window.fixtureReader = () => session.can('read');
         window.fixtureWriter = () => session.can('write');
         // The forks the page log's history lists: the child, its fold outcome and whether it is final. Every
         // topic, as each process has its own (proc-tree/<pid>)

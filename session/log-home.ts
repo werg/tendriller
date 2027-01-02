@@ -153,8 +153,7 @@ export interface PageAccessSummary {
   logId: string | null;
   central: unknown;
   private?: boolean;
-  admissionMode?: string;
-  approvalScope?: string;
+  approvesNewcomers?: 'unnamed' | 'every' | null;
   ownerGrant?: string | null;
   defaultJoinRole?: string | null;
   openRoles?: unknown;
@@ -499,7 +498,7 @@ export function homeExtensions(
     return kit;
   };
   const manager = () => {
-    if (!app.can('admin')) throw refused('HOME_RECOVERY_MANAGER', 'Use a Personal Home device that can manage access.');
+    if (!app.can('govern')) throw refused('HOME_RECOVERY_MANAGER', 'Use a Personal Home device that can manage access.');
   };
   /** Run `work(bytes, keyring)` with a recovery code's keyring, zeroing both after. */
   const withCode = async <T>(seed: unknown, work: (bytes: Uint8Array<ArrayBuffer>, keyring: LogPrincipalIdentity) => Promise<T>): Promise<T> => {
@@ -512,7 +511,7 @@ export function homeExtensions(
 
   async function saveCopies(bytes: Uint8Array<ArrayBuffer>, enrollment: string, { hosted = false, passkey = null }: RecoveryCopies = {}): Promise<void> {
     // An approval-required Home's code approves new devices: nobody but the owner keeps it
-    if ((hosted === true || passkey) && app.admissionMode === 'approval') {
+    if ((hosted === true || passkey) && app.approvesNewcomers !== null) {
       throw refused('HOME_RECOVERY_PRIVATE_ONLY', 'This Home requires approval for new devices, so its recovery code stays with you only.');
     }
     if (hosted === true) await backup({ action: 'save-hosted', enrollment, seed: bytesToHex(bytes) });
@@ -566,7 +565,7 @@ export function homeExtensions(
       }
       if (!app.isMember() && !await approveWithCode(keyring)) {
         openOnceIn(bytes);
-        return { recovered: false, approval: approvalNeeded(app) };
+        return { recovered: false, approval: await approvalNeeded(app) };
       }
       const keys = await app.unlockWith(keyring);
       if (keys > 0) await app.caughtUp();
@@ -583,7 +582,7 @@ export function homeExtensions(
         };
         settling = (async () => {
           try {
-            if (!app.can('admin')) await app.confirmDevice(app.id, { with: copy }).catch(() => {});
+            if (!app.can('govern')) await app.confirmDevice(app.id, { with: copy }).catch(() => {});
             if (app.session.host) await delegation.flush().catch(() => {});
             await cameBack.set('1').catch(() => {});
             for (const tell of cameBackHeard) tell();
@@ -593,7 +592,7 @@ export function homeExtensions(
       }
       // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
       // signed in via attestation alone graduates from read/write to admin immediately.
-      if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
+      if (!app.can('govern')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
       // Decrypt vault's recovery:<keyring.id> box if present so this device becomes a Vault Prover.
       const vaultRes = await facets.recoverVaultWithKeyring(keyring).catch(() => ({ recovered: false }));
       // Sync Home's authority state once unlocked
@@ -686,7 +685,7 @@ export function homeExtensions(
     const regs = registersOf(app);
     const account = regs?.accounts.get(app.id) ?? null;
     const acctRole = regs && account !== null ? accountRoleOf(regs, account) : null;
-    const ownerOrAdmin = app.can('admin') || (app.can('write') && (acctRole === 'owner' || acctRole === 'admin' || app.members().some(m => m.principalHex === app.id && (m.role === 'owner' || m.role === 'admin'))));
+    const ownerOrAdmin = app.can('govern') || (app.can('write') && (acctRole === 'owner' || acctRole === 'admin' || app.members().some(m => m.principalHex === app.id && (m.role === 'owner' || m.role === 'admin'))));
     if (group === null || !app.holdsGroup(group) || !ownerOrAdmin) {
       throw refused('HOME_ACCESS_REQUIRED', 'Open Home on a device that holds its access keys to link or open pages.');
     }
@@ -789,7 +788,7 @@ export function homeExtensions(
       const once = async (): Promise<PageAsHome | null> => {
         const summary = await routes.json(pageId, 'access');
         if (!summary.logId) throw refused('HOME_PAGE_NO_LOG', 'This page has no log yet: open it once.');
-        if (summary.admissionMode === 'approval') {
+        if (summary.approvesNewcomers !== null) {
           throw refused('HOME_PAGE_PARANOID', 'This page requires approval for every device (paranoid mode): manage it from one of its approved devices.');
         }
         const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
@@ -882,7 +881,7 @@ export function homeExtensions(
       // Whether it follows the team's roster too (an organization's Home and its pages)
       const r = summary.rosterDelegation ?? null;
       const followsRoster = r && r.sourceLogId === rosterDelegationOf(app)?.sourceLogId ? r : null;
-      const linked = Boolean(summary.homeLinked && summary.admissionMode !== 'approval');
+      const linked = Boolean(summary.homeLinked && summary.approvesNewcomers === null);
       const waiting = !linked && summary.logId ? proposed()[summary.logId]?.secret : undefined;
       /** Whether the device Home proposed its new keyring by is on the page: Home acts through it. */
       let through = false;
@@ -1038,7 +1037,7 @@ export function homeExtensions(
       if (!enrollment || hosted) return { state, changed: false, later: [] };
     }
     // On an approval-required Home no page has a key kept in Home: the host's is what opens a page on a new device
-    if (app.admissionMode === 'approval') return { state, changed: false, later: [] };
+    if (app.approvesNewcomers !== null) return { state, changed: false, later: [] };
     if (central && (await central()).state === 'on') await central('DELETE');
     await hostKeys({ action: 'leave' });
     const outcome = await governed(app, () => syncCentralAccess(app, null));
@@ -1078,7 +1077,7 @@ export function homeExtensions(
   async function renewPageKeys(pageId: string, logId: string, homeInbox: string): Promise<void> {
     const summary = await requirePages().json(pageId, 'access');
     // A page that asks for approval of each device has neither keyring; an unlinked one gets its first from its own devices
-    if (summary.admissionMode === 'approval' || !(summary.members ?? []).some(m => m.keyring === 'home' || m.keyring === 'central')) return;
+    if (summary.approvesNewcomers !== null || !(summary.members ?? []).some(m => m.keyring === 'home' || m.keyring === 'central')) return;
     const { page } = await pageSession(pageId);
     await page.sync();
     const outcome = await governed(page, () => syncCentralAccess(page, null));
@@ -1264,13 +1263,13 @@ export function homeExtensions(
             // its person comes back with, and lets that device in where Home approves each one.
             // Enrolling again finishes an earlier attempt that stopped part way (Chronolog repairs it)
             const self = app.members().find(m => m.principalHex === app.id);
-            if (app.admissionMode === 'approval' && self?.attested) {
+            if (app.approvesNewcomers !== null && self?.attested) {
               throw refused('HOME_RECOVERY_DEVICE', 'Make the recovery code on a device this Home approved: this one is in by its sign-in only, so a code made here could not let your next device in.');
             }
             const enroll = () => app.enrollKeyring(keyring, {
               scope: RECOVERY_SCOPE,
               ...(hosted ? {} : { hostHeld: false }),
-              ...(app.admissionMode === 'approval' || self?.role === 'owner' ? { role: 'owner' } : {}),
+              ...(app.approvesNewcomers !== null || self?.role === 'owner' ? { role: 'owner' } : {}),
             });
             const first = await governed(app, enroll);
             if (first.applied === false) {
@@ -1289,7 +1288,7 @@ export function homeExtensions(
             // Re-seal vault so the new recovery keyring receives boxes['recovery:<keyring.id>'].
             await facets.syncVaultRecoveryIfHeld().catch(() => {});
             // A copy of the code before this one goes with it (an approval-required Home has none)
-            if (before && before.enrollment !== enrollment && !hosted && !passkey && app.admissionMode !== 'approval') {
+            if (before && before.enrollment !== enrollment && !hosted && !passkey && app.approvesNewcomers === null) {
               await backup({ action: 'forget', enrollment: before.enrollment });
             }
             void delegation.flush(); // The code signs Home's list too, before this device may be gone
@@ -1372,7 +1371,7 @@ export function homeExtensions(
       'homeInbox.ensure': async () => {
         const regs = registersOf(app);
         const role = accountRoleOf(regs, regs?.accounts.get(app.id) ?? null);
-        if ((!app.can('admin') && role !== 'owner' && role !== 'admin') || app.admissionMode === 'approval') return { inbox: null };
+        if ((!app.can('govern') && role !== 'owner' && role !== 'admin') || app.approvesNewcomers !== null) return { inbox: null };
         const first = !links()[HOME_INBOX_ENTRY];
         const pair = await inbox({ publish: true });
         pair.privateKey.fill(0);

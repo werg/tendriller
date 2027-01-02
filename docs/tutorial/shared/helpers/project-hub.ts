@@ -145,8 +145,8 @@ function setHostActionStatus(db, aid, status, result, tx) {
     [status, result === null ? null : JSON.stringify(result), Number(tx.authorTimestampMs), aid], { mode: 'admin' });
 }
 
-function requireActionRunner(targetMachine, author, ctx) {
-  if (RUNNER_ID.exec(targetMachine ?? '')?.[1] !== sha256(author) || !ctx.can('agent', author)) reject('action_runner_required');
+function requireActionRunner(targetMachine, tx) {
+  if (RUNNER_ID.exec(targetMachine ?? '')?.[1] !== sha256(tx.author) || tx.agent !== true) reject('action_runner_required');
 }
 
 function ftsDigest(title, body) {
@@ -243,7 +243,7 @@ const actions = {
     const identityKey = 'session-author:' + sid;
     const owner = db.query('SELECT author FROM project_meta WHERE key = ?', [identityKey]).rows[0]?.[0];
     if (owner && owner !== tx.author && h !== prior[0]) reject('session_author_required');
-    if (!owner && ctx.can('agent', tx.author)) {
+    if (!owner && tx.agent === true) {
       db.exec('INSERT INTO project_meta (key, value, author, ts) VALUES (?, ?, ?, ?)', [identityKey, '', tx.author, now], { mode: 'admin' });
     }
     const harness = input.harness !== undefined ? text(input.harness, 64, 'invalid_harness') : (prior ? String(prior[1]) : 'agent');
@@ -273,7 +273,7 @@ const actions = {
       const action = db.query('SELECT kind, target_machine, status, payload_json, result_json FROM host_actions WHERE id = ?', [aid]).rows[0];
       if (!action || !['spawn_session', 'start_review'].includes(action[0])) reject('unknown_launch');
       const [, targetMachine, status, payloadJson, resultJson] = action;
-      requireActionRunner(targetMachine, tx.author, ctx);
+      requireActionRunner(targetMachine, tx);
       const payload = JSON.parse(String(payloadJson));
       const launch = resultJson ? JSON.parse(String(resultJson)) : {};
       if (targetMachine !== machineId || launch.claim !== input.launchClaim || h !== payload.handle || channel !== payload.channel || repoId !== payload.repo) reject('launch_session_mismatch');
@@ -466,7 +466,7 @@ const actions = {
     const viewSha = input.viewSha !== undefined ? optional(input.viewSha, 64, 'invalid_sha') : (prior ? prior[7] : null);
     const executable = input.facetModule !== undefined || input.viewRefJson !== undefined || input.viewSha !== undefined;
     if (executable) {
-      if (!ctx.can('publisher', tx.author)) reject('tool_publisher_required');
+      if (!ctx.can('bind')) reject('tool_publisher_required');
       if (viewRefJson && !/^[a-f0-9]{64}$/.test(viewSha ?? '')) reject('invalid_sha');
       if (facetModule && !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.m?js$/.test(facetModule)) reject('invalid_facet');
       db.exec('INSERT OR REPLACE INTO project_meta (key, value, author, ts) VALUES (?, ?, ?, ?)',
@@ -503,7 +503,7 @@ const actions = {
 
   requestHostAction(db, input, tx, ctx) {
     const kind = oneOf(input.kind, ACTION_KINDS, 'spawn_session', 'invalid_kind');
-    if (kind !== 'scan_worktrees' && ctx.can('agent', tx.author)) reject('human_required_for_host_action');
+    if (kind !== 'scan_worktrees' && tx.agent === true) reject('human_required_for_host_action');
     insertHostAction(db, input, tx, kind, 'queued');
   },
 
@@ -512,7 +512,7 @@ const actions = {
     const row = db.query('SELECT status, target_machine FROM host_actions WHERE id = ?', [aid]).rows[0];
     if (!row) reject('unknown_action');
     const [status, target] = row;
-    requireActionRunner(target, tx.author, ctx);
+    requireActionRunner(target, tx);
     if (target !== input.machineId || status !== 'queued') reject('action_unavailable');
     setHostActionStatus(db, aid, 'running', { claim: id(input.claim, 'invalid_claim') }, tx);
   },
@@ -525,15 +525,15 @@ const actions = {
     const next = oneOf(input.status, ['started', 'done', 'failed', 'cancelled'], null, 'invalid_status');
     const result = JSON.parse(validJsonString(input.resultJson, 4096, '{}', 'invalid_result'));
     if (next === 'cancelled') {
-      if (ctx.can('agent', tx.author)) reject('human_required_for_host_action');
+      if (tx.agent === true) reject('human_required_for_host_action');
       if (status !== 'queued') reject('action_unavailable');
       return setHostActionStatus(db, aid, next, null, tx);
     }
     if (kind === 'scan_worktrees' && !target) {
-      if (!ctx.can('agent', tx.author) || status !== 'queued' || next !== 'done') reject('action_unavailable');
+      if (tx.agent !== true || status !== 'queued' || next !== 'done') reject('action_unavailable');
       return setHostActionStatus(db, aid, next, result, tx);
     }
-    requireActionRunner(target, tx.author, ctx);
+    requireActionRunner(target, tx);
     const previous = previousJson ? JSON.parse(String(previousJson)) : {};
     if (!input.claim || previous.claim !== input.claim || !['running', 'started'].includes(status)) reject('action_unavailable');
     const launchesSession = kind === 'spawn_session' || kind === 'start_review';
@@ -616,7 +616,7 @@ function compactIdentityRows(raw) {
 
 const implementation = {
   reduce(state, tx, ctx) {
-    if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+    if (tx.guest !== undefined || !ctx.can('write')) return { ok: false, code: 'writer_required' };
     const input = tx.payload;
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, code: 'invalid_input' };
     const run = Object.prototype.hasOwnProperty.call(actions, input.action) ? actions[input.action] : null;

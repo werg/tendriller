@@ -529,11 +529,13 @@ function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
           priority: request.priority ?? 'idle',
         });
       },
-      async 'os.installWasiTool'(request: Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string } = {}) {
-        const { installWasiToolPackage } = await loadOs();
-        const osTopic = request.osTopic ?? discoverOsTopic();
-        // The package refuses a request that names no tool
-        return installWasiToolPackage(app, { ...request, osTopic } as Parameters<OsBrowser['installWasiToolPackage']>[1]);
+      async 'os.installWasiTool'({ name, bytes, description, operationId, osTopic = discoverOsTopic() }: { name?: string; bytes?: Uint8Array | ArrayBuffer; description?: string; operationId?: string; osTopic?: string } = {}) {
+        const { installOsPackage } = await loadOs();
+        // The package refuses a request that names no tool or brings no program
+        return installOsPackage(app, {
+          name: osTopic.slice('os/'.length), pkgName: name as string, wasmBytes: bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes ?? null,
+          ...(description ? { description } : {}), ...(operationId ? { operationId } : {}),
+        });
       },
     },
     access: {
@@ -737,7 +739,7 @@ export function servePageWorker({
             const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
-            if (upstreamStart?.log && opened.app.can('admin')) {
+            if (upstreamStart?.log && opened.app.can('govern')) {
               void provisioned.then(() => {
                 const start = Reflect.get(page.methods, 'upstreams.start') as ((options: object) => Promise<unknown>) | undefined;
                 return start ? start({ ...upstreamStart, ...(configuration.config !== undefined ? { config: configuration.config } : {}) }) : { started: false };
@@ -777,7 +779,7 @@ export function servePageWorker({
             const loading = builtinExtensions(opened.app);
             let follower: ReturnType<typeof import('@tendriller/core/log-forks').forkExtensions>['follower'] = null;
             let closed = false;
-            if ((opened.app.genesis.origin || configuration.forkHandoff) && opened.app.can('admin')) {
+            if ((opened.app.genesis.origin || configuration.forkHandoff) && opened.app.can('govern')) {
               void ensureForks().then(loaded => {
                 follower = loaded.follower;
                 // The page may have closed while the module came: then nothing starts to follow
@@ -915,7 +917,7 @@ export function servePageWorker({
               session: opened.app,
               ...(alone ? { access: 'read' as const, extensions: { methods: alone.methods, access: Object.fromEntries(Object.keys(alone.methods).map(name => [name, 'read' as const])), subscribe: alone.subscribe } }
                 : { extensions: owned }),
-              onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
+              onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('govern')) void follower.follow().catch(() => {}); },
               async close() {
                 closed = true; stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.(); extensionSandbox?.dispose();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});

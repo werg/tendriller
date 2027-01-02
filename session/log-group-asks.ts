@@ -179,7 +179,7 @@ export function groupAskExtensions(app: LogApplicationSession, { admit }: { admi
         out.push({
           group: g.group, label: g.label, member, accountId,
           name: accountId === null ? null : devices.find(m => m.displayName)?.displayName ?? null,
-          publishes: devices.some(m => app.can('bind', m.principalHex)),
+          publishes: devices.some(m => app.can('bind', { who: m.principalHex })),
           reads: g.topics,
           closed: all.filter(o => o.group !== g.group && o.policy !== null && !devices.some(m => app.holdsGroup(o.group, m.principalHex))).map(o => o.label),
           declined: !wants.has(subject),

@@ -220,7 +220,7 @@ test('guest auto-joins on live promotion, tunnels E2EE HTTP+WS with anti-spoof a
     await new Promise(r => setTimeout(r, 80));
   }
   assert.equal(guest.app.isMember(), true, 'guest promoted while open joins the page log automatically');
-  assert.equal(guest.app.isWriter(), true);
+  assert.equal(guest.app.can('write'), true);
 
   // Owner serves a real loopback HTTP + WS server through an E2EE tunnel with authorHeader
   const [served, visiting] = [pageClient(owner), pageClient(guest)];

@@ -183,7 +183,7 @@ export async function initializePageData(
       }
       // The agent created the log, so it holds the owner role these settings need
       await traceSpan('init:settings', async () => {
-        if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
+        if (paranoid && owner.app.approvesNewcomers === null) await owner.app.approveNewcomers('unnamed');
         if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
         if (access !== null && accessOf(owner.app) !== access) {
           await setAccess(owner.app, access as Parameters<typeof setAccess>[1], { newlyCreated: created, groups });

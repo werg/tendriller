@@ -180,7 +180,7 @@ const validRelease = r => r && typeof r === 'object' && typeof r.entry === 'stri
     && (HEX.test(f.content.id) || (f.content.visibility === 'public' && HEX.test(f.content.hash))));
 export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('administrator')) return { ok: false, code: 'private_release_administrator' };
+    if (!ctx.can('bind')) return { ok: false, code: 'private_release_administrator' };
     const input = tx.payload;
     if (!input || typeof input !== 'object') return { ok: false, code: 'private_release_command_unknown' };
     const current = state && typeof state === 'object' && state.branches ? state : { branches: {} };
@@ -224,8 +224,8 @@ export default {
  * The same program for a page whose log declares `PUBLISH`: whoever holds that publishes and takes
  * back too. A program may ask only for a capability its log declares, so other pages keep the one above.
  */
-export const PUBLISHERS_RELEASES_SOURCE = RELEASES_SOURCE.replace("if (!ctx.can('administrator')) return", () => `const says = tx.payload?.command;
-    if (!ctx.can('administrator') && !((says === 'publish' || says === 'unpublish') && ctx.can('${PUBLISH}'))) return`);
+export const PUBLISHERS_RELEASES_SOURCE = RELEASES_SOURCE.replace("if (!ctx.can('bind')) return", () => `const says = tx.payload?.command;
+    if (!ctx.can('bind') && !((says === 'publish' || says === 'unpublish') && ctx.can('${PUBLISH}'))) return`);
 
 /** The topic with the app's releases, or in a declared group (`domain` is its label) with the group's, which its key encrypts. */
 export const releasesTopic = (domain: string): string =>
@@ -1049,7 +1049,7 @@ export function privateReleaseExtensions(app: LogApplicationSession) {
     methods: {
       'privatePub.meta': () => ({
         privateLog: isPrivatePage(app),
-        paranoid: app.admissionMode === 'approval',
+        paranoid: app.approvesNewcomers !== null,
         hasPublicShell: (() => {
           const files = app.releases()?.main?.files;
           return Boolean(files && Object.hasOwn(files, 'shell.mjs'));

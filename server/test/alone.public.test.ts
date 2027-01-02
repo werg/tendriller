@@ -206,7 +206,7 @@ describe('getting into a private page alone, the host keeping a key (the default
     const [one, other] = [await person(), await person()];
     for (const who of [one, other, one]) {
       const reader = await alone(await enterByInvite(h, who, invite), { sees: ['from the first device'], by: redeem(invite.fragment) });
-      expect(reader.app.isWriter()).toBe(false);
+      expect(reader.app.can('write')).toBe(false);
     }
     // Signing in alone would let them write, as it does everybody who gets in without an invitation
     const at = await enterByInvite(h, await person(), invite), reader = await open(at);
@@ -228,12 +228,12 @@ describe.each([['read', 'reader', true], ['write', 'writer', false]] as const)('
     await close(page);
     guest = await person();
     const accepted = await alone(await enterByInvite(h, guest, invite), { sees: ['from the first device'], by: redeem(invite.fragment) });
-    expect(accepted.app.isWriter()).toBe(role !== 'reader');
+    expect(accepted.app.can('write')).toBe(role !== 'reader');
   }, 60_000);
 
   (expectsFail ? it.fails : it)('the person\'s next device holds the same role', async () => {
     const next = await alone(await enter(h, guest), { sees: ['from the first device'] });
-    expect(next.app.isWriter()).toBe(role !== 'reader');
+    expect(next.app.can('write')).toBe(role !== 'reader');
   });
 });
 

@@ -14,7 +14,7 @@ test('ML-KEM-768 tunnel chunks traverse the page log\'s relayed signals both way
   const owner = await host.open({ imports, topics });
   const guest = await host.open({ account: 'acct:guest', imports, topics });
   await host.syncAll();
-  assert.ok(guest.app.isWriter());
+  assert.ok(guest.app.can('write'));
   const [served, visiting] = [pageClient(owner), pageClient(guest)];
   assert.equal(served.identity.publicKey.length, 3904);
   // Recognizable bytes: the relay must only ever carry their envelope

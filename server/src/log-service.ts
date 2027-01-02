@@ -1,5 +1,6 @@
 import { readLogAnswer } from './log-edge';
 import { CHRONOLOG_PROTOCOL, admitKeyringAs, assertionOf, createAuthorityEntry, decodeEntry, principalOfSubject, readEntry } from './log-authority';
+import { approvesNewcomers, onlyItsReaders } from '../../contract/page-rules.ts';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
@@ -36,6 +37,8 @@ import {
   type LogServiceApi,
   type LogServiceHost,
   type LogServiceMethod,
+  approvedFirst,
+  ruleStatement,
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
 import { accountActive, authenticateLocalPage, currentPrincipal, isLinkGatedRoom, isTransitoryRoom, requireNotRemoved, type PagePrincipal, type Principal } from './access';
@@ -735,26 +738,27 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  * prepares a page before anyone claims it): one log per page, opened once.
  */
 /** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, its own profile, and its programs. */
-// What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
-// its own wrap key, display name and seat secret (all scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
+// What an agent's first facts may state: its key groups' epochs and pseudonyms, that newcomers wait for approval,
+// its own wrap key, display name and seat secret (all scoped to the signer), and who holds each key group (a declared group's policy: its one rule at `keys <g>` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions), and the programs of the page's topics, which come along
 // where the agent made the page's first data before it opened the log (session/log-page.ts `gather`).
 // An agent that may publish also brings the page's first release (`FirstFactOf.publish`).
 // Grants on the page come only in the genesis, but for what `FirstFactOf` names.
-const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name', 'seat_secret', 'bind']);
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'wrap_key', 'display_name', 'seat_secret', 'bind']);
 /** The same statement gives the same text, whatever the order its keys were written in. */
 const canonicalAssertion = ({ kind: _, ...a }: Record<string, unknown>): string => JSON.stringify(a, (_key, value: unknown) =>
   value instanceof Uint8Array ? hexOf(value)
     : value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
       : value);
+const agentMayRule = new Set((['unnamed', 'every'] as const).map(which => canonicalAssertion({ ...ruleStatement(approvedFirst(which)) })));
 const agentMayState = (part: Record<string, unknown>, besides: ReadonlySet<string>, homeKeyring?: string | null): boolean => {
   const relation = String(part.relation);
   if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(canonicalAssertion(part))) return true;
   // Only its secret, sealed to Home, tells which wrap key it has
   if (relation === 'member_wrap_key' && homeKeyring) return part.principalHex === principalOfSubject(deviceSubjectOf(homeKeyring));
-  if (relation === 'target_policy' || relation === 'grant') {
-    return typeof part.target === 'string' && part.target.startsWith('keys:');
-  }
+  if (relation === 'grant') return typeof part.target === 'string' && part.target.startsWith('keys:');
+  // No other rule: one could take from the page's owner what is theirs, for good
+  if (relation === 'rule') return agentMayRule.has(canonicalAssertion(part)) || (typeof part.at === 'string' && part.at.startsWith('keys ') && canonicalAssertion(part) === canonicalAssertion(onlyItsReaders(part.at.slice('keys '.length))));
   return false;
 };
 /** What the page itself lets an agent's first facts state besides, word for word. */
@@ -845,7 +849,7 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
     try {
       for (const part of statedAtOpening(p)) {
         if (agentMayState(part, besides, homeKeyring) || (publish && part.relation === 'release')) continue;
-        return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
+        return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'rule' ? ' outside its key groups' : ''}`;
       }
     } catch { return 'an agent opening a page log sent an unreadable authority entry'; }
   }
@@ -1286,21 +1290,21 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   const roles = new Map(pageMembers(genesis, regs).map(m => [m.publicKey, m.role]));
   // What an account whose membership ended no longer gets from it (groups/org-members.ts)
   const ended = new Map((namedOrgGroups(tendril).length ? await endedMemberships(tendril.env.ACCOUNTS, tendril.tid, tendril.now()) : []).map(m => [m.accountId, m]));
-  const isAdministrator = (key: string) => administers(roles.get(key)) && (ended.get(accountOfDevice(regs, key) ?? '')?.holds ?? LEVEL.administer) === LEVEL.administer;
+  const binds = (key: string) => administers(roles.get(key)) && (ended.get(accountOfDevice(regs, key) ?? '')?.holds ?? LEVEL.administer) === LEVEL.administer;
   // A member's record carries the organization groups its join attestation named (`joinGroups`,
   // verified against the host key when the log recorded the join): a branch read rule by group
   // (`read.groups`, `branchAttestedGroups`) reads them there
   const record = (key: string) => {
     const accountId = accountOfDevice(regs, key), over = ended.get(accountId ?? '')?.groups;
     const groups = ((accountId ? regs.joinGroups?.get(accountId) : undefined) ?? regs.joinGroups?.get(key) ?? []).filter(group => !over?.includes(group));
-    return { id: key, administrator: isAdministrator(key), ...(accountId ? { accountId } : {}), ...(groups.length > 0 ? { groups } : {}) };
+    return { id: key, binds: binds(key), ...(accountId ? { accountId } : {}), ...(groups.length > 0 ? { groups } : {}) };
   };
   const members = () => [...roles.keys()];
   return {
     kind: 'log',
     pub: { defaultBranch: regs.routes.get('default') ?? DEFAULT_BRANCH, branches, routes },
     admission: {
-      isAdministrator,
+      binds,
       member: key => (roles.has(key) ? record(key) : undefined),
       visit: visit => { for (const key of members()) if (visit(record(key))) return; },
     },
@@ -1380,7 +1384,7 @@ export async function pageLogRegisters(tendril: Tendril) {
   return logId === null ? null : logServiceHost(tendril).service.authorityRegisters(logId);
 }
 
-/** Paranoid mode on the page log: signed-in devices wait for approval (`admission_mode` `approval`). */
+/** Paranoid mode on the page log: signed-in devices wait for approval (`approvesNewcomers`). */
 export async function pageLogParanoid(tendril: Tendril): Promise<boolean> {
   const regs = await pageLogRegisters(tendril);
   return regs !== null && registersParanoid(regs);
@@ -2168,8 +2172,8 @@ export async function pageAccessSummary(tendril: Tendril, noted: ReturnType<type
   return {
     logId,
     private: regs.groups.size > 0,
-    admissionMode: regs.admissionMode,
-    approvalScope: regs.approvalScope,
+    /** Who waits for an approval before they come in: `unnamed`, `every` one, or nobody (null). */
+    approvesNewcomers: approvesNewcomers(regs),
     /** The role the owner account's devices hold (the owner grant, `grp:owners`'s on the page). */
     ownerGrant: ownerGrantOf(regs),
     /** The role a signed-in account the page names no other way gets (null: it asks to join). */

@@ -114,8 +114,9 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
 
       button(`Protect ${defaultBranch} with passkey`, async () => {
         const need = twoKeyCheck.checked ? 2 : 1;
-        // Changing an already-existing approval rule on other topics requires approving the rule update in the window.
-        const approved = approvalState.rule
+        // What every protected repository shares changes only with an approval, like the rest of their rules
+        const shared = approvalState.shared;
+        const approved = shared && (shared.origin !== location.origin || (shared.need ?? 1) !== need)
           ? openApproval({ url: resolveApprovalUrl(windowUrlInput.value), object: what => repo.approvalObject(what) })
           : undefined;
         await repo.protectMain({ origin: location.origin, need, ...(approved ? { approved } : {}) });
@@ -137,10 +138,10 @@ export async function renderRepositories(root: HTMLElement, session: SourceSessi
       const sealPanel = node('details', '');
       sealPanel.append(
         node('summary', 'Seal repository program (optional)'),
-        node('p', 'Program rebinds already require passkey approval while protected. Sealing permanently freezes the reducer on this topic, including routine upgrades.'),
+        node('p', 'Program rebinds already require passkey approval while protected. Sealing freezes the reducer on this topic, routine upgrades included, until an owner of the page ends the rule.'),
       );
-      button('Seal repository program permanently', async () => {
-        if (!window.confirm(`Permanently freeze the reducer on ${topic}? This cannot be undone.`)) {
+      button('Seal repository program', async () => {
+        if (!window.confirm(`Freeze the reducer on ${topic}? It gets no upgrades either until an owner of the page ends the rule.`)) {
           result.textContent = '';
           return;
         }

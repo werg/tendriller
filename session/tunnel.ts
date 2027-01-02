@@ -550,8 +550,8 @@ function sanitizeRequestHeaders(headersInput: TunnelHeaders | null | undefined):
 async function isAuthorizedPeer(session: TunnelSession, authorId: string, { allowReaders = false }: { allowReaders?: boolean } = {}): Promise<boolean> {
   if (typeof authorId !== 'string' || !authorId || typeof session.can !== 'function') return false;
   try {
-    if (await session.can('write', authorId)) return true;
-    return allowReaders && await session.can('read', authorId);
+    if (await session.can('write', { who: authorId })) return true;
+    return allowReaders && await session.can('read', { who: authorId });
   } catch {
     return false;
   }

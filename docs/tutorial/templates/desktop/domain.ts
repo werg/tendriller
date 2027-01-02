@@ -82,7 +82,7 @@ const SAFE_BROWSER_URL_RE = /^https?:\\/\\/[^\\s\\u0000-\\u001f]{1,2048}$/i;
 const KEY_RE = /^[0-9a-f]{64,3904}$/;
 const ACCOUNT_SUBJECT_RE = /^account:[^\\s\\0]{1,256}$/;
 
-const isAdmin = (ctx, tx) => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
+const isAdmin = ctx => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('bind'));
 // The runtime marks a fact written under guest standing (guest_writes) with tx.guest
 const isGuest = tx => tx.guest !== undefined && tx.guest !== null;
 // A window an administrator (or its member owner) made watch-only for guests
@@ -154,7 +154,7 @@ const implementation = {
     const input = tx.payload ?? {};
     const at = Number(tx.authorTimestampMs || 0);
     const who = principalOf(tx);
-    const admin = isAdmin(ctx, tx);
+    const admin = isAdmin(ctx);
 
     if (input.action === 'applyFrom') {
       if (!tx.from || typeof tx.from.topic !== 'string' || !Array.isArray(input.commands)) return { ok: false, code: 'wm:invalid_input' };
@@ -201,7 +201,7 @@ const implementation = {
       const name = typeof input.name === 'string' ? input.name.trim() : '';
       // A member takes a free name and keeps it. The field by says that no administrator stands behind it: the shell then does not take the name for a command
       const held = Object.hasOwn(cur.apps, name) ? cur.apps[name] : null;
-      if (!admin && (isGuest(tx) || !ctx.can('writer', tx.author) || (held && held.by !== who))) return { ok: false, code: 'wm:admin_only' };
+      if (!admin && (isGuest(tx) || !ctx.can('write') || (held && held.by !== who))) return { ok: false, code: 'wm:admin_only' };
       const descriptorRef = typeof input.descriptorRef === 'string' ? input.descriptorRef : '';
       if (!ID_RE.test(name) || !descriptorRef.startsWith('cas:sha256-')) return { ok: false, code: 'invalid_app' };
       cur.apps[name] = { name, descriptorRef, kind: typeof input.kind === 'string' ? input.kind : 'tui', ...(admin ? {} : { by: who }) };
@@ -248,7 +248,7 @@ const implementation = {
       const subject = typeof input.subject === 'string' ? input.subject : '';
       const account = ACCOUNT_SUBJECT_RE.test(subject) ? subject.slice('account:'.length) : null;
       if (account === null && !KEY_RE.test(subject)) return {ok:false,code:'wm:invalid_subject'};
-      if (account === null && ctx.can('administrator', subject)) return {ok:false,code:'wm:kick_admin'};
+      if (account === null && ctx.can('bind', { who: subject })) return {ok:false,code:'wm:kick_admin'};
       const principal = account ?? subject;
       for (const w of Object.values(cur.windows)) {
         if (w.owner === principal) { delete cur.windows[w.id]; continue; }

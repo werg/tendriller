@@ -231,7 +231,7 @@ export const FORK_SEED_SOURCE = `import { withDb } from 'chronolog/sqlite-helper
 const quote = name => '"' + String(name).replace(/"/g, '""') + '"';
 export default {
   reduce(state, tx, ctx) {
-    if (!ctx.can('administrator')) return { ok: false, code: 'fork_seed_administrator' };
+    if (!ctx.can('bind')) return { ok: false, code: 'fork_seed_administrator' };
     const seed = tx.payload;
     if (!seed || seed.command !== 'seed') return { ok: false, code: 'fork_seed_only' };
     if (seed.kind === 'json') return { ok: true, state: seed.state };
@@ -1101,7 +1101,7 @@ export async function seedForkLog(
     pending.releases = pending.releases.slice(1);
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
-  if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
+  if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('govern')) {
     const regs = registersOf(app);
     const needed = publicAccessAssertions({
       openRead: pending.publicAccess.openRead === true && app.openRole === null,

@@ -2,6 +2,7 @@
 // The declarations and the grants they come to are `contract/page-groups.ts`.
 import { groupFailure, keysTarget, SIGNING } from '../contract/page-groups.ts';
 import type { KeyGroupGrant, KeyGroupPolicy } from '../contract/page-groups.ts';
+import { groupCut, onlyItsReaders } from '../contract/page-rules.ts';
 import type { AuthorityRegisters, LogApplicationSession } from './log-primitives.ts';
 
 export {
@@ -30,14 +31,14 @@ export async function keyFingerprint(publicKeyHex: unknown): Promise<string> {
  */
 export function groupPolicyOf(registers: AuthorityRegisters | null | undefined, group: string): KeyGroupPolicy {
   const target = keysTarget(group);
-  if (!registers?.cuts?.has(target)) return null;
+  if (!registers || !groupCut(registers, target)) return null;
   return [...registers.grants.values()].filter(g => g.target === target && (g.untilMs === undefined || g.untilMs > registers.timeMs))
     .map(g => ({ subject: g.subject, role: g.role })).sort((x, y) => (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0));
 }
 
 /**
  * Move key group `group`'s policy on the log to `policy` (`logGroupPolicy`'s form, or null: every
- * member reads it): grants first, then the cut, so the group never stands without its readers.
+ * member reads it): grants first, then the rule that lets nobody else in, so the group never stands without its readers.
  * A narrower policy rotates the group's key (Chronolog rotates on a grant that narrows a reader set).
  */
 export async function setGroupPolicy(app: LogApplicationSession, group: string, policy: KeyGroupPolicy): Promise<void> {
@@ -48,6 +49,7 @@ export async function setGroupPolicy(app: LogApplicationSession, group: string, 
   const wanted = new Set((policy ?? []).map(key));
   for (const g of policy ?? []) if (!current.some(c => key(c) === key(g))) await app.grant({ subject: g.subject, role: g.role, target });
   for (const g of current) if (!wanted.has(key(g))) await app.revokeGrant({ subject: g.subject, role: g.role, target });
-  const cut = registers?.cuts?.has(target) ?? false;
-  if (cut !== (policy !== null)) await app.setTargetPolicy(target, { inherit: policy === null });
+  const cut = groupCut(registers, target);
+  if (policy !== null && cut === null) await app.rule(onlyItsReaders(group));
+  else if (policy === null && cut !== null) await app.endRule(cut.id);
 }

@@ -136,9 +136,7 @@ async function isAdmittedErrorSender(session: PageOwner['session'], authorId: st
   const selfId = session?.identity?.principalId ?? session?.identity?.id ?? session?.identity?.publicKey ?? null;
   if (selfId && samePrincipal(authorId, selfId)) return true;
   try {
-    return await session?.can?.('reader', authorId) === true
-      || await session?.can?.('writer', authorId) === true
-      || await session?.can?.('administrator', authorId) === true;
+    return await session?.can?.('read', { who: authorId }) === true;
   } catch {
     return false;
   }

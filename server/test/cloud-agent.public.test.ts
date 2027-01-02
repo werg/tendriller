@@ -437,7 +437,7 @@ describe("Cloud Agents (pi-durable)", () => {
       expect(denied.status).toBe(403);
 
       // Paranoid mode disables Cloud Agents on the page completely
-      await app1.setAdmissionMode("approval");
+      await app1.approveNewcomers("unnamed");
       const paranoidAvail = await (await req(cloudUrl)).json<{ available: boolean; reason: string }>();
       expect(paranoidAvail).toMatchObject({ available: false, reason: "paranoid_mode" });
       const paranoidPost = await req(`${cloudUrl}/pilot`, {

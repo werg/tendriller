@@ -40,6 +40,7 @@ import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, typ
 import { TEAM_ROSTER_ALIAS, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 import { accountIsPageMember } from './access';
 import { PAGE, type AuthorityRegisters } from './log-authority';
+import { approvesNewcomers } from '../../contract/page-rules.ts';
 
 /** The methods a page reaches Home's log and its team's roster log with. */
 const HOME_LOG_METHODS = new Set(['genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'certificatesAfter']);
@@ -546,7 +547,7 @@ export async function advanceFollowedLog(t: Tendril, sourceLogId: unknown, sourc
   if (regs === null) return { following: false };
   const following = FOLLOWED.some(alias => delegationSummary(regs, alias) !== null);
   const alias = FOLLOWED.find(a => delegationSummary(regs, a)?.sourceLogId === sourceLogId);
-  if (!alias || regs.admissionMode === 'approval') return { following };
+  if (!alias || approvesNewcomers(regs) !== null) return { following };
   const keyring = centralKeyring(t, regs);
   if (!keyring) return { following };
   let from = source;

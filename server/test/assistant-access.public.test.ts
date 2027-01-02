@@ -3,7 +3,7 @@
 import { asLine, readBack } from './as-line';
 import { env } from 'cloudflare:workers';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import { agree, defineApplication, defineCommand, defineQuery, ruleStatement } from '@chronolog/peer-session';
 import type { Env } from '../src/env';
 import { assistantHandle, assistantLogAccounts } from '../src/assistant-access';
 import { handlePageMcp } from '../src/mcp-participant';
@@ -184,7 +184,7 @@ describe('a page an assistant made', () => {
     expect((await page.background).failures).toEqual([]);
     expect(await capturePrivateReleases(page.app).then(({ releases }) => releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join())).toContain('milk');
     const regs = () => registersOf(page.app)!, assistant = `mcp:${maker.grant}`;
-    expect([accountRoleOf(regs(), owner.account), accountRoleOf(regs(), assistant), page.app.can('admit', page.app.members().find(m => m.accountId === assistant)!.principalHex)]).toEqual(['owner', 'writer', false]);
+    expect([accountRoleOf(regs(), owner.account), accountRoleOf(regs(), assistant), page.app.can('admit', { who: page.app.members().find(m => m.accountId === assistant)!.principalHex })]).toEqual(['owner', 'writer', false]);
     expect(publishingRights(regs(), `acct:${assistant}`).lacking).toEqual([]);
     // Another assistant of the account was let in as the page began
     expect((await other.tool('source_log', { applicationId })).value.commits).toHaveLength(1);
@@ -478,12 +478,12 @@ describe('a private page that follows its owner’s Home', () => {
     expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 0, unlinked: [], failed: [] });
     await page.app.sync();
     expect(confirmed(page)).toBe(true);
-    expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', device), page.app.can('administrator', device)]).toEqual([true, false, true, false]);
+    expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', { who: device }), page.app.can('bind', { who: device })]).toEqual([true, false, true, false]);
 
     const grants = async () => (await (await page.fetch(new URL('_tendril/mcp/grants', page.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
     // Several people confirm who owns the page from now on: no assistant publishes there
-    expect((await page.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
+    expect((await page.app.session.submitAuthority([ruleStatement({ at: '/', may: ['govern', 'anchor', 'renew'], ways: [agree({ of: ['has:govern'], need: 1 })] })])).ok).toBe(true);
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
     await close(page); await close(home);
   });

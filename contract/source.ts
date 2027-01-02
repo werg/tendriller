@@ -17,10 +17,10 @@ import {
   parseCasRef,
   readBlobDag,
   sha1Bytes,
-  type ApprovalRule,
   type Approver,
   type GitIdentity,
 } from '@chronolog/peer-session';
+import type { PageApproval } from './page-rules.ts';
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { CasNode, ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import type { Caught as BaseCaught } from './index-types.d.mts';
@@ -1102,10 +1102,8 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
   }
 
   async function readApproval(): Promise<SourceApprovalStatus> {
-    const rule = typeof session.approval === 'function'
-      ? await session.approval()
-      : (await ownerCall('source.meta', [topic])).approval ?? null;
-    return { rule, guarded: Boolean(rule && rule.on.includes(`topic:${topic}`)) };
+    const { approval: rule, sharedApproval: shared } = await ownerCall('source.meta', [topic]);
+    return { rule: rule ?? null, guarded: Boolean(rule), shared: shared ?? null };
   }
 
   /**
@@ -1182,28 +1180,21 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     sealProgram: () => ownerCall('source.seal', [topic]),
     approval: readApproval,
     async protectMain({ origin, need, approved }) {
-      if (typeof session.setApproval !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
+      if (typeof session.askFirst !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
       await init();
-      const target = `topic:${topic}`;
       const current = (await readApproval()).rule;
-      const on = [...new Set([...(current?.on ?? []), target])].sort();
-      const next: ApprovalRule = {
+      const next: PageApproval = {
         origin,
-        on,
         ...(need === 2 ? { need: 2 } : current?.need === 2 && need !== 1 ? { need: 2 } : {}),
         ...(current?.by ? { by: current.by } : {}),
       };
-      await session.setApproval(next, approved !== undefined ? { approved } : undefined);
+      await session.askFirst(topic, next, approved !== undefined ? { approved } : undefined);
       return (await readApproval()).rule;
     },
     async unprotectMain({ approved } = {}) {
-      if (typeof session.setApproval !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
-      const target = `topic:${topic}`;
-      const current = (await readApproval()).rule;
-      if (!current || !current.on.includes(target)) return current;
-      const on = current.on.filter(item => item !== target);
-      const next = on.length > 0 ? { ...current, on } : null;
-      await session.setApproval(next, approved !== undefined ? { approved } : undefined);
+      if (typeof session.askFirst !== 'function') throw failure('source_approval_unsupported', 'This session cannot change log approval rules.');
+      if (!(await readApproval()).guarded) return null;
+      await session.askFirst(topic, null, approved !== undefined ? { approved } : undefined);
       return (await readApproval()).rule;
     },
     async mergeReview(branch) {

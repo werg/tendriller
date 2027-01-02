@@ -55,7 +55,7 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
   for (const g of [...pageGrants, ...groupPolicyAssertions('g1', policy).filter(a => a.relation === 'grant')]) {
     grants.set(`${g.subject} ${g.role} ${g.target}`, { subject: g.subject, role: g.role, target: g.target });
   }
-  const regs = { grants, timeMs: 0, cuts: new Set(['keys:g1']) };
+  const regs = { grants, timeMs: 0 };
   // Opening to read (`@signed-in` writer -> reader) takes @signed-in's group key grant in the same fact
   assert.deepEqual(replaceGrantAssertions(fake(regs), '@signed-in', 'reader'), [
     { relation: 'grant', subject: '@signed-in', role: 'reader', target: 'page' },
@@ -78,7 +78,9 @@ test('closing the page again gives a declared role:writer group back to @signed-
   ];
   const regsWith = (signedInRole: string) => ({
     timeMs: 0,
-    cuts: new Set(['keys:g1', 'keys:g2']),
+    // Both key groups are private to those given them there (`onlyItsReaders`)
+    ruleAt: new Map(['g1', 'g2'].map(group => [`keys ${group}`, [group]])),
+    rules: new Map(['g1', 'g2'].map(group => [group, { id: group, at: `keys ${group}`, may: ['*'], ways: ['here' as const, 'above' as const], by: group, author: 'owner', madeMs: 0 }])),
     grants: new Map<string, GrantEntry>([
       ['a', { subject: '@signed-in', role: signedInRole, target: 'page' }],
       ['b', { subject: 'acct:owner', role: 'owner', target: 'page' }],

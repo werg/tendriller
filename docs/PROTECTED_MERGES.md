@@ -2,7 +2,7 @@
 
 A page can host several Git repositories in one Chronolog log (`source` and
 optional `repo.<name>` topics). Each repository can be protected by Chronolog's
-unified passkey approval rule (`app.setApproval`), verified directly by every
+rules (`app.askFirst`: an approval window is asked first), verified directly by every
 device with no separate approval server or service-signed receipt.
 
 ## Set up a repository
@@ -22,8 +22,8 @@ contains up to 48 lowercase letters, digits or hyphens.
 ## Protect the default branch
 
 Open **Home → Repositories**, choose the repository, and click **Protect main
-with passkey**. This writes a Chronolog `setApproval` authority rule guarding
-`topic:<topic>` from Home's origin:
+with passkey**. This puts a Chronolog rule at the
+repository's topic (`app.askFirst(topic, { origin })`) with Home's origin:
 
 - Every push to the default branch (`main`), default-branch change, program
   rebind, or change/removal of the approval rule requires a passkey signature
@@ -33,12 +33,14 @@ with passkey**. This writes a Chronolog `setApproval` authority rule guarding
   host).
 - Other branches (`refs/heads/review`, feature branches, etc.) remain writable
   by normal writers.
-- Optionally **Seal repository program** to permanently freeze the `bind`
-  program on that topic.
+- Optionally **Seal repository program**: a rule without any way to replace the
+  program on that topic. Only an owner of the page can end that rule.
+- Each repository has a rule of its own. A rule at a place above, such as the whole
+  page, holds for the repositories below it too.
 
 If you lose your passkey, replace it through Chronolog's signer recovery
 (`changeSigners` with your recovery code or devices), then re-apply
-`setApproval` to admit the replacement passkey.
+`askFirst` to admit the replacement passkey.
 
 ## Daily merge workflow
 
@@ -65,7 +67,8 @@ tendril git ls-remote review
 `createSourceRepo(session, { topic })` exposes:
 
 - `repositories()` and `repositoryInfo()` (including `approval` and `guarded`)
-- `approval()` → `{ rule, guarded }`
+- `approval()` → `{ rule, guarded, shared }` (`shared`: what a rule above asks of all
+  repositories)
 - `protectMain({ origin, need?, approved? })` and `unprotectMain({ approved? })`
 - `sealProgram()`
 - `mergeReview(branch)` → `{ topic, defaultBranch, ref, from, base, baseRevision, head, treeHash }`

@@ -21,7 +21,7 @@ interface CopyTx {
 }
 
 interface CopyCtx {
-  can: (role: string, author: string) => boolean;
+  can: (word: string) => boolean;
 }
 
 interface CopyReduceResult {
@@ -45,11 +45,11 @@ test('renderCopyHtml escapes raw HTML in the copy and in the variables', () => {
 });
 
 test('copyTopicProgramSource enforces administrator authority and handles set, setMany, reset, and resetAll', async () => {
-  const source = copyTopicProgramSource({ role: 'administrator', maxKeys: 2, maxValueLength: 32 });
+  const source = copyTopicProgramSource({ word: 'bind', maxKeys: 2, maxValueLength: 32 });
   const mod = (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)) as CopyProgramModule;
   const program = mod.default;
 
-  const adminCtx: CopyCtx = { can: (role: string, author: string) => role === 'administrator' && author === 'owner' };
+  const ctxOf = (administrator: boolean): CopyCtx => ({ can: word => administrator && word === 'bind' }), adminCtx = ctxOf(true);
   const tx = (author: string, command: string, args: Record<string, unknown>, ts = 1000): CopyTx => ({
     author,
     authorTimestampMs: ts,
@@ -57,7 +57,7 @@ test('copyTopicProgramSource enforces administrator authority and handles set, s
   });
 
   // Non-admin rejected
-  assert.deepEqual(program.reduce(null, tx('guest', 'setCopy', { key: 'hero.title', value: 'Hacked' }), adminCtx), {
+  assert.deepEqual(program.reduce(null, tx('guest', 'setCopy', { key: 'hero.title', value: 'Hacked' }), ctxOf(false)), {
     ok: false, code: 'copy:admin_only',
   });
 

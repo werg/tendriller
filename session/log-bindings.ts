@@ -65,7 +65,7 @@ export function logBindings(app: LogApplicationSession) {
     label: domainLabel(d) === 'public' ? 'public' : 'group',
     topics: topicsIn(app.session, d.domain),
   }));
-  return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
+  return { logId: app.logId, domains, topics, sealed: app.rules().filter(rule => rule.ways.length === 0).flatMap(({ at, may }) => may.map(held => `${held} ${at}`)).sort() };
 }
 
 /**

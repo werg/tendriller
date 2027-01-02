@@ -282,7 +282,7 @@ export function logBranchPolicy(policy: BranchPolicyInput | null): LogBranchPoli
     throw branchFailure('branch_policy_invalid', 'A branch policy is an object with a read rule.');
   }
   const write = policy.write?.mode;
-  if (write !== undefined && write !== 'publishers' && !(policy.kind === 'personal' && write === 'restricted')) {
+  if (write !== undefined && write !== 'bind' && !(policy.kind === 'personal' && write === 'restricted')) {
     throw branchFailure(
       'branch_write_policy_unported',
       'On the page log, whoever holds the bind capability publishes every branch; branch write rules are not available.',
@@ -367,10 +367,10 @@ export const mayPublishBranch = (app: LogApplicationSession, branch: string): bo
   app.session.authority?.can(app.id, 'bind', `branch:${branch}`, Number.MAX_SAFE_INTEGER) === true;
 
 // What the log asks of each branch fact (Chronolog's datalog authority): a read policy needs `bind`,
-// which a page administrator holds (`administrator`: admins and up); a route needs `admin`, the
-// owner's governing action. Checked here first so the refusal names the page's words.
+// which a page administrator holds (admins and up); a route needs `govern`, the
+// owner's. Checked here first so the refusal names the page's words.
 export async function submitBranchFacts(app: LogApplicationSession, assertions: AuthorityAssertion[]): Promise<Awaited<ReturnType<LogApplicationSession['session']['submitAuthority']>>> {
-  if (assertions.some((a) => a.relation === 'route') && !app.can('admin')) {
+  if (assertions.some((a) => a.relation === 'route') && !app.can('govern')) {
     throw branchFailure('branch_admin_required', "Only the page's owner sets where participants land.");
   }
   if (!app.can('bind')) {
